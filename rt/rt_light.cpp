@@ -20,9 +20,9 @@ namespace rt {
 namespace {
 
 constexpr float kPi = 3.14159265358979f;
-// Light per unit of strength: tuned on the lab and retail scenes so that a lamp lights its
-// room about as much as the sector light's fill (a seen emitter is scaled apart, emitSeen).
-constexpr float kDefaultEmit = 3.0f;
+// Light per unit of strength. 3 suited the 0.75 fill; with 0.4 it lit walls by E1M1's light
+// panels 1.4x classic, which the user found too bright (a seen emitter is scaled apart, emitSeen).
+constexpr float kDefaultEmit = 2.0f;
 constexpr float kDefaultSky = 2.0f;
 // The sky's share of the alias table: big skies would leave lamps few picks indoors.
 constexpr float kSkyPick = 0.35f;
@@ -623,6 +623,11 @@ void LightsLoadLevel(const rt_level_t &level, const LevelGeometry &g)
 		if (t.count)
 			L.tiles.push_back(t);
 	}
+}
+
+float LightsEmitScale()
+{
+	return L.emit;
 }
 
 float LightsLevelFactor(const rt_view_t &view, int lightnum)

@@ -30,6 +30,8 @@ void LightsLoadLevel(const rt_level_t &level, const LevelGeometry &geometry);
 
 // F(level): id's COLORMAP at 256 units from the eye, as linear light: ((32 - c) / 32)^2.2.
 float LightsLevelFactor(const rt_view_t &view, int lightnum);
+// The emitters' scale in use: a bounce that hits an emitter must see what the light picks see.
+float LightsEmitScale();
 
 struct LightsFrame
 {

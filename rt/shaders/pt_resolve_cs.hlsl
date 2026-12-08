@@ -34,12 +34,14 @@ float3 Lit(int2 p, out bool sky)
 	float lighting = P.fill * level + max(PathLight(p), 0.0);
 	if ((s.flags & PT_G_FULLBRIGHT) != 0)
 		lighting = max(lighting, 1.0);
-	float3 color = albedo * lighting;
 	if (EntryEmits(s.entry, s.texel))
 	{
+		// A lamp shows its texture at its sector's level, a little over it: light added on top
+		// of the light it receives turned light panels into white blobs.
 		const float emitLevel = (s.flags & PT_G_FULLBRIGHT) != 0 ? 1.0 : LevelFactor(s.lightnum);
-		color += EntryStrength(s.entry) * emitLevel * P.emitSeen * albedo;
+		lighting = P.emitSeen * emitLevel;
 	}
+	const float3 color = albedo * lighting;
 	return pow(saturate(Tonemap(color * P.exposure)), 1.0 / 2.2);
 }
 

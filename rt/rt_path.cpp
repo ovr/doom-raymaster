@@ -31,7 +31,7 @@ namespace {
 // The user's choice from a sheet of 0.75/0.4/0.2/0.05: lamps, shadows and the bounce show,
 // rooms without lamps stay readable. 0.75 was the closest to classic (-rtcalib).
 constexpr float kDefaultFill = 0.4f;
-constexpr float kDefaultEmitSeen = 0.35f;
+constexpr float kDefaultEmitSeen = 1.15f;	// a seen lamp: albedo x this x its sector's level
 constexpr float kExposure = 1.0f;
 constexpr uint32_t kCandidates = 8, kBounceCandidates = 4;
 constexpr uint32_t kMaxHistory = 16;
@@ -338,7 +338,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.maxHistory = kMaxHistory;
 	pd.fill = p.options.fill > 0 ? p.options.fill : kDefaultFill;
 	pd.emitSeen = kDefaultEmitSeen;
-	pd.emitLight = p.options.emit > 0 ? p.options.emit : 1.0f;
+	pd.emitLight = LightsEmitScale();
 	pd.sky = p.options.sky > 0 ? p.options.sky : 2.0f;
 	pd.exposure = kExposure;
 	pd.denoisingRange = 100000.0f;
