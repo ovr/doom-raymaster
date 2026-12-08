@@ -89,7 +89,8 @@ SwapStatus RecreateSwapchain()
 
 	vkDeviceWaitIdle(ctx.device);
 
-	uint32_t count = caps.minImageCount + 1;
+	// Without vsync an image more, so that acquire seldom waits for the compositor to free one.
+	uint32_t count = caps.minImageCount + (swap.presentMode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 2);
 	if (caps.maxImageCount && count > caps.maxImageCount)
 		count = caps.maxImageCount;
 

@@ -28,7 +28,7 @@
 
 namespace rt {
 
-constexpr uint32_t kFramesInFlight = 2;
+constexpr uint32_t kFramesInFlight = 3;
 constexpr uint32_t kMaxImages = 64;		// RT_BINDING_IMAGES slots
 constexpr uint32_t kMaxTextures = 4096;		// RT_BINDING_TEXTURES slots
 constexpr uint32_t kPushConstantBytes = 128;
