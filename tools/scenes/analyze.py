@@ -34,7 +34,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 FRAME_RE = re.compile(r"^([tf])(\d+)\.png$")
 GAP = 8
@@ -125,10 +125,20 @@ def scaled(image, scale=None):
     return image.resize((image.width * scale, image.height * scale), Image.NEAREST) if scale != 1 else image
 
 
+def font(size):
+    # PIL's built-in font has no Cyrillic; the step log's titles are Russian.
+    for name in ("segoeui.ttf", "arial.ttf", "DejaVuSans.ttf"):
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
+
 def labelled(image, text):
     out = Image.new("RGB", (image.width, image.height + LABEL_H), (16, 16, 16))
     out.paste(image, (0, LABEL_H))
-    ImageDraw.Draw(out).text((4, 2), text, fill=(235, 235, 235))
+    ImageDraw.Draw(out).text((4, 1), text, fill=(235, 235, 235), font=font(11))
     return out
 
 
@@ -138,7 +148,7 @@ def contact_sheet(tiles, title, columns):
     columns = min(columns, len(tiles))
     rows = math.ceil(len(tiles) / columns)
     sheet = Image.new("RGB", (columns * w + (columns - 1) * GAP, 22 + rows * (h + GAP)), (8, 8, 8))
-    ImageDraw.Draw(sheet).text((6, 5), title, fill=(255, 255, 255))
+    ImageDraw.Draw(sheet).text((6, 3), title, fill=(255, 255, 255), font=font(13))
     for k, (text, image) in enumerate(tiles):
         sheet.paste(labelled(image, text), ((k % columns) * (w + GAP), 22 + (k // columns) * (h + GAP)))
     return sheet
