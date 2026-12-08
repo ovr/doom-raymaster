@@ -353,7 +353,7 @@ bool WeaponTexel(uint i, float2 pixel, out uint index)
 		return false;
 	// Less half a pixel, so a pixel centre of a 320x200 frame reads id's texel.
 	const float2 screen = (pixel - float2(d.area.xy)) * float2(320.0, 200.0) / float2(d.area.zw);
-	const float x = (screen.x - (float)v.windowx) / (float)(1u << (uint)v.detailshift) - 0.5;
+	const float x = screen.x - (float)v.windowx - 0.5;	// at high detail, as the game exports it
 	const float y = screen.y - (float)v.windowy - 0.5;
 	if (y < -0.5 || y >= (float)v.height - 0.5)
 		return false;

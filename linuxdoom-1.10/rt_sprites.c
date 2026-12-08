@@ -22,6 +22,7 @@
 
 #ifdef DOOM_RT
 
+#include "rt_game.h"
 #include "rt_sprites.h"
 
 #define RTG_BASEYCENTER	100	// r_things.c's BASEYCENTER
@@ -141,9 +142,16 @@ static int RTG_Colormap (lighttable_t* map)
 static void RTG_ExportPSprite (player_t* player, pspdef_t* psp, rt_psprite_t* out)
 {
     spriteframe_t*	sprframe;
-    fixed_t		tx, sx, sy;
-    int			lump, x1, x2, lightnum;
+    fixed_t		tx, sx, sy, cxfrac, scale, iscale;
+    int			lump, x1, x2, lightnum, width, shift;
     boolean		flip;
+
+    // R_ExecuteSetViewSize's values, at high detail in the modern view: low detail means nothing there.
+    shift = RTG_ModernView () ? 0 : detailshift;
+    width = scaledviewwidth >> shift;
+    cxfrac = (width / 2) << FRACBITS;
+    scale = FRACUNIT * width / SCREENWIDTH;
+    iscale = FRACUNIT * SCREENWIDTH / width;
 
     out->lump = -1;
     if (!psp->state || viewangleoffset)
@@ -158,20 +166,20 @@ static void RTG_ExportPSprite (player_t* player, pspdef_t* psp, rt_psprite_t* ou
     flip = (boolean) sprframe->flip[0];
 
     tx = sx - 160*FRACUNIT - spriteoffset[lump];
-    x1 = (centerxfrac + FixedMul (tx, pspritescale)) >> FRACBITS;
-    if (x1 > viewwidth)
+    x1 = (cxfrac + FixedMul (tx, scale)) >> FRACBITS;
+    if (x1 > width)
 	return;
     tx += spritewidth[lump];
-    x2 = ((centerxfrac + FixedMul (tx, pspritescale)) >> FRACBITS) - 1;
+    x2 = ((cxfrac + FixedMul (tx, scale)) >> FRACBITS) - 1;
     if (x2 < 0)
 	return;
 
     out->lump = lump;
     out->x1 = x1;
-    out->x2 = x2 >= viewwidth ? viewwidth - 1 : x2;
+    out->x2 = x2 >= width ? width - 1 : x2;
     out->texturemid = (RTG_BASEYCENTER << FRACBITS) + FRACUNIT/2 - (sy - spritetopoffset[lump]);
-    out->scale = pspritescale << detailshift;
-    out->xiscale = flip ? -pspriteiscale : pspriteiscale;
+    out->scale = scale << shift;
+    out->xiscale = flip ? -iscale : iscale;
     out->startfrac = flip ? spritewidth[lump] - 1 : 0;
 
     if (player->powers[pw_invisibility] > 4*32 || player->powers[pw_invisibility] & 8)

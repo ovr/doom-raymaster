@@ -30,4 +30,8 @@ boolean RTG_WorldOnly (void);
 // The software renderer draws the 3D view: without rt, or with rt for -rtcompare.
 boolean RTG_SoftwareView (void);
 
+// rt's modern view: neither -rtview classic nor -rtcompare. It draws at full resolution in
+// low detail too.
+boolean RTG_ModernView (void);
+
 #endif

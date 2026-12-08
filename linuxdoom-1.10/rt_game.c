@@ -489,6 +489,19 @@ boolean RTG_SoftwareView (void)
     return !RT_Active () || compare;
 }
 
+boolean RTG_ModernView (void)
+{
+    static int	modern = -1;
+    int		p;
+
+    if (modern < 0)
+    {
+	p = M_CheckParm ("-rtview");
+	modern = !M_CheckParm ("-rtcompare") && !(p && p < myargc - 1 && !strcmp (myargv[p + 1], "classic"));
+    }
+    return RT_Active () && modern;
+}
+
 #else
 
 void RTG_LevelLoaded (void)
@@ -507,6 +520,11 @@ boolean RTG_WorldOnly (void)
 boolean RTG_SoftwareView (void)
 {
     return true;
+}
+
+boolean RTG_ModernView (void)
+{
+    return false;
 }
 
 #endif
