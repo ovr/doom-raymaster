@@ -38,10 +38,14 @@ rcsid[] = "$Id: v_video.c,v 1.5 1997/02/03 22:45:13 b1 Exp $";
 #include "m_swap.h"
 
 #include "v_video.h"
+#include "d_main.h"
 
 
 // Each screen is [SCREENWIDTH*SCREENHEIGHT]; 
 byte*				screens[5];	
+
+byte				screenmask[SCREENWIDTH*SCREENHEIGHT];
+byte*				viewscreen;
  
 int				dirtybox[4]; 
 
@@ -151,6 +155,54 @@ V_MarkRect
 } 
  
 
+static void V_MaskColumn (byte* dest, int count)
+{
+    byte*	mask;
+
+    for (mask = screenmask + (dest - screens[0]) ; count > 0 ; count--, mask += SCREENWIDTH)
+	*mask = 1;
+}
+
+void V_MaskRect (int x, int y, int width, int height)
+{
+    byte*	mask;
+
+    for (mask = screenmask + y*SCREENWIDTH + x ; height > 0 ; height--, mask += SCREENWIDTH)
+	memset (mask, 1, width);
+}
+
+void V_MaskSpan (int ofs, int count)
+{
+    memset (screenmask + ofs, 1, count);
+}
+
+void V_SplitView (int x, int y, int width, int height)
+{
+    byte*	mask;
+
+    memset (screenmask, 1, sizeof(screenmask));
+    for (mask = screenmask + y*SCREENWIDTH + x ; height > 0 ; height--, mask += SCREENWIDTH)
+    {
+	memset (mask, 0, width);
+	// swsplit: screens[0] under the view must never show; red makes a wrong mask plain.
+	if (viewscreen)
+	    memset (screens[0] + (mask - screenmask), 0xb0, width);
+    }
+}
+
+byte* V_ComposedScreen (void)
+{
+    static byte	composed[SCREENWIDTH*SCREENHEIGHT];
+    int		i;
+
+    if (!viewscreen || !d_view3d)
+	return screens[0];
+    for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
+	composed[i] = screenmask[i] ? screens[0][i] : viewscreen[i];
+    return composed;
+}
+
+
 //
 // V_CopyRect 
 // 
@@ -183,6 +235,8 @@ V_CopyRect
     }
 #endif 
     V_MarkRect (destx, desty, width, height); 
+    if (!destscrn)
+	V_MaskRect (destx, desty, width, height);
 	 
     src = screens[srcscrn]+SCREENWIDTH*srcy+srcx; 
     dest = screens[destscrn]+SCREENWIDTH*desty+destx; 
@@ -250,6 +304,8 @@ V_DrawPatch
 	    source = (byte *)column + 3; 
 	    dest = desttop + column->topdelta*SCREENWIDTH; 
 	    count = column->length; 
+	    if (!scrn)
+		V_MaskColumn (dest, count);
 			 
 	    while (count--) 
 	    { 
@@ -315,6 +371,8 @@ V_DrawPatchFlipped
 	    source = (byte *)column + 3; 
 	    dest = desttop + column->topdelta*SCREENWIDTH; 
 	    count = column->length; 
+	    if (!scrn)
+		V_MaskColumn (dest, count);
 			 
 	    while (count--) 
 	    { 
@@ -424,6 +482,8 @@ V_DrawBlock
 #endif 
  
     V_MarkRect (x, y, width, height); 
+    if (!scrn)
+	V_MaskRect (x, y, width, height);
  
     dest = screens[scrn] + y*SCREENWIDTH+x; 
 

@@ -55,6 +55,14 @@ void D_PostEvent (event_t* ev);
 // -fixedfps clock moves on and the -captureat captures are taken.
 void D_EndFrame (void);
 
+// The frame being drawn has a 3D view (a level, no automap, not a melt frame).
+// Set once per D_Display; a compositor reads this, it never recomputes it.
+extern boolean	d_view3d;
+
+// The 3D view is not drawn into screens[0] (-renderer swsplit): screenmask says
+// which pixels of the view window still show it once the 2D drawing is done.
+extern boolean	d_splitview;
+
 	
 
 //

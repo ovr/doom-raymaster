@@ -51,6 +51,22 @@ extern  int	dirtybox[4];
 extern	byte	gammatable[5][256];
 extern	int	usegamma;
 
+// 1 where the presented pixel is screens[0]'s, 0 where the 3D view shows through.
+// The V_ drawers set it for every pixel they write to screen 0; V_SplitView resets it.
+extern	byte	screenmask[SCREENWIDTH*SCREENHEIGHT];
+
+// -renderer swsplit: the screen the software 3D view draws into; NULL otherwise.
+extern	byte*	viewscreen;
+
+void V_MaskRect (int x, int y, int width, int height);
+void V_MaskSpan (int ofs, int count);
+
+// Before the 3D view of a split mode: the mask is 0 over the view window, 1 elsewhere.
+void V_SplitView (int x, int y, int width, int height);
+
+// The frame as presented: screens[0], with viewscreen where d_view3d and the mask allow.
+byte* V_ComposedScreen (void);
+
 
 
 // Allocates buffer screens, call before R_Init.

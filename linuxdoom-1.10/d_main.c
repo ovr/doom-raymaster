@@ -99,6 +99,9 @@ boolean         drone;
 
 boolean		singletics = false; // debug flag to cancel adaptiveness
 
+boolean		d_view3d;
+boolean		d_splitview;
+
 
 
 //extern int soundVolume;
@@ -272,8 +275,13 @@ void D_Display (void)
     I_UpdateNoBlit ();
     
     // draw the view directly
-    if (gamestate == GS_LEVEL && !automapactive && gametic)
+    d_view3d = gamestate == GS_LEVEL && !automapactive && gametic;
+    if (d_view3d)
+    {
+	if (d_splitview)
+	    V_SplitView (viewwindowx, viewwindowy, scaledviewwidth, viewheight);
 	R_RenderPlayerView (&players[displayplayer]);
+    }
 
     if (gamestate == GS_LEVEL && gametic)
 	HU_Drawer ();
@@ -334,6 +342,7 @@ void D_Display (void)
     
     // wipe update
     wipe_EndScreen(0, 0, SCREENWIDTH, SCREENHEIGHT);
+    d_view3d = false;		// the melt draws whole screens into screens[0]
 
     wipestart = I_GetTime () - 1;
 

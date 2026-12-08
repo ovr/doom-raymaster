@@ -716,7 +716,7 @@ R_InitBuffer
 
     // Preclaculate all row offsets.
     for (i=0 ; i<height ; i++) 
-	ylookup[i] = screens[0] + (i+viewwindowy)*SCREENWIDTH; 
+	ylookup[i] = (viewscreen ? viewscreen : screens[0]) + (i+viewwindowy)*SCREENWIDTH; 
 } 
  
  
@@ -825,6 +825,7 @@ R_VideoErase
   //  a 32bit CPU, as GNU GCC/Linux libc did
   //  at one point.
     memcpy (screens[0]+ofs, screens[1]+ofs, count); 
+    V_MaskSpan (ofs, count);
 } 
 
 

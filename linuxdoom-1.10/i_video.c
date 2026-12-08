@@ -492,6 +492,7 @@ void I_FinishUpdate (void)
     static int	lasttic;
     int		tics;
     int		i;
+    byte*	screen;
 
     // draws little dots on the bottom of the screen
     if (devparm)
@@ -506,6 +507,8 @@ void I_FinishUpdate (void)
 	    screens[0][ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 0xff;
 	for ( ; i<20*2 ; i+=2)
 	    screens[0][ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 0x0;
+	for (i=0 ; i<20*2 ; i+=2)
+	    screenmask[ (SCREENHEIGHT-1)*SCREENWIDTH + i] = 1;
 
     }
 
@@ -523,8 +526,9 @@ void I_FinishUpdate (void)
 	return;
     }
 
+    screen = V_ComposedScreen ();
     for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
-	win_pixels[i] = win_palette[screens[0][i]];
+	win_pixels[i] = win_palette[screen[i]];
 
     I_Blit ();
 }
@@ -535,7 +539,7 @@ void I_FinishUpdate (void)
 //
 void I_ReadScreen (byte* scr)
 {
-    memcpy (scr, screens[0], SCREENWIDTH*SCREENHEIGHT);
+    memcpy (scr, V_ComposedScreen (), SCREENWIDTH*SCREENHEIGHT);
 }
 
 
@@ -543,11 +547,13 @@ int I_CaptureFrame (const char* path)
 {
     static byte	rgb[SCREENWIDTH*SCREENHEIGHT*3];
     uint32_t	color;
+    byte*	screen;
     int		i;
 
+    screen = V_ComposedScreen ();
     for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
     {
-	color = win_palette[screens[0][i]];
+	color = win_palette[screen[i]];
 	rgb[i*3+0] = (byte) (color >> 16);
 	rgb[i*3+1] = (byte) (color >> 8);
 	rgb[i*3+2] = (byte) color;
@@ -576,6 +582,7 @@ void I_SetPalette (byte* palette)
 
 
 // -renderer sw (the default) blits with GDI; rt presents with Vulkan, or falls back to GDI.
+// swsplit blits with GDI too, the 3D view drawn into a screen of its own and composed.
 static void I_InitRenderer (void)
 {
     char	*name;
@@ -588,8 +595,14 @@ static void I_InitRenderer (void)
     name = (p && p < myargc-1) ? myargv[p+1] : "sw";
     if (!strcmp (name, "sw"))
 	return;
+    if (!strcmp (name, "swsplit"))
+    {
+	d_splitview = true;
+	viewscreen = I_AllocLow (SCREENWIDTH*SCREENHEIGHT);
+	return;
+    }
     if (strcmp (name, "rt"))
-	I_Error ("I_InitGraphics: unknown renderer %s (sw or rt)", name);
+	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
 
 #ifdef DOOM_RT
     if (M_CheckParm ("-rtdebug"))
