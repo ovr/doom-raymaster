@@ -481,8 +481,11 @@ bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory
 	else if (memory == Memory::Readback)
 		ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 
+	// The driver may ask only 4-byte alignment, but AABBs and acceleration structure inputs need 8
+	// and shaders read float4s: 16 for every buffer, else a small one shifts the next off.
 	VmaAllocationInfo info = {};
-	if (!Check(vmaCreateBuffer(ctx.allocator, &bi, &ai, &b.buffer, &b.allocation, &info), "vmaCreateBuffer"))
+	if (!Check(vmaCreateBufferWithAlignment(ctx.allocator, &bi, &ai, 16, &b.buffer, &b.allocation, &info),
+			"vmaCreateBuffer"))
 		return false;
 	b.mapped = (uint8_t *)info.pMappedData;
 	b.size = size;
