@@ -20,10 +20,12 @@ add_executable(doom
 	${GAME_DIR}/i_sound.c
 	${GAME_DIR}/i_video.c
 	${GAME_DIR}/i_net.c
+	${GAME_DIR}/i_png.c
 	${GAME_DIR}/tables.c
 	${GAME_DIR}/f_finale.c
 	${GAME_DIR}/f_wipe.c
 	${GAME_DIR}/d_main.c
+	${GAME_DIR}/d_harness.c
 	${GAME_DIR}/d_net.c
 	${GAME_DIR}/d_items.c
 	${GAME_DIR}/g_game.c
@@ -75,6 +77,8 @@ add_executable(doom
 	${GAME_DIR}/info.c
 	${GAME_DIR}/sounds.c
 )
+
+target_include_directories(doom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 
 target_compile_definitions(doom PRIVATE
 	_CRT_SECURE_NO_WARNINGS

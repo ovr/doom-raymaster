@@ -50,6 +50,13 @@ void I_WaitVBL(int count);
 
 void I_ReadScreen (byte* scr);
 
+// The presented 320x200 frame in its palette, gamma applied, as a PNG file.
+// Returns 0 when the file can't be written.
+int I_CaptureFrame (const char* path);
+
+// 8-bit RGB rows without padding (i_png.c).
+int I_WritePNG (const char* path, int width, int height, const byte* rgb);
+
 void I_BeginRead (void);
 void I_EndRead (void);
 

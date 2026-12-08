@@ -43,6 +43,7 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 #include "p_tick.h"
 
 #include "d_main.h"
+#include "d_harness.h"
 
 #include "wi_stuff.h"
 #include "hu_stuff.h"
@@ -482,6 +483,7 @@ void G_DoLoadLevel (void)
     } 
 		 
     P_SetupLevel (gameepisode, gamemap, 0, gameskill);    
+    D_HarnessLevelLoaded ();
     displayplayer = consoleplayer;		// view the guy you are playing    
     starttime = I_GetTime (); 
     gameaction = ga_nothing; 
@@ -745,6 +747,8 @@ void G_Ticker (void)
 	D_PageTicker (); 
 	break; 
     }        
+
+    D_HarnessTic ();
 } 
  
  

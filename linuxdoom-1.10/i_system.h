@@ -44,8 +44,17 @@ byte*	I_ZoneBase (int *size);
 // returns current time in tics.
 int I_GetTime (void);
 
+// The time in tics as 16.16 (the fraction for interpolation); 64 bits,
+// as a 32-bit fixed_t would wrap after 15 minutes.
+int64_t I_GetTimeFixed (void);
+
 // Gives the CPU away for about ms milliseconds.
 void I_Sleep (int ms);
+
+// -fixedfps: a virtual clock instead of the real one. Each presented frame
+// moves it on by 1/fps s (I_AdvanceFrameTime), I_Sleep by its milliseconds.
+void I_SetFixedFPS (int fps);
+void I_AdvanceFrameTime (void);
 
 
 //

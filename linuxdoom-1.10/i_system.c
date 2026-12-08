@@ -32,6 +32,7 @@
 #include <mmsystem.h>
 
 #include "doomdef.h"
+#include "m_fixed.h"
 #include "m_misc.h"
 #include "i_video.h"
 #include "i_sound.h"
@@ -76,15 +77,32 @@ byte* I_ZoneBase (int*	size)
 
 
 
-//
-// I_GetTime
-// returns time in 1/35th second tics
-//
-int  I_GetTime (void)
+// -fixedfps: the virtual clock, in units of 1/(1000*fixedfps) s, so that
+// both a frame (1000 units) and a millisecond of I_Sleep (fixedfps units) are exact.
+static int	fixedfps;
+static int64_t	virtualclock;
+
+void I_SetFixedFPS (int fps)
+{
+    fixedfps = fps;
+    virtualclock = 0;
+}
+
+void I_AdvanceFrameTime (void)
+{
+    if (fixedfps)
+	virtualclock += 1000;
+}
+
+int64_t I_GetTimeFixed (void)
 {
     static LARGE_INTEGER	freq;
     static LARGE_INTEGER	base;
     LARGE_INTEGER		now;
+    int64_t			ticks;
+
+    if (fixedfps)
+	return virtualclock * TICRATE * FRACUNIT / (1000 * (int64_t) fixedfps);
 
     if (!freq.QuadPart)
     {
@@ -92,12 +110,24 @@ int  I_GetTime (void)
 	QueryPerformanceCounter (&base);
     }
     QueryPerformanceCounter (&now);
-    return (int) ((now.QuadPart - base.QuadPart) * TICRATE / freq.QuadPart);
+
+    // Whole seconds apart, or counter * 35 * 65536 overflows after days.
+    ticks = now.QuadPart - base.QuadPart;
+    return ticks / freq.QuadPart * TICRATE * FRACUNIT
+	+ ticks % freq.QuadPart * TICRATE * FRACUNIT / freq.QuadPart;
+}
+
+int  I_GetTime (void)
+{
+    return (int) (I_GetTimeFixed () >> FRACBITS);
 }
 
 void I_Sleep (int ms)
 {
-    Sleep (ms);
+    if (fixedfps)
+	virtualclock += (int64_t) ms * fixedfps;
+    else
+	Sleep (ms);
 }
 
 

@@ -529,6 +529,9 @@ P_LookForPlayers
 	if (player->health <= 0)
 	    continue;		// dead
 
+	if (player->cheats & CF_NOTARGET)
+	    continue;
+
 	if (!P_CheckSight (actor, player->mo))
 	    continue;		// out of sight
 			
@@ -609,7 +612,8 @@ void A_Look (mobj_t* actor)
     targ = actor->subsector->sector->soundtarget;
 
     if (targ
-	&& (targ->flags & MF_SHOOTABLE) )
+	&& (targ->flags & MF_SHOOTABLE)
+	&& !(targ->player && (targ->player->cheats & CF_NOTARGET)) )
     {
 	actor->target = targ;
 

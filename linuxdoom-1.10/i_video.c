@@ -501,6 +501,23 @@ void I_ReadScreen (byte* scr)
 }
 
 
+int I_CaptureFrame (const char* path)
+{
+    static byte	rgb[SCREENWIDTH*SCREENHEIGHT*3];
+    uint32_t	color;
+    int		i;
+
+    for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
+    {
+	color = win_palette[screens[0][i]];
+	rgb[i*3+0] = (byte) (color >> 16);
+	rgb[i*3+1] = (byte) (color >> 8);
+	rgb[i*3+2] = (byte) color;
+    }
+    return I_WritePNG (path, SCREENWIDTH, SCREENHEIGHT, rgb);
+}
+
+
 //
 // I_SetPalette
 // Takes the 768-byte PLAYPAL, applies the gamma; the next frame shows it.

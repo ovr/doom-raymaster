@@ -73,6 +73,7 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 
 #include "d_main.h"
+#include "d_harness.h"
 
 //
 // D-DoomLoop()
@@ -146,6 +147,9 @@ int 		eventtail;
 //
 void D_PostEvent (event_t* ev)
 {
+    // A -fixedfps run must repeat: a stray key or mouse move would change it.
+    if (harness_fixedfps)
+	return;
     events[eventhead] = *ev;
     eventhead = (++eventhead)&(MAXEVENTS-1);
 }
@@ -174,6 +178,13 @@ void D_ProcessEvents (void)
 }
 
 
+
+
+void D_EndFrame (void)
+{
+    D_HarnessFrame ();
+    I_AdvanceFrameTime ();
+}
 
 
 //
@@ -317,6 +328,7 @@ void D_Display (void)
     if (!wipe)
     {
 	I_FinishUpdate ();              // page flip or blit buffer
+	D_EndFrame ();
 	return;
     }
     
@@ -327,17 +339,22 @@ void D_Display (void)
 
     do
     {
-	do
+	for (;;)
 	{
 	    nowtime = I_GetTime ();
 	    tics = nowtime - wipestart;
-	} while (!tics);
+	    if (tics)
+		break;
+	    // Sleep, not spin: the virtual clock of -fixedfps moves only in I_Sleep.
+	    I_Sleep (1);
+	}
 	wipestart = nowtime;
 	done = wipe_ScreenWipe(wipe_Melt
 			       , 0, 0, SCREENWIDTH, SCREENHEIGHT, tics);
 	I_UpdateNoBlit ();
 	M_Drawer ();                            // menu is drawn even on top of wipes
 	I_FinishUpdate ();                      // page flip or blit buffer
+	D_EndFrame ();
     } while (!done);
 }
 
@@ -1066,6 +1083,7 @@ void D_DoomMain (void)
 
     printf ("M_LoadDefaults: Load system defaults.\n");
     M_LoadDefaults ();              // load before initing other systems
+    D_HarnessInit ();
 
     printf ("Z_Init: Init zone memory allocation daemon. \n");
     Z_Init ();

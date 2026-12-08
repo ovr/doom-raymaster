@@ -51,6 +51,10 @@ void D_DoomMain (void);
 // Called by IO functions when input is detected.
 void D_PostEvent (event_t* ev);
 
+// After every presented frame (each I_FinishUpdate in D_Display): the
+// -fixedfps clock moves on and the -captureat captures are taken.
+void D_EndFrame (void);
+
 	
 
 //

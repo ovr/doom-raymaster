@@ -15,7 +15,7 @@ Keep this file current: a change of what it describes changes its text in the sa
 
 ## Layout
 
-- `linuxdoom-1.10/`: the game (C). The `i_*.c` files are the platform layer, now Win32 (see Architecture).
+- `linuxdoom-1.10/`: the game (C). The `i_*.c` files are the platform layer, now Win32 (see Architecture). `d_harness.c` is the test harness (see Test harness).
 - `CMakeLists.txt`: the Windows build. `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
@@ -32,14 +32,30 @@ Keep this file current: a change of what it describes changes its text in the sa
   - `-nosound`: no audio device (sound effects still load).
   - `-nomouse`: the mouse stays with the desktop; `-noactivate`: the window opens without taking the focus. Use both for runs beside other work.
   - `-fullscreen`: start borderless fullscreen; Alt+Enter toggles it.
+  - The test harness options: see Test harness.
 - Benchmark: `doom.exe -iwad <DOOM.WAD> -timedemo demo1 -nosound -nomouse -noactivate` prints `timed <gametics> in <realtics>` (realtics are 1/35 s and include the opening screen melt) and exits through `I_Error`.
+- Screenshots: F1 with `-devparm` (id's key) writes `DOOM<nn>.png` to the current directory, the frame as `-captureat` writes it.
+
+## Test harness
+
+Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Example: `doom.exe -iwad <DOOM.WAD> -playdemo demo1 -fixedfps 35 -capture A -captureat tic:100,tic:1000 -captureexit -statehash A.txt -nosound -nomouse -noactivate`.
+
+- `-fixedfps <N>`: a virtual clock. Each presented frame moves it on by 1/N s and `I_Sleep(ms)` by ms instead of sleeping, so a run goes as fast as the machine draws and repeats byte for byte. Input from the window is dropped; closing the window still quits. The game still draws at most one frame per tic (the melt too), so for now N above 35 gives the frames of 35; only the fraction of `I_GetTimeFixed` differs.
+- `-capture <dir>`: the folder for captures, created with its parents (default: the current directory).
+- `-captureat <list>`: comma-separated `tic:<N>` (the first presented frame with `gametic >= N`) and `frame:<N>` (the N-th presented frame since start, 0-based, melt frames included). Written as `<dir>/t<N>.png` and `<dir>/f<N>.png` with N in 5 digits: the 320x200 `screens[0]` as presented (menus included) through the palette with gamma.
+- `-captureexit`: quit (`I_Quit`) once the last listed capture is written.
+- `-statehash <file>`: a line `<gametic> <crc32, 8 hex digits>` for every tic run in a level (LF line ends). The CRC-32 is zlib's, over 4-byte little-endian values in this order: per mobj in thinker order type, x, y, z, angle, momx, momy, momz, health, state index (`state - states`), flags; per player in game health, armorpoints, `ammo[]`, readyweapon; then `prndindex`. The hash does not depend on the clock: a demo gives the same lines at any `-fixedfps` and on the real clock (where `-captureexit` may stop a tic later).
+- `-camera <x> <y> <angle> [<z> [<pitch>]]`: on every level load the console player is put there, without telefrag and with no momentum. Map units, the angle in degrees (0 = east, counter-clockwise), z the feet (default: the floor there; higher falls). The pitch is kept in `harness_camerapitch` for freelook; nothing reads it yet.
+- `-notarget`: monsters neither see nor hear the console player (`CF_NOTARGET`, checked in `P_LookForPlayers` and `A_Look`). Without it nothing changes, demos included.
+- `-screenblocks <3..11>`: the view size for this run; `default.cfg` keeps its own.
 
 ## Architecture
 
 - The game is id's single-threaded loop (`D_DoomLoop`): 35 tics a second, one frame drawn after the tics are run. While the next tic is not due, `TryRunTics` sleeps 1 ms (`I_Sleep`, with `timeBeginPeriod(1)`).
 - `i_video.c`: a Win32 window. Each frame the 8-bit `screens[0]` goes through the palette (gamma applied) into a 32-bit DIB that `StretchDIBits` scales to the window at 4:3, as on a CRT. Keys come from `WM_KEYDOWN`/`WM_SYSKEYDOWN` (`,` and `.` by key position under any layout), the mouse from raw input while the window has focus (the cursor is clipped and hidden); losing the focus releases every held key.
 - `i_sound.c`: id's mixer (8 channels, 11025 Hz, 16-bit stereo) runs in an audio thread that refills a queue of 4 waveOut buffers of 256 frames (about 93 ms); one lock guards the channels the game thread starts, moves and stops. There is no music yet: the music API is still id's dummy.
-- `i_system.c`: the time (`QueryPerformanceCounter`), the 32 MB zone, quit and errors. `i_net.c`: id's UDP code on Winsock. `i_port.h`: the POSIX file and string calls under their Windows names.
+- `i_system.c`: the time, the 32 MB zone, quit and errors. `I_GetTimeFixed` gives the time in tics as 16.16 in 64 bits (the fraction is for interpolation), from `QueryPerformanceCounter` or, under `-fixedfps`, from the virtual clock; `I_GetTime` is its whole part. The virtual clock moves only in `I_Sleep` and `D_EndFrame`, so code that waits for time must sleep, not spin on `I_GetTime` (the screen melt loop sleeps 1 ms). `i_net.c`: id's UDP code on Winsock. `i_port.h`: the POSIX file and string calls under their Windows names.
+- `D_EndFrame` (d_main.c) runs after every `I_FinishUpdate` in `D_Display`, normal frames and each melt frame: it takes the captures that are due and moves the virtual clock on. A new presenter keeps this call after each presented frame. Captures go through `I_CaptureFrame` (i_video.c, `screens[0]` through `win_palette`) and `I_WritePNG` (i_png.c, stb_image_write). The harness hooks the game in `D_PostEvent` (input dropped), after `P_SetupLevel` in `G_DoLoadLevel` (camera, notarget) and at the end of `G_Ticker` (state hash).
 - 64-bit: id's code assumed 4-byte pointers in several places (texture tables, `maptexture_t`, the sector line lists, aligned colormaps, the config's string defaults, the `sprnames` terminator, the savegame buffer); they are fixed. Keep `sizeof` in new allocations, and remember that WAD structures must keep their on-disk layout.
 
 ## Code conventions
