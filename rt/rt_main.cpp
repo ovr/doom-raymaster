@@ -13,6 +13,7 @@
 
 #include "rt_local.h"
 #include "rt_nrd.h"
+#include "rt_level.h"
 #include "../linuxdoom-1.10/rt_api.h"
 
 #include "palette_cs.h"
@@ -457,6 +458,33 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 	DestroyBuffer(readback);
 	DestroyImage(target);
 	return ok ? (int)bytes : 0;
+}
+
+int RT_Active(void)
+{
+	return s.ready && !s.failed;
+}
+
+void RT_LoadResources(const rt_resources_t *)
+{
+}
+
+void RT_LoadLevel(const rt_level_t *level)
+{
+	LevelGeometry g;
+	BuildLevelGeometry(*level, g);
+	printf("RT_LoadLevel: %s: %zu polygons, %u empty subsectors, %zu vertices, %zu triangles\n",
+		level->name, g.polygons.size(), g.emptySubsectors, g.rules.size(), g.triSurface.size());
+	fflush(stdout);
+}
+
+void RT_SetFrame(const rt_frame_t *)
+{
+}
+
+int RT_ReadScreen(uint8_t *)
+{
+	return 0;
 }
 
 void RT_Shutdown(void)

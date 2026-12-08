@@ -14,6 +14,8 @@ set(RT_SHADER_OUT ${CMAKE_BINARY_DIR}/rt_shaders)
 
 add_library(doom_rt STATIC
 	rt_local.h
+	rt_level.h
+	rt_level.cpp
 	rt_device.cpp
 	rt_swapchain.cpp
 	rt_main.cpp

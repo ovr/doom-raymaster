@@ -74,6 +74,7 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 #include "d_main.h"
 #include "d_harness.h"
+#include "rt_game.h"
 
 //
 // D-DoomLoop()
@@ -314,6 +315,7 @@ void D_Display (void)
 	}
 	R_RenderPlayerView (&players[displayplayer]);
     }
+    RTG_Frame (d_view3d && !wipe);
 
     if (gamestate == GS_LEVEL && gametic)
 	HU_Drawer ();

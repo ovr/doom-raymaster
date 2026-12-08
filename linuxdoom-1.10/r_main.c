@@ -39,6 +39,7 @@ static const char rcsid[] = "$Id: r_main.c,v 1.5 1997/02/03 22:45:12 b1 Exp $";
 
 #include "r_local.h"
 #include "r_sky.h"
+#include "rt_game.h"
 
 
 
@@ -910,8 +911,9 @@ void R_RenderPlayerView (player_t* player)
     
     // Check for new console commands.
     NetUpdate ();
-    
-    R_DrawMasked ();
+
+    if (!RTG_WorldOnly ())
+	R_DrawMasked ();
 
     // Check for new console commands.
     NetUpdate ();				

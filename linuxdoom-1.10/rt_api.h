@@ -4,6 +4,10 @@
 
 // The Vulkan renderer (rt/, C++) as the game's C code sees it. Fixed-width types only:
 // the C++ side never includes the game's headers, where boolean is an enum in C.
+//
+// The world reaches the renderer through rt_game.c: the map once per level (RT_LoadLevel),
+// textures once (RT_LoadResources), and every frame the state that moves (RT_SetFrame).
+// Positions and heights are the game's 16.16 fixed point, angles 32-bit BAM.
 
 #ifndef RT_API_H
 #define RT_API_H
@@ -20,16 +24,21 @@ enum
     RT_INIT_NOVSYNC	= 2,	// MAILBOX or IMMEDIATE instead of FIFO
     RT_INIT_CHECK	= 4,	// at frame 100 compare the GPU palette pass with the CPU
     RT_INIT_NRDTEST	= 8,	// the NRD smoke test instead of the game (DOOM_NRD builds)
-    RT_INIT_NONRD	= 16	// no denoiser, as in a build without NRD
+    RT_INIT_NONRD	= 16,	// no denoiser, as in a build without NRD
+    RT_INIT_COMPARE	= 32	// every 3D frame: the GPU view against the software one
 };
 
 // 1 on success. On failure it prints why, frees what it made and returns 0.
 int RT_Init (void *hwnd, int flags);
 
+// 1 while the renderer runs: initialised and not stopped by an error.
+int RT_Active (void);
+
 // The window's new client size; 0x0 (minimised) pauses presenting.
 void RT_Resize (int width, int height);
 
-// 320x200 palette indices and 256 colours 0x00RRGGBB, gamma applied.
+// 320x200 palette indices and 256 colours 0x00RRGGBB, gamma applied. With a frame set by
+// RT_SetFrame, the traced view replaces the screen inside the view window.
 void RT_PresentScreen (const uint8_t *screen, const uint32_t *palette);
 
 // The last presented image with its black bars, RGBA8 top-down. Sets *width and *height and
@@ -39,7 +48,142 @@ int RT_ReadLastFrame (void *rgba, int maxbytes, int *width, int *height);
 // A test asked for at RT_Init: 1 passed, -1 failed, 0 still running or none.
 int RT_TestResult (void);
 
+// The last presented 320x200 screen, view included, as RGBA8: 1 on success.
+int RT_ReadScreen (uint8_t *rgba);
+
 void RT_Shutdown (void);
+
+
+// The map as P_SetupLevel left it. Indices refer to the game's arrays.
+typedef struct
+{
+    int32_t	x, y;
+} rt_vertex_t;
+
+typedef struct
+{
+    int32_t	v1, v2;
+    int32_t	flags;		// ML_*
+} rt_line_t;
+
+typedef struct
+{
+    int32_t	v1, v2;		// the seg's own vertices: the nodes builder rounded split points
+    uint32_t	angle;		// from the SEGS lump
+    int32_t	offset;		// from the line's start to v1
+    int32_t	line;
+    int32_t	side;		// 0: the line's front, 1: its back
+    int32_t	sidedef;
+    int32_t	frontsector;	// the sector of the seg's subsector, which the renderer lights it by
+    int32_t	backsector;	// -1 for a one-sided line
+} rt_seg_t;
+
+typedef struct
+{
+    int32_t	firstseg, numsegs;
+    int32_t	sector;
+} rt_subsector_t;
+
+// Child 0 lies right of (x,y)->(x+dx,y+dy), as R_PointOnSide's front.
+#define RT_NODE_SUBSECTOR	0x8000
+
+typedef struct
+{
+    int32_t	x, y, dx, dy;
+    int32_t	children[2];
+} rt_node_t;
+
+typedef struct
+{
+    const char		*name;		// E1M1, MAP01
+    int32_t		numvertexes, numlines, numsides, numsectors;
+    int32_t		numsegs, numsubsectors, numnodes;
+    const rt_vertex_t	*vertexes;
+    const rt_line_t	*lines;
+    const rt_seg_t	*segs;
+    const rt_subsector_t *subsectors;
+    const rt_node_t	*nodes;
+} rt_level_t;
+
+// Builds the level's geometry; frames before the next RT_LoadLevel refer to it.
+void RT_LoadLevel (const rt_level_t *level);
+
+// -rtcoverage: random points against the level's floor polygons, printed per level.
+// locate is R_PointInSubsector; returns 1 when every point checks out.
+int RT_CheckCoverage (const rt_level_t *level, int samples, int32_t (*locate) (int32_t x, int32_t y));
+
+
+// Pixels are palette indices, images row-major.
+typedef struct
+{
+    int32_t	width, height;		// the texture's own size
+    int32_t	widthmask;		// R_GetColumn's mask: a power of two minus one
+    int32_t	heightfixed;		// textureheight[], which pegging uses
+    const uint8_t *columns;		// (widthmask+1) x 128: the bytes R_GetColumn gives the column drawer
+    const uint8_t *composite;		// width x height x 2: index, coverage 0 or 255
+} rt_texture_t;
+
+typedef struct
+{
+    int32_t		numtextures, numflats;
+    const rt_texture_t	*textures;
+    const uint8_t	*flats;		// numflats x 64x64
+    const uint8_t	*colormaps;	// 34 x 256: 32 light levels, invulnerability, black
+    const int32_t	*finesine;	// 10240
+    const int32_t	*finetangent;	// 4096
+    const uint32_t	*tantoangle;	// 2049
+} rt_resources_t;
+
+// Once, before the first level: the renderer keeps its own copies.
+void RT_LoadResources (const rt_resources_t *resources);
+
+
+typedef struct
+{
+    int32_t	floorheight, ceilingheight;
+    int16_t	floorpic, ceilingpic;	// before flattranslation
+    int16_t	lightlevel, pad;
+} rt_sector_state_t;
+
+typedef struct
+{
+    int32_t	textureoffset, rowoffset;
+    int16_t	toptexture, bottomtexture, midtexture;	// before texturetranslation; 0 is none
+    int16_t	pad;
+} rt_side_state_t;
+
+// The view as R_SetupFrame takes it, and R_ExecuteSetViewSize's window and tables.
+typedef struct
+{
+    int32_t	x, y, z;
+    uint32_t	angle;
+    int32_t	extralight;
+    int32_t	fixedcolormap;		// colormap number, 0 for none
+    int32_t	skytexture, skyflatnum, skytexturemid;
+    int32_t	windowx, windowy;	// the view window on the 320x200 screen
+    int32_t	scaledwidth, height;
+    int32_t	width, detailshift;	// width = scaledwidth >> detailshift
+    int32_t	centerx, centery;
+    uint32_t	xtoviewangle[321];
+    int32_t	yslope[200];
+    int32_t	distscale[320];
+    uint8_t	scalelight[16][48];	// colormap numbers
+    uint8_t	zlight[16][128];
+} rt_view_t;
+
+typedef struct
+{
+    int32_t			tic;		// gametic, for reports
+    rt_view_t			view;
+    const rt_sector_state_t	*sectors;	// numsectors of the level loaded
+    const rt_side_state_t	*sides;		// numsides
+    const int32_t		*texturetranslation;
+    const int32_t		*flattranslation;
+    const uint8_t		*screen;	// 320x200 the software drew, for -rtcompare
+} rt_frame_t;
+
+// The view for the next RT_PresentScreen and the repaints after it; NULL for none.
+void RT_SetFrame (const rt_frame_t *frame);
 
 #ifdef __cplusplus
 }

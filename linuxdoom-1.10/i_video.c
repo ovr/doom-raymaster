@@ -50,6 +50,7 @@
 #define RT_Resize(w, h)
 #define RT_PresentScreen(screen, palette)
 #define RT_TestResult() 0
+#define RT_ReadScreen(rgba) 0
 #define RT_Shutdown()
 #endif
 
@@ -560,9 +561,22 @@ void I_ReadScreen (byte* scr)
 int I_CaptureFrame (const char* path)
 {
     static byte	rgb[SCREENWIDTH*SCREENHEIGHT*3];
+    static byte	rgba[SCREENWIDTH*SCREENHEIGHT*4];
     uint32_t	color;
     byte*	screen;
     int		i;
+
+    // With rt the screen as the GPU composed it: the traced view in its window.
+    if (win_rt && RT_ReadScreen (rgba))
+    {
+	for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
+	{
+	    rgb[i*3+0] = rgba[i*4+0];
+	    rgb[i*3+1] = rgba[i*4+1];
+	    rgb[i*3+2] = rgba[i*4+2];
+	}
+	return I_WritePNG (path, SCREENWIDTH, SCREENHEIGHT, rgb);
+    }
 
     screen = V_ComposedScreen ();
     for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
@@ -630,6 +644,8 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NRDTEST;
     if (M_CheckParm ("-nonrd"))
 	flags |= RT_INIT_NONRD;
+    if (M_CheckParm ("-rtcompare"))
+	flags |= RT_INIT_COMPARE;
     win_rt = RT_Init (win_hwnd, flags) != 0;
     if (!win_rt && (flags & RT_INIT_NRDTEST))
 	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");
