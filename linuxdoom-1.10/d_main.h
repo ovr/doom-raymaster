@@ -63,6 +63,13 @@ extern boolean	d_view3d;
 // which pixels of the view window still show it once the 2D drawing is done.
 extern boolean	d_splitview;
 
+// Config: uncapped (1) draws frames between tics; fps_limit (0 = none) caps them.
+extern int	uncapped;
+extern int	fps_limit;
+
+// This frame runs uncapped: the config's uncapped, and not a netgame or singletics.
+extern boolean	d_uncapped;
+
 	
 
 //

@@ -33,6 +33,7 @@ static const char rcsid[] = "$Id: d_net.c,v 1.3 1997/02/03 22:01:47 b1 Exp $";
 #include "g_game.h"
 #include "doomdef.h"
 #include "doomstat.h"
+#include "d_main.h"
 
 #define	NCMD_EXIT		0x80000000
 #define	NCMD_RETRANSMIT		0x40000000
@@ -714,6 +715,10 @@ void TryRunTics (void)
     // wait for new tics if needed
     while (lowtic < gametic/ticdup + counts)
     {
+	// Uncapped: nothing is due, so draw another frame instead of waiting.
+	if (d_uncapped)
+	    return;
+
 	// Give the CPU back while the next tic is not due.
 	I_Sleep (1);
 	NetUpdate ();

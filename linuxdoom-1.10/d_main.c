@@ -102,6 +102,10 @@ boolean		singletics = false; // debug flag to cancel adaptiveness
 boolean		d_view3d;
 boolean		d_splitview;
 
+int		uncapped = 1;
+int		fps_limit;
+boolean		d_uncapped;
+
 
 
 //extern int soundVolume;
@@ -187,6 +191,25 @@ void D_EndFrame (void)
 {
     D_HarnessFrame ();
     I_AdvanceFrameTime ();
+    if (d_uncapped)
+	I_LimitFrameRate (fps_limit);
+}
+
+
+// The fraction of the next tic the wall clock is into, from the wall tic of the
+// last ticcmd built (gametime), so it stays in [0, 1] when the game falls behind.
+static void D_SetFrameFraction (void)
+{
+    extern int	gametime;
+    int64_t	frac;
+
+    if (!d_uncapped)
+    {
+	r_frac = FRACUNIT;
+	return;
+    }
+    frac = I_GetTimeFixed () - ((int64_t) gametime << FRACBITS);
+    r_frac = frac < 0 ? 0 : frac > FRACUNIT ? FRACUNIT : (fixed_t) frac;
 }
 
 
@@ -395,6 +418,10 @@ void D_DoomLoop (void)
 	I_StartFrame ();
 	D_HarnessFrameStart ();
 
+	// Uncapped, a frame is drawn every time round, not only once a tic has run.
+	// A timedemo (singletics) and a netgame keep one frame per tic.
+	d_uncapped = uncapped && !netgame && !singletics;
+
 	// process one or more tics
 	if (singletics)
 	{
@@ -414,6 +441,10 @@ void D_DoomLoop (void)
 	}
 		
 	S_UpdateSounds (players[consoleplayer].mo);// move positional sounds
+
+	// Window messages every frame, also when no tic was due.
+	I_PumpEvents ();
+	D_SetFrameFraction ();
 
 	// Update display, next frame, with current state.
 	D_Display ();

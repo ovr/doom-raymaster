@@ -39,6 +39,9 @@ void D_HarnessLevelLoaded (void);
 // At the end of every G_Ticker: a -statehash line while in a level.
 void D_HarnessTic (void);
 
+// In I_Quit: under -fixedfps the count of frames presented and tics run.
+void D_HarnessQuit (void);
+
 // Before the config is written: -screenblocks lasts one run.
 void D_HarnessRestoreDefaults (void);
 

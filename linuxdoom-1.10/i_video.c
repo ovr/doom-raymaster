@@ -460,6 +460,17 @@ void I_StartFrame (void)
 //
 void I_StartTic (void)
 {
+    if (!win_hwnd)
+	return;
+
+    I_PumpEvents ();
+    if (win_mousedx || win_mousedy)
+	I_PostMouse ();
+}
+
+
+void I_PumpEvents (void)
+{
     MSG		msg;
 
     if (!win_hwnd)
@@ -470,9 +481,6 @@ void I_StartTic (void)
 
     if (win_quit)
 	I_Quit ();
-
-    if (win_mousedx || win_mousedy)
-	I_PostMouse ();
 }
 
 

@@ -541,6 +541,12 @@ void D_HarnessFrame (void)
 	I_Quit ();
 }
 
+void D_HarnessQuit (void)
+{
+    if (harness_fixedfps)
+	printf ("D_Harness: %d frames, gametic %d\n", framecount, gametic);
+}
+
 void D_HarnessLevelLoaded (void)
 {
     player_t*	player;

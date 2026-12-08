@@ -39,6 +39,7 @@
 
 #include "d_net.h"
 #include "g_game.h"
+#include "d_harness.h"
 
 #include "i_system.h"
 
@@ -130,6 +131,50 @@ void I_Sleep (int ms)
 	Sleep (ms);
 }
 
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION	0x00000002
+#endif
+
+void I_LimitFrameRate (int fps)
+{
+    static HANDLE		timer;
+    static LARGE_INTEGER	freq;
+    static int64_t		next;	// counter value the next frame may start at
+    LARGE_INTEGER		now;
+    LARGE_INTEGER		due;
+    int64_t			period;
+
+    if (fixedfps || fps <= 0)
+    {
+	next = 0;
+	return;
+    }
+    if (!timer)
+    {
+	QueryPerformanceFrequency (&freq);
+	// High resolution since Windows 10 1803; an older one gets the plain timer.
+	timer = CreateWaitableTimerExW (NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	if (!timer)
+	    timer = CreateWaitableTimerW (NULL, TRUE, NULL);
+	if (!timer)
+	    return;
+    }
+
+    period = freq.QuadPart / fps;
+    QueryPerformanceCounter (&now);
+    if (next && now.QuadPart < next)
+    {
+	due.QuadPart = -((next - now.QuadPart) * 10000000 / freq.QuadPart);
+	if (due.QuadPart < 0 && SetWaitableTimer (timer, &due, 0, NULL, NULL, FALSE))
+	    WaitForSingleObject (timer, INFINITE);
+	next += period;
+    }
+    else if (next && now.QuadPart - next < period)
+	next += period;
+    else
+	next = now.QuadPart + period;
+}
+
 
 
 //
@@ -148,6 +193,7 @@ void I_Init (void)
 //
 void I_Quit (void)
 {
+    D_HarnessQuit ();
     D_QuitNetGame ();
     I_ShutdownSound();
     I_ShutdownMusic();

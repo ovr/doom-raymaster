@@ -43,6 +43,10 @@ extern int		viewheight;
 extern int		viewwindowx;
 extern int		viewwindowy;
 
+// How far the frame is from the last tic run towards the next, 0..FRACUNIT.
+// FRACUNIT shows the last tic as it is: capped, a timedemo, a netgame.
+extern fixed_t		r_frac;
+
 
 
 extern int		centerx;

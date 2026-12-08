@@ -56,6 +56,10 @@ void I_Sleep (int ms);
 void I_SetFixedFPS (int fps);
 void I_AdvanceFrameTime (void);
 
+// Waits until 1/fps s after the last frame (a high-resolution waitable timer).
+// Nothing under -fixedfps or with fps 0; a frame that runs late resets the pace.
+void I_LimitFrameRate (int fps);
+
 
 //
 // Called by D_DoomLoop,
@@ -74,6 +78,10 @@ void I_StartFrame (void);
 // Quick syncronous operations are performed here.
 // Can call D_PostEvent.
 void I_StartTic (void);
+
+// The window's messages: keys and mouse buttons become events, a close quits.
+// D_DoomLoop calls it every frame, I_StartTic before each ticcmd is built.
+void I_PumpEvents (void);
 
 // Asynchronous interrupt functions should maintain private queues
 // that are read by the synchronous functions

@@ -81,6 +81,8 @@ angle_t			viewangle;
 fixed_t			viewcos;
 fixed_t			viewsin;
 
+fixed_t			r_frac = FRACUNIT;
+
 player_t*		viewplayer;
 
 // 0 = high, 1 = low
