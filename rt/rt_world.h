@@ -22,6 +22,7 @@ struct WorldOutput
 	// recorded nothing.
 	VkDeviceAddress frame = 0, sectors = 0, sides = 0, translation = 0;
 	VkDeviceAddress segs = 0, surfaces = 0, triSurface = 0, textures = 0, colormaps = 0;
+	VkDeviceAddress maskedTriSurface = 0;	// surface per triangle of the masked middles' BLAS
 	uint32_t numtextures = 0, numflats = 0;
 	const rt_view_t *view = nullptr;
 };
@@ -37,6 +38,9 @@ void WorldSetScreenMask(const uint8_t *mask);
 void WorldSkipCompare();
 // A flat's RT_BINDING_TEXTURES slot (R8 indices), UINT32_MAX before the textures load.
 uint32_t WorldFlatTexture(int32_t flat);
+
+// The view of the frame set last when it shows a 3D view, else NULL.
+const rt_view_t *WorldView();
 
 // After the frame's fence: reads the timestamps that frame slot wrote last time.
 void WorldBeginFrame(uint32_t frame);

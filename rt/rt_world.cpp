@@ -605,6 +605,11 @@ void WorldSetScreenMask(const uint8_t *mask)
 		w.mask.assign(mask, mask + kScreenPixels);
 }
 
+const rt_view_t *WorldView()
+{
+	return w.view && w.masked ? &w.frame : nullptr;
+}
+
 void WorldSkipCompare()
 {
 	w.fresh = false;
@@ -718,6 +723,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	out.triSurface = w.triSurface.address;
 	out.textures = w.textures.address;
 	out.colormaps = w.colormaps.address;
+	out.maskedTriSurface = w.maskedTriSurface.address;
 	out.numtextures = w.numtextures;
 	out.numflats = w.numflats;
 	out.view = &w.frame;

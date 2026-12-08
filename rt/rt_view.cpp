@@ -16,6 +16,7 @@
 // fy = 1.2 fx with aspect_correct (id's pixels on a 4:3 CRT), so wider windows see more (Hor+).
 
 #include "rt_view.h"
+#include "rt_things.h"
 
 #include "view_cs.h"
 #include "composite_cs.h"
@@ -38,9 +39,10 @@ struct View
 	VkPipeline composite = VK_NULL_HANDLE;
 	Image image, composed, wipeStart, wipeEnd;
 	rt_screen_t screen = { 0, 1, 0, 0, -1 };
-	ViewCamera last = {};
-	bool hasLast = false;
+	ViewCamera camera = {}, last = {};
+	bool prepared = false, hasLast = false;
 	int4 rect = {};
+	uint32_t seed = 0;
 };
 
 View vw;
@@ -79,6 +81,35 @@ void MakeCamera(const rt_view_t &v, const Layout &l, ViewCamera &c, int4 &rect)
 			(int)std::ceil(l.areaY + (v.windowy + v.height) * sz) };
 	rect.z = std::clamp(rect.z, 0, w);
 	rect.w = std::clamp(rect.w, 0, h);
+}
+
+// The planes of the view's edges through the eye, normals inward.
+ThingsFrustum MakeFrustum(const ViewCamera &c, const int4 &rect)
+{
+	auto dir = [&](double px, double py, double out[3]) {
+		const double dx = (px - c.center.x) / c.focal.x, dy = (py - c.center.y) / c.focal.y;
+		out[0] = c.forward.x + dx * c.right.x - dy * c.up.x;
+		out[1] = c.forward.y + dx * c.right.y - dy * c.up.y;
+		out[2] = c.forward.z + dx * c.right.z - dy * c.up.z;
+	};
+	double corner[4][3];
+	dir(rect.x, rect.y, corner[0]);
+	dir(rect.z, rect.y, corner[1]);
+	dir(rect.z, rect.w, corner[2]);
+	dir(rect.x, rect.w, corner[3]);
+	const double f[3] = { c.forward.x, c.forward.y, c.forward.z };
+	ThingsFrustum fr = { { c.origin.x, c.origin.y, c.origin.z }, {} };
+	for (int i = 0; i < 4; i++)
+	{
+		const double *a = corner[i], *b = corner[(i + 1) & 3];
+		double n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+		double len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		if (n[0] * f[0] + n[1] * f[1] + n[2] * f[2] < 0)
+			len = -len;
+		for (int k = 0; k < 3; k++)
+			fr.planes[i][k] = len != 0 ? (float)(n[k] / len) : 0.0f;
+	}
+	return fr;
 }
 
 bool CreateTarget(Image &img, VkExtent2D size)
@@ -175,14 +206,25 @@ const rt_screen_t &ViewScreen()
 	return vw.screen;
 }
 
+void ViewPrepare(const Layout &layout)
+{
+	const rt_view_t *view = vw.modern ? WorldView() : nullptr;
+	vw.prepared = view != nullptr;
+	if (!view)
+		return;
+	MakeCamera(*view, layout, vw.camera, vw.rect);
+	const ThingsFrustum frustum = MakeFrustum(vw.camera, vw.rect);
+	ThingsSetFrustum(&frustum);
+}
+
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
 	const Layout &layout)
 {
-	if (!vw.modern || !world.frame || !world.view)
+	if (!vw.modern || !vw.prepared || !world.frame || !world.view)
 		return false;
 
 	ViewData d = {};
-	MakeCamera(*world.view, layout, d.camera, vw.rect);
+	d.camera = vw.camera;
 	d.previous = vw.hasLast ? vw.last : d.camera;
 	vw.last = d.camera;
 	vw.hasLast = true;
@@ -201,6 +243,19 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	d.numflats = world.numflats;
 	d.dstImage = vw.image.imageSlot;
 	d.projection = (float)(world.view->centerx << world.view->detailshift);
+	ThingsInputs things;
+	if (ThingsUpload(upload, things))
+	{
+		d.things = things.things;
+		d.spriteFrames = things.frames;
+		d.spriteLumps = things.lumps;
+		d.translations = things.translations;
+		d.psprites = things.psprites;
+		d.numthings = things.numthings;
+	}
+	d.maskedTriSurface = world.maskedTriSurface;
+	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };
+	d.seed = vw.seed++;
 	const VkDeviceAddress data = upload.Push(&d, sizeof(d));
 	if (!data || vw.rect.z <= vw.rect.x || vw.rect.w <= vw.rect.y)
 		return false;

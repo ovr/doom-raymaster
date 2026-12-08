@@ -29,6 +29,8 @@ VkExtent2D ViewMaxSize();
 void ViewSetScreen(const rt_screen_t &screen);
 const rt_screen_t &ViewScreen();
 
+// Before the world records: this frame's camera and the things' frustum from it.
+void ViewPrepare(const Layout &layout);
 // view_cs into the view image when the world recorded this frame: false when it did not.
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
 	const Layout &layout);

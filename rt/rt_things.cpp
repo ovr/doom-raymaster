@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// Things in classic mode. A thing's AABB holds its sprite card at every rotation, so a ray
-// through any pixel the card covers enters the box; things_cs then builds the card itself
-// (shaders/things.hlsli). Things behind the view or beyond id's 4:1 side limit are left out.
+// A thing's AABB holds its sprite card at every rotation, so a ray through any pixel the card
+// covers enters the box; things_cs or view_cs builds the card itself. Left out: things outside
+// the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit.
 
 #include "rt_things.h"
 
@@ -43,6 +43,8 @@ struct Things
 
 	bool given = false;
 	std::vector<rt_thing_t> all, visible;	// visible: in front of the view, in the BLAS
+	bool frustumSet = false;
+	ThingsFrustum frustum = {};
 	rt_psprite_t psprites[2] = {};
 
 	uint32_t capacity = 0;
@@ -322,6 +324,27 @@ bool ThingsShown()
 	return th.sprites && th.given;
 }
 
+void ThingsSetFrustum(const ThingsFrustum *frustum)
+{
+	th.frustumSet = frustum != nullptr;
+	if (frustum)
+		th.frustum = *frustum;
+}
+
+// The bounding sphere of the thing's frame against the modern view's planes.
+static bool InFrustum(const rt_thing_t &t)
+{
+	const FrameBounds &b = th.bounds[t.frame];
+	const double half = (b.top - b.bottom) / 2;
+	const double c[3] = { t.x / 65536.0 - th.frustum.origin[0], t.y / 65536.0 - th.frustum.origin[1],
+		t.z / 65536.0 + b.bottom + half - th.frustum.origin[2] };
+	const double radius = std::sqrt((double)b.radius * b.radius + half * half) + 2;
+	for (const float *n : th.frustum.planes)
+		if (n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < -radius)
+			return false;
+	return true;
+}
+
 VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 {
 	th.frame = frame;
@@ -338,6 +361,12 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 	{
 		if (t.frame < 0 || (size_t)t.frame >= th.bounds.size())
 			continue;
+		if (th.frustumSet)
+		{
+			if (InFrustum(t))
+				th.visible.push_back(t);
+			continue;
+		}
 		const double dx = t.x / 65536.0 - vx, dy = t.y / 65536.0 - vy;
 		const double tz = dx * c + dy * s, tx = dx * s - dy * c;
 		if (tz < 3.9 || std::abs(tx) > 4 * tz + 0.1)
@@ -350,14 +379,15 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 		return 0;
 	}
 
-	// A ray finds the card within a column or two of where id's projection puts it.
+	// A ray finds the classic card within a column or two of where id's projection puts it; the
+	// modern card lies in the box.
 	VkAabbPositionsKHR *boxes = (VkAabbPositionsKHR *)th.aabbs[frame].mapped;
 	for (size_t i = 0; i < th.visible.size(); i++)
 	{
 		const rt_thing_t &t = th.visible[i];
 		const FrameBounds &b = th.bounds[t.frame];
 		const double x = t.x / 65536.0, y = t.y / 65536.0, z = t.z / 65536.0;
-		const double margin = 1 + 2 * std::hypot(x - vx, y - vy) / std::max(view.centerx, 1);
+		const double margin = th.frustumSet ? 1 : 1 + 2 * std::hypot(x - vx, y - vy) / std::max(view.centerx, 1);
 		const double r = b.radius + margin;
 		boxes[i] = { (float)(x - r), (float)(y - r), (float)(z + b.bottom - margin),
 			(float)(x + r), (float)(y + r), (float)(z + b.top + margin) };
@@ -386,25 +416,40 @@ uint32_t ThingsInBlas()
 	return th.built;
 }
 
-bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress trace,
-	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns)
+bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 {
+	out = ThingsInputs();
 	if (!ThingsShown())
 		return false;
 	const VkDeviceAddress things = th.visible.empty() ? 0 : upload.Push(th.visible.data(), th.visible.size() * sizeof(rt_thing_t));
 	const VkDeviceAddress psprites = upload.Push(th.psprites, sizeof(th.psprites));
 	if (!psprites || (!th.visible.empty() && !things))
 		return false;
+	out.things = things;
+	out.frames = th.frames.address;
+	out.lumps = th.lumps.address;
+	out.translations = th.translations.address;
+	out.psprites = psprites;
+	out.numthings = (uint32_t)th.visible.size();
+	return true;
+}
+
+bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress trace,
+	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns)
+{
+	ThingsInputs in;
+	if (!ThingsUpload(upload, in))
+		return false;
 	ThingsPush p = {};
 	p.trace = trace;
-	p.things = things;
-	p.frames = th.frames.address;
-	p.lumps = th.lumps.address;
-	p.translations = th.translations.address;
-	p.psprites = psprites;
+	p.things = in.things;
+	p.frames = in.frames;
+	p.lumps = in.lumps;
+	p.translations = in.translations;
+	p.psprites = in.psprites;
 	p.maskedTriSurface = maskedTriSurface;
 	p.dst = out;
-	p.numthings = (uint32_t)th.visible.size();
+	p.numthings = in.numthings;
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, th.pass);
 	Push(cmd, p);
 	vkCmdDispatch(cmd, columns, 1, 1);

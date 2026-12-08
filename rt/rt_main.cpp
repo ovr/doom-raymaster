@@ -289,6 +289,7 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
 	}
 
+	ViewPrepare(layout);
 	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
 	StatsMark(cmd, s.frame, "world");
 	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout);

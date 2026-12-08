@@ -176,13 +176,14 @@ static void RTG_ExportPSprite (player_t* player, pspdef_t* psp, rt_psprite_t* ou
 
     if (player->powers[pw_invisibility] > 4*32 || player->powers[pw_invisibility] & 8)
 	out->colormap = -1;
-    else if (fixedcolormap)
-	out->colormap = RTG_Colormap (fixedcolormap);
+    // The player's own values, which R_SetupFrame copies: the modern view does not run it.
+    else if (player->fixedcolormap)
+	out->colormap = player->fixedcolormap;
     else if (psp->state->frame & FF_FULLBRIGHT)
 	out->colormap = 0;
     else
     {
-	lightnum = (player->mo->subsector->sector->lightlevel >> LIGHTSEGSHIFT) + extralight;
+	lightnum = (player->mo->subsector->sector->lightlevel >> LIGHTSEGSHIFT) + player->extralight;
 	lightnum = lightnum < 0 ? 0 : lightnum >= LIGHTLEVELS ? LIGHTLEVELS - 1 : lightnum;
 	out->colormap = RTG_Colormap (scalelight[lightnum][MAXLIGHTSCALE - 1]);
     }

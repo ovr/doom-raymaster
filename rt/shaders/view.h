@@ -48,6 +48,15 @@ struct ViewData
 	uint numflats;
 	uint dstImage;		// RGBA8, render size
 	float projection;	// id's wall scale numerator: half the view's width in 320-space pixels
+	uint64_t things;	// rt_thing_t in the things BLAS's order
+	uint64_t spriteFrames;	// RT_SPRITE_FRAME_BYTES per sprite frame
+	uint64_t spriteLumps;	// GpuSpriteLump per sprite lump
+	uint64_t translations;	// 3 x 256 bytes
+	uint64_t psprites;	// 2 x rt_psprite_t; 0 for no things at all
+	uint64_t maskedTriSurface;	// surface per triangle of the masked middles' BLAS
+	int4 area;		// the 4:3 area the 320x200 screen fills: x, y, width, height
+	uint numthings;
+	uint seed;		// a new one every frame, for the fuzz
 };
 
 struct ViewPush
