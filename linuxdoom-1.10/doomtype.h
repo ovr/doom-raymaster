@@ -24,6 +24,9 @@
 #ifndef __DOOMTYPE__
 #define __DOOMTYPE__
 
+// intptr_t for the places that keep pointers in integers.
+#include <stdint.h>
+
 
 #ifndef __BYTEBOOL__
 #define __BYTEBOOL__
@@ -41,18 +44,35 @@ typedef unsigned char byte;
 #ifdef LINUX
 #include <values.h>
 #else
+// windows.h defines some of these with the same values.
+#ifndef MAXCHAR
 #define MAXCHAR		((char)0x7f)
+#endif
+#ifndef MAXSHORT
 #define MAXSHORT	((short)0x7fff)
+#endif
 
 // Max pos 32-bit int.
-#define MAXINT		((int)0x7fffffff)	
+#ifndef MAXINT
+#define MAXINT		((int)0x7fffffff)
+#endif
+#ifndef MAXLONG
 #define MAXLONG		((long)0x7fffffff)
+#endif
+#ifndef MINCHAR
 #define MINCHAR		((char)0x80)
+#endif
+#ifndef MINSHORT
 #define MINSHORT	((short)0x8000)
+#endif
 
 // Max negative 32-bit integer.
-#define MININT		((int)0x80000000)	
+#ifndef MININT
+#define MININT		((int)0x80000000)
+#endif
+#ifndef MINLONG
 #define MINLONG		((long)0x80000000)
+#endif
 #endif
 
 

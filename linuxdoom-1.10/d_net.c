@@ -712,9 +712,11 @@ void TryRunTics (void)
     }// demoplayback
 	
     // wait for new tics if needed
-    while (lowtic < gametic/ticdup + counts)	
+    while (lowtic < gametic/ticdup + counts)
     {
-	NetUpdate ();   
+	// Give the CPU back while the next tic is not due.
+	I_Sleep (1);
+	NetUpdate ();
 	lowtic = MAXINT;
 	
 	for (i=0 ; i<doomcom->numnodes ; i++)

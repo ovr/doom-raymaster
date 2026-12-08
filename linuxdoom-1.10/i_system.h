@@ -44,6 +44,9 @@ byte*	I_ZoneBase (int *size);
 // returns current time in tics.
 int I_GetTime (void);
 
+// Gives the CPU away for about ms milliseconds.
+void I_Sleep (int ms);
+
 
 //
 // Called by D_DoomLoop,

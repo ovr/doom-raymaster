@@ -27,6 +27,15 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 #include <string.h>
 #include <stdio.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+typedef SOCKET		socket_t;
+#define NET_ERRNO	WSAGetLastError ()
+#define NET_EWOULDBLOCK	WSAEWOULDBLOCK
+// The BSD value, as on Linux: DOOM's port stays 5029.
+#define IPPORT_USERRESERVED	5000
+#else
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -34,6 +43,10 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 #include <unistd.h>
 #include <netdb.h>
 #include <sys/ioctl.h>
+typedef int		socket_t;
+#define NET_ERRNO	errno
+#define NET_EWOULDBLOCK	EWOULDBLOCK
+#endif
 
 #include "i_system.h"
 #include "d_event.h"
@@ -52,6 +65,7 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 
 
 // For some odd reason...
+#ifndef _WIN32
 #define ntohl(x) \
         ((unsigned long int)((((unsigned long int)(x) & 0x000000ffU) << 24) | \
                              (((unsigned long int)(x) & 0x0000ff00U) <<  8) | \
@@ -64,6 +78,7 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 	  
 #define htonl(x) ntohl(x)
 #define htons(x) ntohs(x)
+#endif
 
 void	NetSend (void);
 boolean NetListen (void);
@@ -75,8 +90,8 @@ boolean NetListen (void);
 
 int	DOOMPORT =	(IPPORT_USERRESERVED +0x1d );
 
-int			sendsocket;
-int			insocket;
+socket_t		sendsocket;
+socket_t		insocket;
 
 struct	sockaddr_in	sendaddress[MAXNETNODES];
 
@@ -87,14 +102,14 @@ void	(*netsend) (void);
 //
 // UDPsocket
 //
-int UDPsocket (void)
+socket_t UDPsocket (void)
 {
-    int	s;
-	
+    socket_t	s;
+
     // allocate a socket
     s = socket (PF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s<0)
-	I_Error ("can't create socket: %s",strerror(errno));
+    if (s == (socket_t) -1)
+	I_Error ("can't create socket: error %d",NET_ERRNO);
 		
     return s;
 }
@@ -104,7 +119,7 @@ int UDPsocket (void)
 //
 void
 BindToLocalPort
-( int	s,
+( socket_t	s,
   int	port )
 {
     int			v;
@@ -117,7 +132,7 @@ BindToLocalPort
 			
     v = bind (s, (void *)&address, sizeof(address));
     if (v == -1)
-	I_Error ("BindToPort: bind: %s", strerror(errno));
+	I_Error ("BindToPort: bind: error %d", NET_ERRNO);
 }
 
 
@@ -146,7 +161,7 @@ void PacketSend (void)
     }
 		
     //printf ("sending %i\n",gametic);		
-    c = sendto (sendsocket , &sw, doomcom->datalength
+    c = sendto (sendsocket , (void *)&sw, doomcom->datalength
 		,0,(void *)&sendaddress[doomcom->remotenode]
 		,sizeof(sendaddress[doomcom->remotenode]));
 	
@@ -164,15 +179,22 @@ void PacketGet (void)
     int			c;
     struct sockaddr_in	fromaddress;
     int			fromlen;
+    int			err;
     doomdata_t		sw;
-				
+
     fromlen = sizeof(fromaddress);
-    c = recvfrom (insocket, &sw, sizeof(sw), 0
+    c = recvfrom (insocket, (void *)&sw, sizeof(sw), 0
 		  , (struct sockaddr *)&fromaddress, &fromlen );
     if (c == -1 )
     {
-	if (errno != EWOULDBLOCK)
-	    I_Error ("GetPacket: %s",strerror(errno));
+	err = NET_ERRNO;
+#ifdef _WIN32
+	// A port-unreachable reply to an earlier send, not a failure.
+	if (err == WSAECONNRESET)
+	    err = NET_EWOULDBLOCK;
+#endif
+	if (err != NET_EWOULDBLOCK)
+	    I_Error ("GetPacket: error %d",err);
 	doomcom->remotenode = -1;		// no packet
 	return;
     }
@@ -228,7 +250,7 @@ int GetLocalAddress (void)
     // get local address
     v = gethostname (hostname, sizeof(hostname));
     if (v == -1)
-	I_Error ("GetLocalAddress : gethostname: errno %d",errno);
+	I_Error ("GetLocalAddress : gethostname: errno %d",NET_ERRNO);
 	
     hostentry = gethostbyname (hostname);
     if (!hostentry)
@@ -290,6 +312,14 @@ void I_InitNetwork (void)
 	return;
     }
 
+#ifdef _WIN32
+    {
+	WSADATA	wsa;
+	if (WSAStartup (MAKEWORD(2,2), &wsa))
+	    I_Error ("I_InitNetwork: WSAStartup failed");
+    }
+#endif
+
     netsend = PacketSend;
     netget = PacketGet;
     netgame = true;
@@ -326,7 +356,14 @@ void I_InitNetwork (void)
     // build message to receive
     insocket = UDPsocket ();
     BindToLocalPort (insocket,htons(DOOMPORT));
+#ifdef _WIN32
+    {
+	u_long	nonblocking = 1;
+	ioctlsocket (insocket, FIONBIO, &nonblocking);
+    }
+#else
     ioctl (insocket, FIONBIO, &trueval);
+#endif
 
     sendsocket = UDPsocket ();
 }

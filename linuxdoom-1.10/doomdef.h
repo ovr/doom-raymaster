@@ -80,8 +80,9 @@ typedef enum
 // The integrated sound support is experimental,
 //  and unfinished. Default is synchronous.
 // Experimental asynchronous timer based is
-//  handled by SNDINTR. 
-#define SNDSERV  1
+//  handled by SNDINTR.
+// The Windows port mixes in its own audio thread: neither is defined.
+//#define SNDSERV  1
 //#define SNDINTR  1
 
 

@@ -1,9 +1,10 @@
-// Emacs style mode select   -*- C++ -*- 
+// Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
 // $Id:$
 //
 // Copyright (C) 1993-1996 by id Software, Inc.
+// Copyright (C) 2026 Dmitry Patsura
 //
 // This source is available for distribution and/or modification
 // only under the terms of the DOOM Source Code License as
@@ -17,20 +18,18 @@
 // $Log:$
 //
 // DESCRIPTION:
+//	System interface: time, memory, quit and errors, on Windows.
 //
 //-----------------------------------------------------------------------------
-
-static const char
-rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
-
 
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-
 #include <stdarg.h>
-#include <sys/time.h>
-#include <unistd.h>
+
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
 
 #include "doomdef.h"
 #include "m_misc.h"
@@ -40,15 +39,11 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 #include "d_net.h"
 #include "g_game.h"
 
-#ifdef __GNUG__
-#pragma implementation "i_system.h"
-#endif
 #include "i_system.h"
 
 
-
-
-int	mb_used = 6;
+// The DOS game had 6 MB; 64-bit structs and big PWADs need more.
+int	mb_used = 32;
 
 
 void
@@ -83,20 +78,26 @@ byte* I_ZoneBase (int*	size)
 
 //
 // I_GetTime
-// returns time in 1/70th second tics
+// returns time in 1/35th second tics
 //
 int  I_GetTime (void)
 {
-    struct timeval	tp;
-    struct timezone	tzp;
-    int			newtics;
-    static int		basetime=0;
-  
-    gettimeofday(&tp, &tzp);
-    if (!basetime)
-	basetime = tp.tv_sec;
-    newtics = (tp.tv_sec-basetime)*TICRATE + tp.tv_usec*TICRATE/1000000;
-    return newtics;
+    static LARGE_INTEGER	freq;
+    static LARGE_INTEGER	base;
+    LARGE_INTEGER		now;
+
+    if (!freq.QuadPart)
+    {
+	QueryPerformanceFrequency (&freq);
+	QueryPerformanceCounter (&base);
+    }
+    QueryPerformanceCounter (&now);
+    return (int) ((now.QuadPart - base.QuadPart) * TICRATE / freq.QuadPart);
+}
+
+void I_Sleep (int ms)
+{
+    Sleep (ms);
 }
 
 
@@ -106,8 +107,10 @@ int  I_GetTime (void)
 //
 void I_Init (void)
 {
+    // Sleep(1) sleeps 1 ms, not a 15.6 ms scheduler quantum.
+    timeBeginPeriod (1);
+    I_GetTime ();
     I_InitSound();
-    //  I_InitGraphics();
 }
 
 //
@@ -125,15 +128,7 @@ void I_Quit (void)
 
 void I_WaitVBL(int count)
 {
-#ifdef SGI
-    sginap(1);                                           
-#else
-#ifdef SUN
-    sleep(0);
-#else
-    usleep (count * (1000000/70) );                                
-#endif
-#endif
+    Sleep (count * 1000 / 70);
 }
 
 void I_BeginRead(void)
@@ -147,7 +142,7 @@ void I_EndRead(void)
 byte*	I_AllocLow(int length)
 {
     byte*	mem;
-        
+
     mem = (byte *)malloc (length);
     memset (mem,0,length);
     return mem;
@@ -177,7 +172,8 @@ void I_Error (char *error, ...)
 	G_CheckDemoStatus();
 
     D_QuitNetGame ();
+    I_ShutdownSound ();
     I_ShutdownGraphics();
-    
+
     exit(-1);
 }

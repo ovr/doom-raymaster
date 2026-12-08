@@ -192,8 +192,9 @@ Z_Malloc
     memblock_t* newblock;
     memblock_t*	base;
 
-    size = (size + 3) & ~3;
-    
+    // Pointer alignment: zone blocks hold structs of pointers.
+    size = (size + sizeof(void*)-1) & ~(int)(sizeof(void*)-1);
+
     // scan through the block list,
     // looking for the first free block
     // of sufficient size,
@@ -437,7 +438,7 @@ Z_ChangeTag2
     if (block->id != ZONEID)
 	I_Error ("Z_ChangeTag: freed a pointer without ZONEID");
 
-    if (tag >= PU_PURGELEVEL && (unsigned)block->user < 0x100)
+    if (tag >= PU_PURGELEVEL && (uintptr_t)block->user < 0x100)
 	I_Error ("Z_ChangeTag: an owner is required for purgable blocks");
 
     block->tag = tag;

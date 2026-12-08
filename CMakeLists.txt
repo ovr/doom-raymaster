@@ -1,0 +1,93 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+
+cmake_minimum_required(VERSION 3.20)
+project(doom C)
+
+if(NOT WIN32)
+	message(FATAL_ERROR "This build is for Windows; linuxdoom-1.10/Makefile was the X11 one")
+endif()
+
+set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/linuxdoom-1.10)
+
+add_executable(doom
+	${GAME_DIR}/i_main.c
+	${GAME_DIR}/doomdef.c
+	${GAME_DIR}/doomstat.c
+	${GAME_DIR}/dstrings.c
+	${GAME_DIR}/i_system.c
+	${GAME_DIR}/i_sound.c
+	${GAME_DIR}/i_video.c
+	${GAME_DIR}/i_net.c
+	${GAME_DIR}/tables.c
+	${GAME_DIR}/f_finale.c
+	${GAME_DIR}/f_wipe.c
+	${GAME_DIR}/d_main.c
+	${GAME_DIR}/d_net.c
+	${GAME_DIR}/d_items.c
+	${GAME_DIR}/g_game.c
+	${GAME_DIR}/m_menu.c
+	${GAME_DIR}/m_misc.c
+	${GAME_DIR}/m_argv.c
+	${GAME_DIR}/m_bbox.c
+	${GAME_DIR}/m_fixed.c
+	${GAME_DIR}/m_swap.c
+	${GAME_DIR}/m_cheat.c
+	${GAME_DIR}/m_random.c
+	${GAME_DIR}/am_map.c
+	${GAME_DIR}/p_ceilng.c
+	${GAME_DIR}/p_doors.c
+	${GAME_DIR}/p_enemy.c
+	${GAME_DIR}/p_floor.c
+	${GAME_DIR}/p_inter.c
+	${GAME_DIR}/p_lights.c
+	${GAME_DIR}/p_map.c
+	${GAME_DIR}/p_maputl.c
+	${GAME_DIR}/p_plats.c
+	${GAME_DIR}/p_pspr.c
+	${GAME_DIR}/p_setup.c
+	${GAME_DIR}/p_sight.c
+	${GAME_DIR}/p_spec.c
+	${GAME_DIR}/p_switch.c
+	${GAME_DIR}/p_mobj.c
+	${GAME_DIR}/p_telept.c
+	${GAME_DIR}/p_tick.c
+	${GAME_DIR}/p_saveg.c
+	${GAME_DIR}/p_user.c
+	${GAME_DIR}/r_bsp.c
+	${GAME_DIR}/r_data.c
+	${GAME_DIR}/r_draw.c
+	${GAME_DIR}/r_main.c
+	${GAME_DIR}/r_plane.c
+	${GAME_DIR}/r_segs.c
+	${GAME_DIR}/r_sky.c
+	${GAME_DIR}/r_things.c
+	${GAME_DIR}/w_wad.c
+	${GAME_DIR}/wi_stuff.c
+	${GAME_DIR}/v_video.c
+	${GAME_DIR}/st_lib.c
+	${GAME_DIR}/st_stuff.c
+	${GAME_DIR}/hu_stuff.c
+	${GAME_DIR}/hu_lib.c
+	${GAME_DIR}/s_sound.c
+	${GAME_DIR}/z_zone.c
+	${GAME_DIR}/info.c
+	${GAME_DIR}/sounds.c
+)
+
+target_compile_definitions(doom PRIVATE
+	_CRT_SECURE_NO_WARNINGS
+	_CRT_NONSTDC_NO_WARNINGS
+	_WINSOCK_DEPRECATED_NO_WARNINGS
+)
+
+if(MSVC)
+	target_compile_options(doom PRIVATE /W3 /MP)
+	# info.c fills the state table's action union with handlers of every
+	# signature: 448 warnings of one harmless kind would bury the rest.
+	set_source_files_properties(${GAME_DIR}/info.c PROPERTIES COMPILE_OPTIONS /wd4113)
+endif()
+
+# A console program: the startup log and errors go to the terminal.
+target_link_libraries(doom PRIVATE user32 gdi32 winmm ws2_32)

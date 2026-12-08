@@ -31,14 +31,11 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 #define	FGCOLOR		8
 
 
-#ifdef NORMALUNIX
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
-#include <sys/types.h>
-#include <sys/stat.h>
-#include <fcntl.h>
-#endif
+#include <string.h>
+#include "i_port.h"
+#include "m_swap.h"
 
 
 #include "doomdef.h"
@@ -554,6 +551,48 @@ void D_AddFile (char *file)
     wadfiles[numwadfiles] = newfile;
 }
 
+// The game mode of an IWAD given by path, from the maps it holds: the file
+// name says nothing (Ultimate DOOM ships as doom.wad), nor does the header
+// (DOOM 3 BFG Edition marks its doom.wad and doom2.wad PWAD).
+static GameMode_t IdentifyIwad (char* path)
+{
+    FILE*	f;
+    wadinfo_t	header;
+    filelump_t	lump;
+    int		i;
+    boolean	map01 = false;
+    boolean	e4m1 = false;
+    boolean	e2m1 = false;
+
+    f = fopen (path, "rb");
+    if (!f)
+	I_Error ("IdentifyIwad: can't open %s", path);
+    if (fread (&header, sizeof(header), 1, f) != 1
+	|| (strncmp (header.identification, "IWAD", 4)
+	    && strncmp (header.identification, "PWAD", 4)))
+	I_Error ("IdentifyIwad: %s is not a WAD file", path);
+
+    fseek (f, LONG(header.infotableofs), SEEK_SET);
+    for (i=0 ; i<LONG(header.numlumps) && fread (&lump, sizeof(lump), 1, f) == 1 ; i++)
+    {
+	if (!strncmp (lump.name, "MAP01", 8))
+	    map01 = true;
+	else if (!strncmp (lump.name, "E4M1", 8))
+	    e4m1 = true;
+	else if (!strncmp (lump.name, "E2M1", 8))
+	    e2m1 = true;
+    }
+    fclose (f);
+
+    if (map01)
+	return commercial;
+    if (e4m1)
+	return retail;
+    if (e2m1)
+	return registered;
+    return shareware;
+}
+
 //
 // IdentifyVersion
 // Checks availability of IWAD files by name,
@@ -572,9 +611,10 @@ void IdentifyVersion (void)
     char*	plutoniawad;
     char*	tntwad;
 
-#ifdef NORMALUNIX
     char *home;
     char *doomwaddir;
+    int p;
+
     doomwaddir = getenv("DOOMWADDIR");
     if (!doomwaddir)
 	doomwaddir = ".";
@@ -608,11 +648,24 @@ void IdentifyVersion (void)
     doom2fwad = malloc(strlen(doomwaddir)+1+10+1);
     sprintf(doom2fwad, "%s/doom2f.wad", doomwaddir);
 
+#ifdef _WIN32
+    // As on DOS: the config sits in the current directory, by the savegames.
+    home = NULL;
+    strcpy (basedefault, "default.cfg");
+#else
     home = getenv("HOME");
     if (!home)
       I_Error("Please set $HOME to your home directory");
     sprintf(basedefault, "%s/.doomrc", home);
 #endif
+
+    p = M_CheckParm ("-iwad");
+    if (p && p < myargc-1)
+    {
+	gamemode = IdentifyIwad (myargv[p+1]);
+	D_AddFile (myargv[p+1]);
+	return;
+    }
 
     if (M_CheckParm ("-shdev"))
     {

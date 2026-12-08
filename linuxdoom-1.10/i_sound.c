@@ -1,9 +1,10 @@
-// Emacs style mode select   -*- C++ -*- 
+// Emacs style mode select   -*- C++ -*-
 //-----------------------------------------------------------------------------
 //
 // $Id:$
 //
 // Copyright (C) 1993-1996 by id Software, Inc.
+// Copyright (C) 2026 Dmitry Patsura
 //
 // This source is available for distribution and/or modification
 // only under the terms of the DOOM Source Code License as
@@ -17,36 +18,22 @@
 // $Log:$
 //
 // DESCRIPTION:
-//	System interface for sound.
+//	System interface for sound: the id mixer, played through waveOut.
+//
+//	The game thread starts, moves and stops sounds in the channels;
+//	an audio thread mixes them into a short queue of waveOut buffers
+//	whenever the device hands one back. One lock guards the channels.
 //
 //-----------------------------------------------------------------------------
 
-static const char
-rcsid[] = "$Id: i_unix.c,v 1.5 1997/02/03 22:45:10 b1 Exp $";
-
 #include <stdio.h>
 #include <stdlib.h>
-#include <stdarg.h>
-
+#include <string.h>
 #include <math.h>
 
-#include <sys/time.h>
-#include <sys/types.h>
-
-#ifndef LINUX
-#include <sys/filio.h>
-#endif
-
-#include <fcntl.h>
-#include <unistd.h>
-#include <sys/ioctl.h>
-
-// Linux voxware output.
-#include <linux/soundcard.h>
-
-// Timer stuff. Experimental.
-#include <time.h>
-#include <signal.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <mmsystem.h>
 
 #include "z_zone.h"
 
@@ -57,60 +44,21 @@ rcsid[] = "$Id: i_unix.c,v 1.5 1997/02/03 22:45:10 b1 Exp $";
 #include "w_wad.h"
 
 #include "doomdef.h"
-
-// UNIX hack, to be removed.
-#ifdef SNDSERV
-// Separate sound server process.
-FILE*	sndserver=0;
-char*	sndserver_filename = "./sndserver ";
-#elif SNDINTR
-
-// Update all 30 millisecs, approx. 30fps synchronized.
-// Linux resolution is allegedly 10 millisecs,
-//  scale is microseconds.
-#define SOUND_INTERVAL     500
-
-// Get the interrupt. Set duration in millisecs.
-int I_SoundSetTimer( int duration_of_tick );
-void I_SoundDelTimer( void );
-#else
-// None?
-#endif
+#include "doomstat.h"
 
 
-// A quick hack to establish a protocol between
-// synchronous mix buffer updates and asynchronous
-// audio writes. Probably redundant with gametic.
-static int flag = 0;
-
-// The number of internal mixing channels,
-//  the samples calculated for each mixing step,
-//  the size of the 16bit, 2 hardware channel (stereo)
-//  mixing buffer, and the samplerate of the raw data.
-
-
-// Needed for calling the actual sound output.
+// Sound effects are padded to whole SAMPLECOUNT blocks.
 #define SAMPLECOUNT		512
 #define NUM_CHANNELS		8
-// It is 2 for 16bit, and 2 for two channels.
-#define BUFMUL                  4
-#define MIXBUFFERSIZE		(SAMPLECOUNT*BUFMUL)
 
 #define SAMPLERATE		11025	// Hz
-#define SAMPLESIZE		2   	// 16bit
+
+// The waveOut queue: OUT_BUFFERS of OUT_FRAMES stereo frames, 23 ms each.
+#define OUT_BUFFERS		4
+#define OUT_FRAMES		256
 
 // The actual lengths of all sound effects.
 int 		lengths[NUMSFX];
-
-// The actual output device.
-int	audio_fd;
-
-// The global mixing buffer.
-// Basically, samples from all active internal channels
-//  are modifed and added, and stored in the buffer
-//  that is submitted to the audio device.
-signed short	mixbuffer[MIXBUFFERSIZE];
-
 
 // The channel step amount...
 unsigned int	channelstep[NUM_CHANNELS];
@@ -132,15 +80,14 @@ int		channelstart[NUM_CHANNELS];
 
 // The sound in channel handles,
 //  determined on registration,
-//  might be used to unregister/stop/modify,
-//  currently unused.
+//  used to stop or move a playing sound.
 int 		channelhandles[NUM_CHANNELS];
 
 // SFX id of the playing sound effect.
 // Used to catch duplicates (like chainsaw).
-int		channelids[NUM_CHANNELS];			
+int		channelids[NUM_CHANNELS];
 
-// Pitch to stepping lookup, unused.
+// Pitch to stepping lookup.
 int		steptable[256];
 
 // Volume lookups.
@@ -151,30 +98,20 @@ int*		channelleftvol_lookup[NUM_CHANNELS];
 int*		channelrightvol_lookup[NUM_CHANNELS];
 
 
+static HWAVEOUT		out_device;
+static WAVEHDR		out_headers[OUT_BUFFERS];
+static short		out_samples[OUT_BUFFERS][OUT_FRAMES*2];
+static int		out_next;
+static HANDLE		out_event;
+static HANDLE		out_thread;
+static volatile LONG	out_quit;
 
+static CRITICAL_SECTION	sound_lock;
+static boolean		sound_ready;
 
-//
-// Safe ioctl, convenience.
-//
-void
-myioctl
-( int	fd,
-  int	command,
-  int*	arg )
-{   
-    int		rc;
-    extern int	errno;
-    
-    rc = ioctl(fd, command, arg);  
-    if (rc < 0)
-    {
-	fprintf(stderr, "ioctl(dsp,%d,arg) failed\n", command);
-	fprintf(stderr, "errno=%d\n", errno);
-	exit(-1);
-    }
-}
-
-
+// For the shutdown log: buffers mixed, and how many carried any sound.
+static int		mixed_buffers;
+static int		audible_buffers;
 
 
 
@@ -195,7 +132,7 @@ getsfx
     char                name[20];
     int                 sfxlump;
 
-    
+
     // Get the sound data from the WAD, allocate lump
     //  in zone memory.
     sprintf(name, "ds%s", sfxname);
@@ -214,15 +151,9 @@ getsfx
       sfxlump = W_GetNumForName("dspistol");
     else
       sfxlump = W_GetNumForName(name);
-    
+
     size = W_LumpLength( sfxlump );
 
-    // Debug.
-    // fprintf( stderr, "." );
-    //fprintf( stderr, " -loading  %s (lump %d, %d bytes)\n",
-    //	     sfxname, sfxlump, size );
-    //fflush( stderr );
-    
     sfx = (unsigned char*)W_CacheLumpNum( sfxlump, PU_STATIC );
 
     // Pads the sound effect out to the mixing buffer size.
@@ -231,9 +162,6 @@ getsfx
 
     // Allocate from zone memory.
     paddedsfx = (unsigned char*)Z_Malloc( paddedsize+8, PU_STATIC, 0 );
-    // ddt: (unsigned char *) realloc(sfx, paddedsize+8);
-    // This should interfere with zone memory handling,
-    //  which does not kick in in the soundserver.
 
     // Now copy and pad.
     memcpy(  paddedsfx, sfx, size );
@@ -242,7 +170,7 @@ getsfx
 
     // Remove the cached lump.
     Z_Free( sfx );
-    
+
     // Preserve padded length.
     *len = paddedsize;
 
@@ -252,6 +180,52 @@ getsfx
 
 
 
+// Left and right volume of a channel from volume (0-127) and separation (0-255).
+static void
+setchannelvolume
+( int		slot,
+  int		volume,
+  int		seperation )
+{
+    int		rightvol;
+    int		leftvol;
+
+    // Separation, that is, orientation/stereo.
+    //  range is: 1 - 256
+    seperation += 1;
+
+    // Per left/right channel.
+    //  x^2 seperation,
+    //  adjust volume properly.
+    leftvol =
+	volume - ((volume*seperation*seperation) >> 16); ///(256*256);
+    seperation = seperation - 257;
+    rightvol =
+	volume - ((volume*seperation*seperation) >> 16);
+
+    // Clamp, not I_Error: that would stop the audio thread while
+    //  this one holds sound_lock, and the two would wait forever.
+    if (rightvol < 0) rightvol = 0;
+    if (rightvol > 127) rightvol = 127;
+    if (leftvol < 0) leftvol = 0;
+    if (leftvol > 127) leftvol = 127;
+
+    // Get the proper lookup table piece
+    //  for this volume level???
+    channelleftvol_lookup[slot] = &vol_lookup[leftvol*256];
+    channelrightvol_lookup[slot] = &vol_lookup[rightvol*256];
+}
+
+
+static int findchannel (int handle)
+{
+    int		i;
+
+    for (i=0 ; i<NUM_CHANNELS ; i++)
+	if (channels[i] && channelhandles[i] == handle)
+	    return i;
+    return -1;
+}
 
 
 //
@@ -260,6 +234,7 @@ getsfx
 //  which is maintained as a given number
 //  (eight, usually) of internal channels.
 // Returns a handle.
+// Called with sound_lock held.
 //
 int
 addsfx
@@ -269,16 +244,13 @@ addsfx
   int		seperation )
 {
     static unsigned short	handlenums = 0;
- 
+
     int		i;
     int		rc = -1;
-    
+
     int		oldest = gametic;
     int		oldestnum = 0;
     int		slot;
-
-    int		rightvol;
-    int		leftvol;
 
     // Chainsaw troubles.
     // Play these sound effects only one at a time.
@@ -347,30 +319,7 @@ addsfx
     // Should be gametic, I presume.
     channelstart[slot] = gametic;
 
-    // Separation, that is, orientation/stereo.
-    //  range is: 1 - 256
-    seperation += 1;
-
-    // Per left/right channel.
-    //  x^2 seperation,
-    //  adjust volume properly.
-    leftvol =
-	volume - ((volume*seperation*seperation) >> 16); ///(256*256);
-    seperation = seperation - 257;
-    rightvol =
-	volume - ((volume*seperation*seperation) >> 16);	
-
-    // Sanity check, clamp volume.
-    if (rightvol < 0 || rightvol > 127)
-	I_Error("rightvol out of bounds");
-    
-    if (leftvol < 0 || leftvol > 127)
-	I_Error("leftvol out of bounds");
-    
-    // Get the proper lookup table piece
-    //  for this volume level???
-    channelleftvol_lookup[slot] = &vol_lookup[leftvol*256];
-    channelrightvol_lookup[slot] = &vol_lookup[rightvol*256];
+    setchannelvolume (slot, volume, seperation);
 
     // Preserve sound SFX id,
     //  e.g. for avoiding duplicates of chainsaw.
@@ -379,8 +328,6 @@ addsfx
     // You tell me.
     return rc;
 }
-
-
 
 
 
@@ -397,33 +344,26 @@ void I_SetChannels()
 {
   // Init internal lookups (raw data, mixing buffer, channels).
   // This function sets up internal lookups used during
-  //  the mixing process. 
+  //  the mixing process.
   int		i;
   int		j;
-    
+
   int*	steptablemid = steptable + 128;
-  
-  // Okay, reset internal mixing channels to zero.
-  /*for (i=0; i<NUM_CHANNELS; i++)
-  {
-    channels[i] = 0;
-  }*/
 
   // This table provides step widths for pitch parameters.
-  // I fail to see that this is currently used.
   for (i=-128 ; i<128 ; i++)
     steptablemid[i] = (int)(pow(2.0, (i/64.0))*65536.0);
-  
-  
+
+
   // Generates volume lookup tables
   //  which also turn the unsigned samples
   //  into signed samples.
   for (i=0 ; i<128 ; i++)
     for (j=0 ; j<256 ; j++)
       vol_lookup[i*256+j] = (i*(j-128)*256)/127;
-}	
+}
 
- 
+
 void I_SetSfxVolume(int volume)
 {
   // Identical to DOS.
@@ -439,8 +379,6 @@ void I_SetMusicVolume(int volume)
 {
   // Internal state variable.
   snd_MusicVolume = volume;
-  // Now set volume on output device.
-  // Whatever( snd_MusciVolume );
 }
 
 
@@ -459,13 +397,10 @@ int I_GetSfxLumpNum(sfxinfo_t* sfx)
 // Starting a sound means adding it
 //  to the current list of active sounds
 //  in the internal channels.
-// As the SFX info struct contains
-//  e.g. a pointer to the raw data,
-//  it is ignored.
 // As our sound handling does not handle
 //  priority, it is ignored.
 // Pitching (that is, increased speed of playback)
-//  is set, but currently not used by mixing.
+//  is set and used by the mixing.
 //
 int
 I_StartSound
@@ -475,51 +410,51 @@ I_StartSound
   int		pitch,
   int		priority )
 {
+    int		handle;
 
-  // UNUSED
-  priority = 0;
-  
-#ifdef SNDSERV 
-    if (sndserver)
-    {
-	fprintf(sndserver, "p%2.2x%2.2x%2.2x%2.2x\n", id, pitch, vol, sep);
-	fflush(sndserver);
-    }
-    // warning: control reaches end of non-void function.
-    return id;
-#else
-    // Debug.
-    //fprintf( stderr, "starting sound %d", id );
-    
-    // Returns a handle (not used).
-    id = addsfx( id, vol, steptable[pitch], sep );
+    // UNUSED
+    priority = 0;
 
-    // fprintf( stderr, "/handle is %d\n", id );
-    
-    return id;
-#endif
+    if (!sound_ready)
+	return 0;
+
+    EnterCriticalSection (&sound_lock);
+    handle = addsfx( id, vol, steptable[pitch], sep );
+    LeaveCriticalSection (&sound_lock);
+
+    return handle;
 }
 
 
 
 void I_StopSound (int handle)
 {
-  // You need the handle returned by StartSound.
-  // Would be looping all channels,
-  //  tracking down the handle,
-  //  an setting the channel to zero.
-  
-  // UNUSED.
-  handle = 0;
+    int		slot;
+
+    if (!sound_ready)
+	return;
+
+    EnterCriticalSection (&sound_lock);
+    slot = findchannel (handle);
+    if (slot >= 0)
+	channels[slot] = 0;
+    LeaveCriticalSection (&sound_lock);
 }
 
 
 int I_SoundIsPlaying(int handle)
 {
-    // Ouch.
-    return gametic < handle;
-}
+    int		slot;
 
+    if (!sound_ready)
+	return 0;
+
+    EnterCriticalSection (&sound_lock);
+    slot = findchannel (handle);
+    LeaveCriticalSection (&sound_lock);
+
+    return slot >= 0;
+}
 
 
 
@@ -528,54 +463,43 @@ int I_SoundIsPlaying(int handle)
 //  channels, retrieves a given number of samples
 //  from the raw sound data, modifies it according
 //  to the current (internal) channel parameters,
-//  mixes the per channel samples into the global
-//  mixbuffer, clamping it to the allowed range,
-//  and sets up everything for transferring the
-//  contents of the mixbuffer to the (two)
-//  hardware channels (left and right, that is).
+//  mixes the per channel samples into the given
+//  stereo buffer, clamping it to the allowed range.
+// Called with sound_lock held.
 //
-// This function currently supports only 16bit.
-//
-void I_UpdateSound( void )
+static void I_MixSound (signed short* out, int frames)
 {
-#ifdef SNDINTR
-  // Debug. Count buffer misses with interrupt.
-  static int misses = 0;
-#endif
-
-  
   // Mix current sound data.
   // Data, from raw sound, for right and left.
   register unsigned int	sample;
   register int		dl;
   register int		dr;
-  
-  // Pointers in global mixbuffer, left, right, end.
+
+  // Pointers in the buffer, left, right, end.
   signed short*		leftout;
   signed short*		rightout;
   signed short*		leftend;
-  // Step in mixbuffer, left and right, thus two.
+  // Step in the buffer, left and right, thus two.
   int				step;
 
   // Mixing channel index.
   int				chan;
-    
+  boolean			audible = false;
+
     // Left and right channel
-    //  are in global mixbuffer, alternating.
-    leftout = mixbuffer;
-    rightout = mixbuffer+1;
+    //  are in the buffer, alternating.
+    leftout = out;
+    rightout = out+1;
     step = 2;
 
     // Determine end, for left channel only
     //  (right channel is implicit).
-    leftend = mixbuffer + SAMPLECOUNT*step;
+    leftend = out + frames*step;
 
-    // Mix sounds into the mixing buffer.
-    // Loop over step*SAMPLECOUNT,
-    //  that is 512 values for two channels.
+    // Mix sounds into the buffer.
     while (leftout != leftend)
     {
-	// Reset left/right value. 
+	// Reset left/right value.
 	dl = 0;
 	dr = 0;
 
@@ -587,7 +511,7 @@ void I_UpdateSound( void )
 	    // Check channel, if active.
 	    if (channels[ chan ])
 	    {
-		// Get the raw data from the channel. 
+		// Get the raw data from the channel.
 		sample = *channels[ chan ];
 		// Add left and right part
 		//  for this channel (sound)
@@ -607,13 +531,11 @@ void I_UpdateSound( void )
 		    channels[ chan ] = 0;
 	    }
 	}
-	
-	// Clamp to range. Left hardware channel.
-	// Has been char instead of short.
-	// if (dl > 127) *leftout = 127;
-	// else if (dl < -128) *leftout = -128;
-	// else *leftout = dl;
 
+	if (dl || dr)
+	    audible = true;
+
+	// Clamp to range. Left hardware channel.
 	if (dl > 0x7fff)
 	    *leftout = 0x7fff;
 	else if (dl < -0x8000)
@@ -629,44 +551,53 @@ void I_UpdateSound( void )
 	else
 	    *rightout = dr;
 
-	// Increment current pointers in mixbuffer.
+	// Increment current pointers in the buffer.
 	leftout += step;
 	rightout += step;
     }
 
-#ifdef SNDINTR
-    // Debug check.
-    if ( flag )
-    {
-      misses += flag;
-      flag = 0;
-    }
-    
-    if ( misses > 10 )
-    {
-      fprintf( stderr, "I_SoundUpdate: missed 10 buffer writes\n");
-      misses = 0;
-    }
-    
-    // Increment flag for update.
-    flag++;
-#endif
+    mixed_buffers++;
+    if (audible)
+	audible_buffers++;
 }
 
 
-// 
-// This would be used to write out the mixbuffer
-//  during each game loop update.
-// Updates sound buffer and audio device at runtime. 
-// It is called during Timer interrupt with SNDINTR.
-// Mixing now done synchronous, and
-//  only output be done asynchronous?
-//
+// Refills every buffer the device has handed back, oldest first.
+static DWORD WINAPI I_SoundThread (LPVOID unused)
+{
+    WAVEHDR*	header;
+
+    while (!out_quit)
+    {
+	WaitForSingleObject (out_event, INFINITE);
+
+	for (;;)
+	{
+	    header = &out_headers[out_next];
+	    if (!(header->dwFlags & WHDR_DONE) || out_quit)
+		break;
+	    header->dwFlags &= ~WHDR_DONE;
+
+	    EnterCriticalSection (&sound_lock);
+	    I_MixSound (out_samples[out_next], OUT_FRAMES);
+	    LeaveCriticalSection (&sound_lock);
+
+	    waveOutWrite (out_device, header, sizeof(*header));
+	    out_next = (out_next + 1) % OUT_BUFFERS;
+	}
+    }
+    return 0;
+}
+
+
+// The game loop calls these every frame; the audio thread does the work now.
+void I_UpdateSound( void )
+{
+}
+
 void
 I_SubmitSound(void)
 {
-  // Write it to DSP device.
-  write(audio_fd, mixbuffer, SAMPLECOUNT*BUFMUL);
 }
 
 
@@ -678,150 +609,124 @@ I_UpdateSoundParams
   int	sep,
   int	pitch)
 {
-  // I fail too see that this is used.
-  // Would be using the handle to identify
-  //  on which channel the sound might be active,
-  //  and resetting the channel parameters.
+    int		slot;
 
-  // UNUSED.
-  handle = vol = sep = pitch = 0;
+    if (!sound_ready)
+	return;
+
+    EnterCriticalSection (&sound_lock);
+    slot = findchannel (handle);
+    if (slot >= 0)
+    {
+	setchannelvolume (slot, vol, sep);
+	channelstep[slot] = steptable[pitch];
+    }
+    LeaveCriticalSection (&sound_lock);
 }
 
 
 
 
 void I_ShutdownSound(void)
-{    
-#ifdef SNDSERV
-  if (sndserver)
-  {
-    // Send a "quit" command.
-    fprintf(sndserver, "q\n");
-    fflush(sndserver);
-  }
-#else
-  // Wait till all pending sounds are finished.
-  int done = 0;
-  int i;
-  
+{
+    int		i;
 
-  // FIXME (below).
-  fprintf( stderr, "I_ShutdownSound: NOT finishing pending sounds\n");
-  fflush( stderr );
-  
-  while ( !done )
-  {
-    for( i=0 ; i<8 && !channels[i] ; i++);
-    
-    // FIXME. No proper channel output.
-    //if (i==8)
-    done=1;
-  }
-#ifdef SNDINTR
-  I_SoundDelTimer();
-#endif
-  
-  // Cleaning up -releasing the DSP device.
-  close ( audio_fd );
-#endif
+    if (!sound_ready)
+	return;
+    sound_ready = false;
 
-  // Done.
-  return;
+    InterlockedExchange (&out_quit, 1);
+    SetEvent (out_event);
+    WaitForSingleObject (out_thread, INFINITE);
+    CloseHandle (out_thread);
+
+    waveOutReset (out_device);
+    for (i=0 ; i<OUT_BUFFERS ; i++)
+	waveOutUnprepareHeader (out_device, &out_headers[i], sizeof(out_headers[i]));
+    waveOutClose (out_device);
+    CloseHandle (out_event);
+    DeleteCriticalSection (&sound_lock);
+
+    printf ("I_ShutdownSound: mixed %d buffers, %d with sound\n",
+	    mixed_buffers, audible_buffers);
 }
-
-
 
 
 
 
 void
 I_InitSound()
-{ 
-#ifdef SNDSERV
-  char buffer[256];
-  
-  if (getenv("DOOMWADDIR"))
-    sprintf(buffer, "%s/%s",
-	    getenv("DOOMWADDIR"),
-	    sndserver_filename);
-  else
-    sprintf(buffer, "%s", sndserver_filename);
-  
-  // start sound process
-  if ( !access(buffer, X_OK) )
-  {
-    strcat(buffer, " -quiet");
-    sndserver = popen(buffer, "w");
-  }
-  else
-    fprintf(stderr, "Could not start sound server [%s]\n", buffer);
-#else
-    
-  int i;
-  
-#ifdef SNDINTR
-  fprintf( stderr, "I_SoundSetTimer: %d microsecs\n", SOUND_INTERVAL );
-  I_SoundSetTimer( SOUND_INTERVAL );
-#endif
-    
-  // Secure and configure sound device first.
-  fprintf( stderr, "I_InitSound: ");
-  
-  audio_fd = open("/dev/dsp", O_WRONLY);
-  if (audio_fd<0)
-    fprintf(stderr, "Could not open /dev/dsp\n");
-  
-                     
-  i = 11 | (2<<16);                                           
-  myioctl(audio_fd, SNDCTL_DSP_SETFRAGMENT, &i);
-  myioctl(audio_fd, SNDCTL_DSP_RESET, 0);
-  
-  i=SAMPLERATE;
-  
-  myioctl(audio_fd, SNDCTL_DSP_SPEED, &i);
-  
-  i=1;
-  myioctl(audio_fd, SNDCTL_DSP_STEREO, &i);
-  
-  myioctl(audio_fd, SNDCTL_DSP_GETFMTS, &i);
-  
-  if (i&=AFMT_S16_LE)    
-    myioctl(audio_fd, SNDCTL_DSP_SETFMT, &i);
-  else
-    fprintf(stderr, "Could not play signed 16 data\n");
+{
+    WAVEFORMATEX	format;
+    MMRESULT		rc;
+    int			i;
 
-  fprintf(stderr, " configured audio device\n" );
+    // Initialize external data (all sounds) at start, keep static.
+    // Loaded even without a device: s_sound complains of every sound with no data.
+    fprintf( stderr, "I_InitSound: ");
 
-    
-  // Initialize external data (all sounds) at start, keep static.
-  fprintf( stderr, "I_InitSound: ");
-  
-  for (i=1 ; i<NUMSFX ; i++)
-  { 
-    // Alias? Example is the chaingun sound linked to pistol.
-    if (!S_sfx[i].link)
+    for (i=1 ; i<NUMSFX ; i++)
     {
-      // Load data from WAD file.
-      S_sfx[i].data = getsfx( S_sfx[i].name, &lengths[i] );
-    }	
-    else
-    {
-      // Previously loaded already?
-      S_sfx[i].data = S_sfx[i].link->data;
-      lengths[i] = lengths[(S_sfx[i].link - S_sfx)/sizeof(sfxinfo_t)];
+	// Alias? Example is the chaingun sound linked to pistol.
+	if (!S_sfx[i].link)
+	{
+	    // Load data from WAD file.
+	    S_sfx[i].data = getsfx( S_sfx[i].name, &lengths[i] );
+	}
+	else
+	{
+	    // Previously loaded already?
+	    S_sfx[i].data = S_sfx[i].link->data;
+	    lengths[i] = lengths[S_sfx[i].link - S_sfx];
+	}
     }
-  }
 
-  fprintf( stderr, " pre-cached all sound data\n");
-  
-  // Now initialize mixbuffer with zero.
-  for ( i = 0; i< MIXBUFFERSIZE; i++ )
-    mixbuffer[i] = 0;
-  
-  // Finished initialization.
-  fprintf(stderr, "I_InitSound: sound module ready\n");
-    
-#endif
+    fprintf( stderr, " pre-cached all sound data\n");
+
+    if (M_CheckParm ("-nosound"))
+    {
+	fprintf (stderr, "I_InitSound: -nosound, no sound effects\n");
+	return;
+    }
+
+    memset (&format, 0, sizeof(format));
+    format.wFormatTag = WAVE_FORMAT_PCM;
+    format.nChannels = 2;
+    format.nSamplesPerSec = SAMPLERATE;
+    format.wBitsPerSample = 16;
+    format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
+    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
+
+    out_event = CreateEvent (NULL, FALSE, FALSE, NULL);
+    rc = waveOutOpen (&out_device, WAVE_MAPPER, &format,
+		      (DWORD_PTR) out_event, 0, CALLBACK_EVENT);
+    if (rc != MMSYSERR_NOERROR)
+    {
+	fprintf (stderr, "I_InitSound: no audio device (waveOutOpen %u), no sound effects\n", rc);
+	CloseHandle (out_event);
+	return;
+    }
+
+    // The thread fills all buffers first: they start out as done.
+    for (i=0 ; i<OUT_BUFFERS ; i++)
+    {
+	memset (&out_headers[i], 0, sizeof(out_headers[i]));
+	out_headers[i].lpData = (LPSTR) out_samples[i];
+	out_headers[i].dwBufferLength = sizeof(out_samples[i]);
+	waveOutPrepareHeader (out_device, &out_headers[i], sizeof(out_headers[i]));
+	out_headers[i].dwFlags |= WHDR_DONE;
+    }
+
+    InitializeCriticalSection (&sound_lock);
+    out_quit = 0;
+    out_next = 0;
+    out_thread = CreateThread (NULL, 0, I_SoundThread, NULL, 0, NULL);
+    SetThreadPriority (out_thread, THREAD_PRIORITY_ABOVE_NORMAL);
+    sound_ready = true;
+    SetEvent (out_event);
+
+    fprintf(stderr, "I_InitSound: %d Hz stereo, %d buffers of %d frames\n",
+	    SAMPLERATE, OUT_BUFFERS, OUT_FRAMES);
 }
 
 
@@ -861,7 +766,7 @@ void I_StopSong(int handle)
 {
   // UNUSED.
   handle = 0;
-  
+
   looping = 0;
   musicdies = 0;
 }
@@ -876,7 +781,7 @@ int I_RegisterSong(void* data)
 {
   // UNUSED.
   data = NULL;
-  
+
   return 1;
 }
 
@@ -886,100 +791,4 @@ int I_QrySongPlaying(int handle)
   // UNUSED.
   handle = 0;
   return looping || musicdies > gametic;
-}
-
-
-
-//
-// Experimental stuff.
-// A Linux timer interrupt, for asynchronous
-//  sound output.
-// I ripped this out of the Timer class in
-//  our Difference Engine, including a few
-//  SUN remains...
-//  
-#ifdef sun
-    typedef     sigset_t        tSigSet;
-#else    
-    typedef     int             tSigSet;
-#endif
-
-
-// We might use SIGVTALRM and ITIMER_VIRTUAL, if the process
-//  time independend timer happens to get lost due to heavy load.
-// SIGALRM and ITIMER_REAL doesn't really work well.
-// There are issues with profiling as well.
-static int /*__itimer_which*/  itimer = ITIMER_REAL;
-
-static int sig = SIGALRM;
-
-// Interrupt handler.
-void I_HandleSoundTimer( int ignore )
-{
-  // Debug.
-  //fprintf( stderr, "%c", '+' ); fflush( stderr );
-  
-  // Feed sound device if necesary.
-  if ( flag )
-  {
-    // See I_SubmitSound().
-    // Write it to DSP device.
-    write(audio_fd, mixbuffer, SAMPLECOUNT*BUFMUL);
-
-    // Reset flag counter.
-    flag = 0;
-  }
-  else
-    return;
-  
-  // UNUSED, but required.
-  ignore = 0;
-  return;
-}
-
-// Get the interrupt. Set duration in millisecs.
-int I_SoundSetTimer( int duration_of_tick )
-{
-  // Needed for gametick clockwork.
-  struct itimerval    value;
-  struct itimerval    ovalue;
-  struct sigaction    act;
-  struct sigaction    oact;
-
-  int res;
-  
-  // This sets to SA_ONESHOT and SA_NOMASK, thus we can not use it.
-  //     signal( _sig, handle_SIG_TICK );
-  
-  // Now we have to change this attribute for repeated calls.
-  act.sa_handler = I_HandleSoundTimer;
-#ifndef sun    
-  //ac	t.sa_mask = _sig;
-#endif
-  act.sa_flags = SA_RESTART;
-  
-  sigaction( sig, &act, &oact );
-
-  value.it_interval.tv_sec    = 0;
-  value.it_interval.tv_usec   = duration_of_tick;
-  value.it_value.tv_sec       = 0;
-  value.it_value.tv_usec      = duration_of_tick;
-
-  // Error is -1.
-  res = setitimer( itimer, &value, &ovalue );
-
-  // Debug.
-  if ( res == -1 )
-    fprintf( stderr, "I_SoundSetTimer: interrupt n.a.\n");
-  
-  return res;
-}
-
-
-// Remove the interrupt. Set duration to zero.
-void I_SoundDelTimer()
-{
-  // Debug.
-  if ( I_SoundSetTimer( 0 ) == -1)
-    fprintf( stderr, "I_SoundDelTimer: failed to remove interrupt. Doh!\n");
 }

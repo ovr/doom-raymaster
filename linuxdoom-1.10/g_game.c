@@ -71,7 +71,7 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 #include "g_game.h"
 
 
-#define SAVEGAMESIZE	0x2c000
+#define SAVEGAMESIZE	0x100000
 #define SAVESTRINGSIZE	24
 
 
@@ -1281,8 +1281,11 @@ void G_DoSaveGame (void)
 	sprintf (name,SAVEGAMENAME"%d.dsg",savegameslot); 
     description = savedescription; 
 	 
-    save_p = savebuffer = screens[1]+0x4000; 
-	 
+    // A buffer of its own: 64-bit structs outgrow the spare screens it was built in.
+    save_p = savebuffer = malloc (SAVEGAMESIZE);
+    if (!savebuffer)
+	I_Error ("G_DoSaveGame: no memory for the savegame");
+
     memcpy (save_p, description, SAVESTRINGSIZE); 
     save_p += SAVESTRINGSIZE; 
     memset (name2,0,sizeof(name2)); 
@@ -1309,8 +1312,10 @@ void G_DoSaveGame (void)
     length = save_p - savebuffer; 
     if (length > SAVEGAMESIZE) 
 	I_Error ("Savegame buffer overrun"); 
-    M_WriteFile (name, savebuffer, length); 
-    gameaction = ga_nothing; 
+    M_WriteFile (name, savebuffer, length);
+    free (savebuffer);
+    savebuffer = NULL;
+    gameaction = ga_nothing;
     savedescription[0] = 0;		 
 	 
     players[consoleplayer].message = GGSAVED; 
@@ -1586,13 +1591,15 @@ void G_DoPlayDemo (void)
 	 
     gameaction = ga_nothing; 
     demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC); 
-    if ( *demo_p++ != VERSION)
+    // 1.10 plays as 1.9 does, and the IWADs carry 1.9 demos (version 109).
+    if ( *demo_p != VERSION && *demo_p != 109)
     {
       fprintf( stderr, "Demo is from a different game version!\n");
       gameaction = ga_nothing;
       return;
     }
-    
+    demo_p++;
+
     skill = *demo_p++; 
     episode = *demo_p++; 
     map = *demo_p++; 
