@@ -20,6 +20,7 @@ Keep this file current: a change of what it describes changes its text in the sa
 - `CMakeLists.txt`: the Windows build (`rt/CMakeLists.txt` for the renderer). `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
+- `tools/`: the WAD tools (see Tools and test scenes).
 - `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG). After cloning run `git submodule update --init`; a new worktree needs it too.
 
 ## Build and run
@@ -55,6 +56,15 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
 - `-camera <x> <y> <angle> [<z> [<pitch>]]`: on every level load the console player is put there, without telefrag and with no momentum. Map units, the angle in degrees (0 = east, counter-clockwise), z the feet (default: the floor there; higher falls). The pitch is kept in `harness_camerapitch` for freelook; nothing reads it yet.
 - `-notarget`: monsters neither see nor hear the console player (`CF_NOTARGET`, checked in `P_LookForPlayers` and `A_Look`). Without it nothing changes, demos included.
 - `-screenblocks <3..11>`: the view size for this run; `default.cfg` keeps its own.
+
+## Tools and test scenes
+
+Python 3; `tools/wad` needs only the standard library.
+
+- `tools/wad/wad.py`: reads and writes WADs and the vanilla map lumps; also a CLI (`lumps`, `maps`, `textures`, `flats`, `demos`, `show`).
+- `tools/wad/make_lab.py build/lab/lab.wad`: "the lab", a DOOM2 PWAD (MAP01, vanilla specials only) with one room per lighting case around a hub: a white room with a light panel, a sky courtyard, a dark torch hall, a door, lift and crusher, deep water, the light specials 1 2 3 8 12 13, grates, a scrolling wall and nukage. The BSP comes from guillotine cuts of the layout; `--rooms` lists the rooms and viewpoints, `--start ROOM` moves the player start, `--scenes` prints the lab lines of `scenes.txt`.
+- `tools/wad/check_map.py <wad> <map>...`: walks random points of every sector down the BSP (id's `R_PointOnSide` in fixed point) and checks the sector found, the node, seg and subsector ranges, the BLOCKMAP and the REJECT size.
+- A wall texture shorter than its wall draws memory past its columns (id's tutti-frutti), which changes from run to run: the lab keeps such walls out.
 
 ## Architecture
 
