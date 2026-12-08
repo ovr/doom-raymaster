@@ -165,6 +165,9 @@ typedef struct player_s
     // True if secret level has been done.
     boolean		didsecret;	
 
+    // viewz when the last tic started (r_interp.c).
+    fixed_t		oldviewz;
+
 } player_t;
 
 

@@ -131,6 +131,10 @@ typedef	struct
 
     int			linecount;
     struct line_s**	lines;	// [linecount] size
+
+    // The heights when the last tic started (r_interp.c).
+    fixed_t		oldfloorheight;
+    fixed_t		oldceilingheight;
     
 } sector_t;
 

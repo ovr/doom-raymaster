@@ -132,6 +132,8 @@ void P_Ticker (void)
     int		i;
     
     // run the tic
+    // A skipped tic leaves the old state behind: frames show the state as it is.
+    r_interpfrozen = true;
     if (paused)
 	return;
 		
@@ -143,6 +145,8 @@ void P_Ticker (void)
     {
 	return;
     }
+    r_interpfrozen = false;
+    R_InterpSaveTic ();
     
 		
     for (i=0 ; i<MAXPLAYERS ; i++)

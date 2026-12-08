@@ -123,6 +123,7 @@ EV_Teleport
 
 		thing->angle = m->angle;
 		thing->momx = thing->momy = thing->momz = 0;
+		R_InterpSnapMobj (thing);	// viewz too
 		return 1;
 	    }	
 	}

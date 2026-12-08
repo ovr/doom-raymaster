@@ -1201,6 +1201,10 @@ void G_LoadGame (char* name)
  
 #define VERSIONSIZE		16 
 
+// This port's savegames hold its own 64-bit structs, the interpolation fields
+// too: id's "version 110" ones don't load, and its demo VERSION stays as it is.
+#define SAVEVERSION		"raymaster 1"
+
 
 void G_DoLoadGame (void) 
 { 
@@ -1216,7 +1220,7 @@ void G_DoLoadGame (void)
     
     // skip the description field 
     memset (vcheck,0,sizeof(vcheck)); 
-    sprintf (vcheck,"version %i",VERSION); 
+    strcpy (vcheck, SAVEVERSION);
     if (strcmp (save_p, vcheck)) 
 	return;				// bad version 
     save_p += VERSIONSIZE; 
@@ -1293,7 +1297,7 @@ void G_DoSaveGame (void)
     memcpy (save_p, description, SAVESTRINGSIZE); 
     save_p += SAVESTRINGSIZE; 
     memset (name2,0,sizeof(name2)); 
-    sprintf (name2,"version %i",VERSION); 
+    strcpy (name2, SAVEVERSION);
     memcpy (save_p, name2, VERSIONSIZE); 
     save_p += VERSIONSIZE; 
 	 

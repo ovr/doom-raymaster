@@ -529,6 +529,7 @@ P_SpawnMobj
     mobj->thinker.function.acp1 = (actionf_p1)P_MobjThinker;
 	
     P_AddThinker (&mobj->thinker);
+    R_InterpSnapMobj (mobj);
 
     return mobj;
 }
@@ -697,6 +698,9 @@ void P_SpawnPlayer (mapthing_t* mthing)
 	// wake up the heads up text
 	HU_Start ();		
     }
+
+    R_InterpSnapMobj (mobj);
+    R_InterpSnapPlayer (p);
 }
 
 

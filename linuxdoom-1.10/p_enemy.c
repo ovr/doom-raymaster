@@ -1278,6 +1278,7 @@ void A_Fire (mobj_t* actor)
     actor->y = dest->y + FixedMul (24*FRACUNIT, finesine[an]);
     actor->z = dest->z;
     P_SetThingPosition (actor);
+    R_InterpSnapMobj (actor);
 }
 
 

@@ -172,6 +172,7 @@ P_TeleportMove
     thing->y = y;
 
     P_SetThingPosition (thing);
+    R_InterpSnapMobj (thing);
 	
     return true;
 }

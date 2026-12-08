@@ -72,6 +72,10 @@ typedef struct
     fixed_t	sx;
     fixed_t	sy;
 
+    // sx and sy when the last tic started (r_interp.c).
+    fixed_t	oldsx;
+    fixed_t	oldsy;
+
 } pspdef_t;
 
 #endif

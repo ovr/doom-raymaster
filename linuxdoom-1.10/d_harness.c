@@ -231,6 +231,8 @@ static void PlaceCamera (camera_t* cam)
     player->viewheight = VIEWHEIGHT;
     player->deltaviewheight = 0;
     player->viewz = mo->z + VIEWHEIGHT;
+    R_InterpSnapMobj (mo);
+    R_InterpSnapPlayer (player);
 }
 
 

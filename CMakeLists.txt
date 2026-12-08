@@ -74,6 +74,7 @@ add_executable(doom
 	${GAME_DIR}/r_segs.c
 	${GAME_DIR}/r_sky.c
 	${GAME_DIR}/r_things.c
+	${GAME_DIR}/r_interp.c
 	${GAME_DIR}/w_wad.c
 	${GAME_DIR}/wi_stuff.c
 	${GAME_DIR}/v_video.c

@@ -104,6 +104,7 @@ void P_UnArchivePlayers (void)
 		    = &states[ (int)players[i].psprites[j].state ];
 	    }
 	}
+	R_InterpSnapPlayer (&players[i]);
     }
 }
 
@@ -187,6 +188,7 @@ void P_UnArchiveWorld (void)
 	sec->tag = *get++;		// needed?
 	sec->specialdata = 0;
 	sec->soundtarget = 0;
+	R_InterpSnapSector (sec);
     }
     
     // do lines
@@ -312,6 +314,7 @@ void P_UnArchiveThinkers (void)
 	    mobj->ceilingz = mobj->subsector->sector->ceilingheight;
 	    mobj->thinker.function.acp1 = (actionf_p1)P_MobjThinker;
 	    P_AddThinker (&mobj->thinker);
+	    R_InterpSnapMobj (mobj);
 	    break;
 			
 	  default:

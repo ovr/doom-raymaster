@@ -252,6 +252,7 @@ void P_LoadSectors (int lump)
 	ss->special = SHORT(ms->special);
 	ss->tag = SHORT(ms->tag);
 	ss->thinglist = NULL;
+	R_InterpSnapSector (ss);
     }
 	
     Z_Free (data);

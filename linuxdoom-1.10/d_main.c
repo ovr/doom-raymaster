@@ -198,12 +198,13 @@ void D_EndFrame (void)
 
 // The fraction of the next tic the wall clock is into, from the wall tic of the
 // last ticcmd built (gametime), so it stays in [0, 1] when the game falls behind.
+// A tic P_Ticker skipped (paused, menu) has no old state to come from.
 static void D_SetFrameFraction (void)
 {
     extern int	gametime;
     int64_t	frac;
 
-    if (!d_uncapped)
+    if (!d_uncapped || r_interpfrozen)
     {
 	r_frac = FRACUNIT;
 	return;

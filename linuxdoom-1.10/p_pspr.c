@@ -84,6 +84,8 @@ P_SetPsprite
 	    // coordinate set
 	    psp->sx = state->misc1 << FRACBITS;
 	    psp->sy = state->misc2 << FRACBITS;
+	    psp->oldsx = psp->sx;
+	    psp->oldsy = psp->sy;
 	}
 	
 	// Call action routine.
@@ -149,6 +151,7 @@ void P_BringUpWeapon (player_t* player)
 
     player->pendingweapon = wp_nochange;
     player->psprites[ps_weapon].sy = WEAPONBOTTOM;
+    player->psprites[ps_weapon].oldsy = WEAPONBOTTOM;
 
     P_SetPsprite (player, ps_weapon, newstate);
 }

@@ -834,12 +834,9 @@ void R_SetupFrame (player_t* player)
     int		i;
     
     viewplayer = player;
-    viewx = player->mo->x;
-    viewy = player->mo->y;
-    viewangle = player->mo->angle + viewangleoffset;
+    R_InterpView (player, &viewx, &viewy, &viewz, &viewangle);
+    viewangle += viewangleoffset;
     extralight = player->extralight;
-
-    viewz = player->viewz;
     
     viewsin = finesine[viewangle>>ANGLETOFINESHIFT];
     viewcos = finecosine[viewangle>>ANGLETOFINESHIFT];
@@ -871,6 +868,7 @@ void R_SetupFrame (player_t* player)
 //
 void R_RenderPlayerView (player_t* player)
 {	
+    R_InterpSectorsBegin ();
     R_SetupFrame (player);
 
     // Clear buffers.
@@ -897,4 +895,5 @@ void R_RenderPlayerView (player_t* player)
 
     // Check for new console commands.
     NetUpdate ();				
+    R_InterpSectorsEnd ();
 }
