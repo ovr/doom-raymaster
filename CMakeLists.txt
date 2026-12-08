@@ -35,6 +35,7 @@ add_executable(doom
 	${GAME_DIR}/f_wipe.c
 	${GAME_DIR}/d_main.c
 	${GAME_DIR}/d_harness.c
+	${GAME_DIR}/d_replay.c
 	${GAME_DIR}/rt_game.c
 	${GAME_DIR}/rt_sprites.c
 	${GAME_DIR}/d_net.c

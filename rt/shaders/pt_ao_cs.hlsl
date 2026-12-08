@@ -8,13 +8,16 @@
 
 #include "path.hlsli"
 
+#define RT_FILE RT_FILE_PT_AO_CS
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	const int2 h = int2(id.xy);
 	const int2 half = int2((P.width + 1) / 2, (P.height + 1) / 2);
-	if (h.x >= half.x || h.y >= half.y)
+	if (h.x >= half.x || h.y >= half.y || !RT_IMAGE_SLOT(P.aoImage))
 		return;
 	const uint phase = P.frameIndex & 3u;
 	const int2 p = min(h * 2 + int2(phase & 1u, phase >> 1), int2(P.width, P.height) - 1);
@@ -52,3 +55,5 @@ void main(uint3 id : SV_DispatchThreadID)
 	frames = min(frames + 1.0, (float)P.aoMaxHistory);
 	g_images[P.aoImage][h] = float4(lerp(history, now, 1.0 / frames), frames, min(s.viewZ, 60000.0), 0);
 }
+
+#undef RT_FILE

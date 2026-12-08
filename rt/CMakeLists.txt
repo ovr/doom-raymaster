@@ -28,6 +28,8 @@ add_library(doom_rt STATIC
 	rt_path.cpp
 	rt_stats.h
 	rt_stats.cpp
+	rt_diag.h
+	rt_diag.cpp
 	rt_device.cpp
 	rt_swapchain.cpp
 	rt_main.cpp
@@ -94,6 +96,7 @@ rt_shader(pt_light_cs cs)
 rt_shader(pt_accum_cs cs)
 rt_shader(pt_resolve_cs cs)
 rt_shader(pt_ao_cs cs)
+rt_shader(fault_cs cs)
 
 # rt/data/lights.txt built in as the string g_lights_txt; -rtlights reads another.
 set(RT_LIGHTS_TXT ${CMAKE_CURRENT_SOURCE_DIR}/data/lights.txt)

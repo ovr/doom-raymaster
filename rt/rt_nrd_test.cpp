@@ -15,6 +15,7 @@
 // compared with the clean pattern, and the GPU time of NRD's dispatches is kept for every frame.
 
 #include "rt_nrd.h"
+#include "rt_diag.h"
 
 #include "nrd_test_cs.h"
 #include "shaders/nrd_test.h"
@@ -104,6 +105,7 @@ bool Read(const Image &img, uint32_t w, uint32_t h, std::vector<float> &luma, co
 	VkCommandBuffer cmd = BeginOneShot();
 	if (!cmd)
 		return false;
+	PassScope pass(cmd, "nrdtest.readback");
 	ImageBarrier(cmd, img.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
@@ -113,6 +115,7 @@ bool Read(const Image &img, uint32_t w, uint32_t h, std::vector<float> &luma, co
 	vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, t.readback.buffer, 1, &region);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+	pass.End();
 	if (!EndOneShot(cmd))
 		return false;
 	vmaInvalidateAllocation(ctx.allocator, t.readback.allocation, 0, VK_WHOLE_SIZE);
@@ -240,7 +243,7 @@ bool CreateTestImage(Image &img, VkFormat format, VkExtent2D extent)
 		return false;
 	}
 	return CreateImage(img, format, extent, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
-		| VK_IMAGE_USAGE_TRANSFER_SRC_BIT) && BindImage(img);
+		| VK_IMAGE_USAGE_TRANSFER_SRC_BIT, "nrdtest.image") && BindImage(img);
 }
 
 // LH view space (+x right, +y up, +z ahead) and D3D's projection with z in [0, 1].
@@ -301,7 +304,7 @@ bool NrdTestInit()
 		&& CreateTestImage(t.display, VK_FORMAT_R8G8B8A8_UNORM, { NRD_TEST_MAX_WIDTH, NRD_TEST_DISPLAY_HEIGHT })
 		&& BindTexture(t.display, VK_IMAGE_LAYOUT_GENERAL)
 		&& CreateBuffer(t.readback, (VkDeviceSize)NRD_TEST_MAX_WIDTH * NRD_TEST_MAX_HEIGHT * 8,
-			VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+			VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback, "nrdtest.readback");
 	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
 	if (cmd)
 	{
@@ -359,9 +362,12 @@ bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown)
 	push.width = phase.width;
 	push.height = phase.height;
 	push.seed = t.seed++;
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline);
-	Push(cmd, push);
-	vkCmdDispatch(cmd, (phase.width + 7) / 8, (phase.height + 7) / 8, 1);
+	{
+		PassScope pass(cmd, "nrdtest.fill");
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline);
+		Push(cmd, push);
+		vkCmdDispatch(cmd, (phase.width + 7) / 8, (phase.height + 7) / 8, 1);
+	}
 
 	NrdInputs in;
 	in.motion = t.motion.view;
@@ -373,7 +379,12 @@ bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown)
 	settings.width = phase.width;
 	settings.height = phase.height;
 	settings.restart = t.frame == 1 && phase.restart;
-	if (!NrdDenoise(cmd, frame, in, settings))
+	bool denoised;
+	{
+		PassScope pass(cmd, "nrd");
+		denoised = NrdDenoise(cmd, frame, in, settings);
+	}
+	if (!denoised)
 	{
 		printf("RT NRD test: NrdDenoise failed\n");
 		t.passed = false;
@@ -382,6 +393,7 @@ bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown)
 	}
 
 	push.mode = NRD_TEST_SHOW;
+	PassScope pass(cmd, "nrdtest.show");
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline);
 	Push(cmd, push);
 	vkCmdDispatch(cmd, NRD_TEST_MAX_WIDTH / 8, NRD_TEST_DISPLAY_HEIGHT / 8, 1);
@@ -405,7 +417,8 @@ void NrdTestAfterFrame()
 	t.frame = 0;
 	if (++t.phase < kPhaseCount)
 		return;
-	vkDeviceWaitIdle(ctx.device);
+	if (!WaitIdle("the NRD test"))
+		return;
 	for (uint32_t slot = 0; slot < kFramesInFlight; slot++)
 		Collect(slot);
 	Report();

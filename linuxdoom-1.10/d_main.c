@@ -74,6 +74,7 @@ static const char rcsid[] = "$Id: d_main.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 #include "d_main.h"
 #include "d_harness.h"
+#include "d_replay.h"
 #include "rt_game.h"
 
 //
@@ -598,6 +599,7 @@ void D_AdvanceDemo (void)
 //
 void D_StartTitle (void)
 {
+    D_ReplayStop ();
     gameaction = ga_nothing;
     demosequence = -1;
     D_AdvanceDemo ();
@@ -1080,7 +1082,11 @@ void D_DoomMain (void)
     if (!p)
 	p = M_CheckParm ("-timedemo");
 
-    if (p && p < myargc-1)
+    // A path (the crash replay's) is read by G_DoPlayDemo; a name is a lump or <name>.lmp.
+    if (p && p < myargc-1 && (strchr (myargv[p+1], '.') || strchr (myargv[p+1], '/')
+			      || strchr (myargv[p+1], '\\')))
+	printf ("Playing demo %s.\n", myargv[p+1]);
+    else if (p && p < myargc-1)
     {
 	sprintf (file,"%s.lmp", myargv[p+1]);
 	D_AddFile (file);

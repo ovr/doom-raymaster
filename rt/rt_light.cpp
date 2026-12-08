@@ -327,10 +327,10 @@ void MeanColours(const uint8_t *texels, size_t count, size_t stride, uint32_t en
 	}
 }
 
-bool UploadTable(Buffer &b, const void *data, size_t bytes)
+bool UploadTable(Buffer &b, const void *data, size_t bytes, const char *name)
 {
 	DestroyBuffer(b);
-	if (!CreateBuffer(b, std::max<size_t>(bytes, 16), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload))
+	if (!CreateBuffer(b, std::max<size_t>(bytes, 16), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload, name))
 		return false;
 	memcpy(b.mapped, data, bytes);
 	vmaFlushAllocation(ctx.allocator, b.allocation, 0, VK_WHOLE_SIZE);
@@ -766,7 +766,7 @@ void LightsLoadResources(const rt_resources_t &r)
 				flatTexels.push_back(t);
 		L.flatTexelCount[i] = (uint32_t)flatTexels.size() - L.flatTexelFirst[i];
 	}
-	if (!flatTexels.empty() && !UploadTable(L.flatTexelBuffer, flatTexels.data(), flatTexels.size() * 4))
+	if (!flatTexels.empty() && !UploadTable(L.flatTexelBuffer, flatTexels.data(), flatTexels.size() * 4, "lights.flatTexels"))
 		return;
 	std::vector<GpuLightEntry> entries(L.entries.size());
 	for (size_t i = 0; i < entries.size(); i++)
@@ -774,8 +774,8 @@ void LightsLoadResources(const rt_resources_t &r)
 		entries[i].strength = L.entries[i].strength;
 		memcpy(entries[i].mask, L.entries[i].mask, sizeof(entries[i].mask));
 	}
-	if (!UploadTable(L.materialBuffer, L.materialEntry.data(), L.materialEntry.size() * 4)
-		|| !UploadTable(L.entryBuffer, entries.data(), entries.size() * sizeof(GpuLightEntry)))
+	if (!UploadTable(L.materialBuffer, L.materialEntry.data(), L.materialEntry.size() * 4, "lights.materials")
+		|| !UploadTable(L.entryBuffer, entries.data(), entries.size() * sizeof(GpuLightEntry), "lights.entries"))
 		return;
 	L.resources = true;
 	printf("RT lights: %zu rules, %u of %zu textures and flats emit\n", L.rules.size(), lit, materials);
@@ -831,7 +831,7 @@ void LightsLoadSprites(const rt_sprites_t &s)
 	std::vector<uint32_t> frameEntry(s.numframes);
 	for (int32_t f = 0; f < s.numframes; f++)
 		frameEntry[f] = L.frames[f].entry;
-	if (!UploadTable(L.frameBuffer, frameEntry.data(), frameEntry.size() * 4))
+	if (!UploadTable(L.frameBuffer, frameEntry.data(), frameEntry.size() * 4, "lights.frames"))
 		return;
 	// Entries made for sprites join the table the GPU reads.
 	std::vector<GpuLightEntry> entries(L.entries.size());
@@ -840,7 +840,7 @@ void LightsLoadSprites(const rt_sprites_t &s)
 		entries[i].strength = L.entries[i].strength;
 		memcpy(entries[i].mask, L.entries[i].mask, sizeof(entries[i].mask));
 	}
-	if (!UploadTable(L.entryBuffer, entries.data(), entries.size() * sizeof(GpuLightEntry)))
+	if (!UploadTable(L.entryBuffer, entries.data(), entries.size() * sizeof(GpuLightEntry), "lights.entries"))
 		return;
 	L.sprites = true;
 	uint32_t unused = 0;
@@ -1150,6 +1150,7 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 		out.gridCells = upload.Push(L.gridCells.data(), L.gridCells.size() * 4);
 		out.gridEntries = upload.Push(L.gridEntries.data(), L.gridEntries.size() * sizeof(GpuGridEntry));
 		out.gridLights = upload.Push(L.gridLights.data(), L.gridLights.size() * sizeof(GpuGridLight));
+		out.gridEntryCount = (uint32_t)L.gridEntries.size();
 		// Without all three the level's table alone serves.
 		if (!out.gridCells || !out.gridEntries || !out.gridLights)
 			out.gridCells = out.gridEntries = out.gridLights = 0;

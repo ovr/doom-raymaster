@@ -7,6 +7,7 @@
 // the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit.
 
 #include "rt_things.h"
+#include "rt_diag.h"
 
 #include "things_cs.h"
 
@@ -104,18 +105,22 @@ bool Grow(uint32_t count)
 	uint32_t capacity = std::max(th.capacity * 2, 1024u);
 	while (capacity < count)
 		capacity *= 2;
-	vkDeviceWaitIdle(ctx.device);
+	if (!WaitIdle("growing the things' BLAS"))
+		return false;
 	DestroyBlas();
 	for (Buffer &b : th.aabbs)
-		if (!CreateBuffer(b, (VkDeviceSize)capacity * sizeof(VkAabbPositionsKHR), kBuildInput, Memory::Upload))
+		if (!CreateBuffer(b, (VkDeviceSize)capacity * sizeof(VkAabbPositionsKHR), kBuildInput, Memory::Upload,
+				"things.boxes"))
 			return false;
 
 	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(0);
 	const VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
 	VkAccelerationStructureBuildSizesInfoKHR sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
 	vkGetAccelerationStructureBuildSizesKHR(ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &capacity, &sizes);
-	if (!CreateBuffer(th.blasBuffer, sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Memory::Gpu)
-		|| !CreateBuffer(th.scratch, sizes.buildScratchSize + th.scratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu))
+	if (!CreateBuffer(th.blasBuffer, sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
+			Memory::Gpu, "things.blas")
+		|| !CreateBuffer(th.scratch, sizes.buildScratchSize + th.scratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			Memory::Gpu, "things.scratch"))
 		return false;
 	VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
 	ci.buffer = th.blasBuffer.buffer;
@@ -123,6 +128,7 @@ bool Grow(uint32_t count)
 	ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
 	if (!Check(vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &th.blas), "vkCreateAccelerationStructureKHR"))
 		return false;
+	SetName(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, th.blas, "things.blas");
 	VkAccelerationStructureDeviceAddressInfoKHR ai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
 	ai.accelerationStructure = th.blas;
 	th.blasAddress = vkGetAccelerationStructureDeviceAddressKHR(ctx.device, &ai);
@@ -149,16 +155,16 @@ bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lump
 		add(pixels[i], (VkDeviceSize)th.images[i].extent.width * th.images[i].extent.height * 2);
 
 	Buffer staging;
-	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload))
+	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.sprites"))
 		return false;
 	for (const Part &p : parts)
 		memcpy(staging.mapped + p.offset, p.data, p.bytes);
 	vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
 
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	const bool ok = CreateBuffer(th.lumps, parts[0].bytes, usage, Memory::Gpu)
-		&& CreateBuffer(th.frames, parts[1].bytes, usage, Memory::Gpu)
-		&& CreateBuffer(th.translations, parts[2].bytes, usage, Memory::Gpu);
+	const bool ok = CreateBuffer(th.lumps, parts[0].bytes, usage, Memory::Gpu, "sprites.lumps")
+		&& CreateBuffer(th.frames, parts[1].bytes, usage, Memory::Gpu, "sprites.frames")
+		&& CreateBuffer(th.translations, parts[2].bytes, usage, Memory::Gpu, "sprites.translations");
 	std::vector<VkImageMemoryBarrier2> barriers(th.images.size(), { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 });
 	for (size_t i = 0; i < th.images.size(); i++)
 	{
@@ -174,6 +180,7 @@ bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lump
 	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
 	if (cmd)
 	{
+		PassScope pass(cmd, "upload.sprites");
 		const Buffer *tables[3] = { &th.lumps, &th.frames, &th.translations };
 		for (int i = 0; i < 3; i++)
 		{
@@ -256,7 +263,7 @@ void ThingsLoadSprites(const rt_sprites_t &s)
 		th.images.emplace_back();
 		Image &img = th.images.back();
 		if (!CreateImage(img, VK_FORMAT_R8G8_UNORM, { (uint32_t)l.width, (uint32_t)l.height },
-				VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+				VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, "sprite")
 			|| !BindTexture(img, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL))
 			return;
 		pixels.push_back(l.pixels);
@@ -410,6 +417,7 @@ void ThingsRecordBuild(VkCommandBuffer cmd)
 {
 	if (!th.built)
 		return;
+	PassScope pass(cmd, "things.blas");
 	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(th.frame);
 	VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
 	info.dstAccelerationStructure = th.blas;
@@ -423,6 +431,13 @@ void ThingsRecordBuild(VkCommandBuffer cmd)
 uint32_t ThingsInBlas()
 {
 	return th.built;
+}
+
+void ThingsLimits(GpuLimits &l)
+{
+	l.numthings = (uint32_t)th.visible.size();
+	l.numlumps = th.sprites ? (uint32_t)th.numlumps + 1 : 0;
+	l.numframes = (uint32_t)th.bounds.size();
 }
 
 bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
@@ -481,6 +496,7 @@ bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress t
 	p.maskedTriSurface = maskedTriSurface;
 	p.dst = out;
 	p.numthings = in.numthings;
+	PassScope pass(cmd, "classic.things");
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, th.pass);
 	Push(cmd, p);
 	vkCmdDispatch(cmd, columns, 1, 1);

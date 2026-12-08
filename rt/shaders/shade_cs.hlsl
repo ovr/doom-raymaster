@@ -10,6 +10,8 @@
 #include "classic.hlsli"
 #include "world.hlsli"
 
+#define RT_FILE RT_FILE_SHADE_CS
+
 [[vk::push_constant]] TracePush pc;
 
 #define ML_DONTPEGTOP		8
@@ -26,7 +28,7 @@ groupshared uint gs_scan[RT_SCREEN_WIDTH];
 
 uint ViewWord(uint offset)
 {
-	return vk::RawBufferLoad<uint>(pc.view + offset);
+	return RT_LOAD(uint, pc.view + offset);
 }
 
 uint ViewByte(uint offset)
@@ -36,23 +38,29 @@ uint ViewByte(uint offset)
 
 uint Translate(uint texture)
 {
-	return vk::RawBufferLoad<uint>(pc.translation + texture * 4u);
+	if (!RT_INDEX(texture, pc.numtextures + g_limits.numflats, RT_ERR_TEXTURE))
+		return 0;
+	return RT_LOAD(uint, pc.translation + texture * 4u);
 }
 
 GpuTexture LoadTexture(uint texture)
 {
-	return vk::RawBufferLoad<GpuTexture>(pc.textures + texture * 16u);
+	if (!RT_INDEX(texture, pc.numtextures, RT_ERR_TEXTURE))
+		return (GpuTexture)0;
+	return RT_LOAD(GpuTexture, pc.textures + texture * 16u);
 }
 
 uint Texel(uint slot, uint x, uint y)
 {
+	if (!RT_TEXTURE_SLOT(slot))
+		return 0;
 	return (uint)(g_textures[NonUniformResourceIndex(slot)].Load(int3(x, y, 0)).r * 255.0 + 0.5);
 }
 
 uint Shade(uint colormap, uint index)
 {
 	const uint i = colormap * 256u + index;
-	return (vk::RawBufferLoad<uint>(pc.colormaps + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
+	return (RT_LOAD(uint, pc.colormaps + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
 }
 
 // R_DrawColumn's row: frac runs from texturemid by iscale per row from the view's center.
@@ -64,7 +72,8 @@ uint ColumnRow(int texturemid, int dy, uint iscale)
 [numthreads(RT_SCREEN_WIDTH, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
-	const GpuView v = vk::RawBufferLoad<GpuView>(pc.view);
+	CheckThread(uint2(thread.x, group.y));
+	const GpuView v = RT_LOAD(GpuView, pc.view);
 	const uint x = thread.x;
 	const int y = (int)group.y;
 	const bool active = (int)x < v.width;
@@ -80,11 +89,13 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 
 	if (active)
 	{
-		const uint stored = vk::RawBufferLoad<uint>(pc.hits + ((uint)y * RT_SCREEN_WIDTH + x) * 4u);
+		const uint stored = RT_LOAD(uint, pc.hits + ((uint)y * RT_SCREEN_WIDTH + x) * 4u);
 		if (stored != 0)
 		{
 			const uint surfaceIndex = stored - 1u;
-			const GpuSurface surface = vk::RawBufferLoad<GpuSurface>(pc.surfaces + surfaceIndex * 16u);
+			GpuSurface surface = (GpuSurface)0;
+			if (RT_INDEX(surfaceIndex, g_limits.numsurfaces, RT_ERR_SURFACE))
+				surface = RT_LOAD(GpuSurface, pc.surfaces + surfaceIndex * 16u);
 			const Sector front = LoadSector(pc.sectors, surface.sector);
 
 			if (surface.kind <= RT_SURF_CEILING)
@@ -99,7 +110,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 			}
 			else
 			{
-				const GpuSeg seg = vk::RawBufferLoad<GpuSeg>(pc.segs + surface.index * 32u);
+				GpuSeg seg = (GpuSeg)0;
+				if (RT_INDEX(surface.index, g_limits.numsegs, RT_ERR_SEG))
+					seg = RT_LOAD(GpuSeg, pc.segs + surface.index * 32u);
 				const Side side = LoadSide(pc.sides, seg.sidedef);
 				Sector back = front;
 				if (surface.kind != RT_SURF_MID)
@@ -223,7 +236,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 		const uint xfrac = (uint)v.x + (uint)FixedMul(FineCosine(pc.tables, a1), length) + n * (uint)xstep;
 		const uint yfrac = (uint)-v.y - (uint)FixedMul(FineSine(pc.tables, a1), length) + n * (uint)ystep;
 
-		const uint slot = vk::RawBufferLoad<uint>(pc.textures + pc.numtextures * 16u
+		const uint slot = RT_LOAD(uint, pc.textures + pc.numtextures * 16u
 			+ Translate(pc.numtextures + pic) * 4u);
 		const uint texel = Texel(slot, (xfrac >> 16) & 63u, (yfrac >> 16) & 63u);
 		uint colormap = (uint)v.fixedcolormap;
@@ -238,7 +251,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 	// The surface kind above the index is for -rtcompare's breakdown.
 	const uint kind = bleed ? RT_HIT_BLEED : hit;
 	const uint row = (uint)(v.windowy + y) * RT_SCREEN_WIDTH + (uint)v.windowx + (x << v.detailshift);
-	vk::RawBufferStore<uint>(pc.dst + row * 4u, index | kind << 8);
+	RT_STORE(uint, pc.dst + row * 4u, index | kind << 8);
 	if (v.detailshift)
-		vk::RawBufferStore<uint>(pc.dst + row * 4u + 4u, index | kind << 8);
+		RT_STORE(uint, pc.dst + row * 4u + 4u, index | kind << 8);
 }
+
+#undef RT_FILE

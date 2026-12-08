@@ -17,16 +17,20 @@
 
 #include "view_trace.hlsli"
 
+#define RT_FILE RT_FILE_VIEW_CS
+
 [[vk::push_constant]] ViewPush pc;
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-	d = vk::RawBufferLoad<ViewData>(pc.data);
+	CheckThread(id.xy);
+	d = RT_LOAD(ViewData, pc.data);
 	const int2 p = d.rect.xy + int2(id.xy);
 	if (p.x >= d.rect.z || p.y >= d.rect.w)
 		return;
-	v = vk::RawBufferLoad<GpuView>(d.frame);
+	g_checkThread = uint2(p);
+	v = RT_LOAD(GpuView, d.frame);
 
 	const float2 pixel = float2(p) + 0.5;
 	const RayDesc ray = ViewRay(d.camera, pixel);
@@ -47,9 +51,12 @@ void main(uint3 id : SV_DispatchThreadID)
 		bool thing = false, masked = false;
 		RayQuery<RAY_FLAG_NONE> q;
 		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
+		uint visits = 0;
 		while (q.Proceed())
 		{
-			if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+			if (!RT_LOOP(visits))
+				q.Abort();
+			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
 				const uint i = q.CandidatePrimitiveIndex();
 				const Thing t = LoadThing(d.things, i);
@@ -68,7 +75,10 @@ void main(uint3 id : SV_DispatchThreadID)
 			else
 			{
 				const float t = q.CandidateTriangleRayT();
-				const uint surface = vk::RawBufferLoad<uint>(d.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+				const uint prim = q.CandidatePrimitiveIndex();
+				uint surface = 0;
+				if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED))
+					surface = RT_LOAD(uint, d.maskedTriSurface + prim * 4u);
 				uint texel;
 				if (t < maskedT && MaskedTexel(surface, ray.Origin, ray.Origin + t * ray.Direction, texel))
 				{
@@ -131,5 +141,8 @@ void main(uint3 id : SV_DispatchThreadID)
 		}
 	}
 
-	g_images[d.dstImage][p] = float4(shown ? Color(index) : float3(0, 0, 0), 1.0);
+	if (RT_IMAGE_SLOT(d.dstImage))
+		g_images[d.dstImage][p] = float4(shown ? Color(index) : float3(0, 0, 0), 1.0);
 }
+
+#undef RT_FILE

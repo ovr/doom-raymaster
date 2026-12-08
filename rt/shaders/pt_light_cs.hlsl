@@ -13,9 +13,12 @@
 
 #include "path.hlsli"
 
+#define RT_FILE RT_FILE_PT_LIGHT_CS
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	// At half size a texel traces its 2x2's top left pixel, which NRD's guides also take.
 	const bool halfSize = (P.flags & PT_F_HALF) != 0;
@@ -87,3 +90,5 @@ void main(uint3 id : SV_DispatchThreadID)
 	else
 		g_images[P.lightImage][o] = float4(light, hitDistance);
 }
+
+#undef RT_FILE

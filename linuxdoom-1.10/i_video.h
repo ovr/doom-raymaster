@@ -59,6 +59,9 @@ void I_MeltFrame (const int* columns);
 // The script's window command: borderless fullscreen (toggled, as Alt+Enter), or a client size.
 void I_SetWindow (boolean fullscreen, int width, int height);
 
+// True when Vulkan draws: then the view (classic or modern) and its render size.
+boolean I_GetView (int *modern, int *width, int *height);
+
 // The presented frame in its palette, gamma applied, as a PNG file: 320x200, or with the
 // modern rt view the render size. Returns 0 when the file can't be written.
 int I_CaptureFrame (const char* path);

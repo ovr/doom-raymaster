@@ -13,6 +13,8 @@
 #include "common.hlsli"
 #include "classic.hlsli"
 
+#define RT_FILE RT_FILE_THINGS_HLSLI
+
 #define MINZ		(FRACUNIT * 4)
 #define ANG45		0x20000000u
 
@@ -28,10 +30,15 @@ struct Thing
 	uint frame, sector, flags;
 };
 
-Thing LoadThing(uint64_t things, uint i)
+// LoadThing and LoadSpriteLump are macros below, so a failed check names the line that asked.
+Thing LoadThingAt(uint64_t things, uint i, uint fileId, uint lineNo)
 {
-	const uint4 a = vk::RawBufferLoad<uint4>(things + i * RT_THING_BYTES);
-	const uint4 b = vk::RawBufferLoad<uint4>(things + i * RT_THING_BYTES + 16u);
+	uint4 a = 0, b = 0;
+	if (CheckAt(i < g_limits.numthings, fileId, lineNo, RT_ERR_THING, i, g_limits.numthings))
+	{
+		a = CheckedLoad<uint4>(things + i * RT_THING_BYTES, fileId, lineNo);
+		b = CheckedLoad<uint4>(things + i * RT_THING_BYTES + 16u, fileId, lineNo);
+	}
 	Thing t;
 	t.x = asint(a.x);
 	t.y = asint(a.y);
@@ -50,10 +57,14 @@ struct SpriteLump
 	uint maskLo, maskHi;
 };
 
-SpriteLump LoadSpriteLump(uint64_t lumps, uint i)
+SpriteLump LoadSpriteLumpAt(uint64_t lumps, uint i, uint fileId, uint lineNo)
 {
-	const uint4 a = vk::RawBufferLoad<uint4>(lumps + i * 32u);
-	const uint4 b = vk::RawBufferLoad<uint4>(lumps + i * 32u + 16u);
+	uint4 a = 0, b = 0;
+	if (CheckAt(i < g_limits.numlumps, fileId, lineNo, RT_ERR_LUMP, i, g_limits.numlumps))
+	{
+		a = CheckedLoad<uint4>(lumps + i * 32u, fileId, lineNo);
+		b = CheckedLoad<uint4>(lumps + i * 32u + 16u, fileId, lineNo);
+	}
 	SpriteLump l;
 	l.slot = a.x;
 	l.width = asint(a.y);
@@ -65,6 +76,19 @@ SpriteLump LoadSpriteLump(uint64_t lumps, uint i)
 	return l;
 }
 
+#define LoadThing(things, i) LoadThingAt((things), (i), RT_FILE, __LINE__)
+#define LoadSpriteLump(lumps, i) LoadSpriteLumpAt((lumps), (i), RT_FILE, __LINE__)
+
+// A sprite frame's word: 0 whether it rotates, 1 + r its lump for rotation r.
+uint SpriteFrameWordAt(uint64_t frames, uint frame, uint word, uint fileId, uint lineNo)
+{
+	if (!CheckAt(frame < g_limits.numframes, fileId, lineNo, RT_ERR_FRAME, frame, g_limits.numframes))
+		return 0;
+	return CheckedLoad<uint>(frames + frame * RT_SPRITE_FRAME_BYTES + word * 4u, fileId, lineNo);
+}
+
+#define SpriteFrameWord(frames, frame, word) SpriteFrameWordAt((frames), (frame), (word), RT_FILE, __LINE__)
+
 // The 8x8 coverage mask: an empty cell needs no texel read.
 bool CellCovered(SpriteLump l, int column, int row)
 {
@@ -74,6 +98,8 @@ bool CellCovered(SpriteLump l, int column, int row)
 
 uint2 PatchTexel(uint slot, int column, int row)
 {
+	if (!RT_TEXTURE_SLOT(slot))
+		return 0;
 	const float2 t = g_textures[NonUniformResourceIndex(slot)].Load(int3(column, row, 0)).rg;
 	return uint2(t * 255.0 + 0.5);
 }
@@ -140,11 +166,10 @@ bool ProjectSprite(Thing t, GpuView v, uint64_t tables, uint64_t frames, uint64_
 		return false;
 
 	// The rotation as seen from the ray origin, here the view.
-	const uint64_t frame = frames + t.frame * RT_SPRITE_FRAME_BYTES;
 	uint rot = 0;
-	if (vk::RawBufferLoad<uint>(frame) != 0)
+	if (SpriteFrameWord(frames, t.frame, 0u) != 0)
 		rot = (PointToAngle(tables, trx, trY) - t.angle + (ANG45 / 2) * 9) >> 29;
-	const uint entry = vk::RawBufferLoad<uint>(frame + 4u + rot * 4u);
+	const uint entry = SpriteFrameWord(frames, t.frame, 1u + rot);
 	const SpriteLump l = LoadSpriteLump(lumps, entry & 0x7fffffffu);
 	const bool flip = (entry >> 31) != 0;
 
@@ -181,5 +206,7 @@ bool SegInFront(int scale1, int scale2, int sprscale, int gx, int gy, GpuSeg seg
 		return false;
 	return min(scale1, scale2) >= sprscale || PointOnSegSide(gx, gy, seg) != 0;
 }
+
+#undef RT_FILE
 
 #endif

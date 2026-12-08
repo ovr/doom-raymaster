@@ -8,6 +8,7 @@
 #include "rt_light.h"
 #include "rt_nrd.h"
 #include "rt_stats.h"
+#include "rt_diag.h"
 
 #include "pt_gbuffer_cs.h"
 #include "pt_light_cs.h"
@@ -77,7 +78,7 @@ struct Path
 
 Path p;
 
-bool CreateStorage(Image &img, VkFormat format, VkExtent2D size)
+bool CreateStorage(Image &img, VkFormat format, VkExtent2D size, const char *name)
 {
 	VkFormatProperties properties = {};
 	vkGetPhysicalDeviceFormatProperties(ctx.physical, format, &properties);
@@ -87,7 +88,7 @@ bool CreateStorage(Image &img, VkFormat format, VkExtent2D size)
 		return false;
 	}
 	return CreateImage(img, format, size, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
-		| VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) && BindImage(img);
+		| VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, name) && BindImage(img);
 }
 
 float Dot(float3 a, float3 b)
@@ -124,9 +125,10 @@ void ClipMatrix(const ViewCamera &c, VkExtent2D size, float m[16])
 	m[14] = -kNear * kFar / (kFar - kNear);
 }
 
-void Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, VkDeviceAddress data, uint32_t w, uint32_t h,
-	uint32_t pass = 0, uint32_t image = 0)
+void Dispatch(VkCommandBuffer cmd, const char *name, VkPipeline pipeline, VkDeviceAddress data, uint32_t w,
+	uint32_t h, uint32_t pass = 0, uint32_t image = 0)
 {
+	PassScope scope(cmd, name);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
 	Push(cmd, PathPush{ data, pass, image });
 	vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
@@ -182,36 +184,38 @@ bool PathCreate(VkExtent2D maxSize)
 
 	const VkDeviceSize pixels = (VkDeviceSize)maxSize.width * maxSize.height;
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize)
-		&& CreateStorage(p.motion, VK_FORMAT_R16G16_SFLOAT, maxSize)
-		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu)
-		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu);
+	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.light")
+		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize, "path.viewZ")
+		&& CreateStorage(p.motion, VK_FORMAT_R16G16_SFLOAT, maxSize, "path.motion")
+		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
+		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao0")
+		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao1")
+		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu, "path.gbuffer0")
+		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu, "path.overlay");
 	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	if (ok && p.nrd)
-		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize);
+		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
 	if (ok && p.nrd && p.options.denoise == RT_DENOISE_HALF)
-		ok = CreateStorage(p.halfViewZ, VK_FORMAT_R32_SFLOAT, halfSize)
-			&& CreateStorage(p.halfMotion, VK_FORMAT_R16G16_SFLOAT, halfSize);
+		ok = CreateStorage(p.halfViewZ, VK_FORMAT_R32_SFLOAT, halfSize, "path.halfViewZ")
+			&& CreateStorage(p.halfMotion, VK_FORMAT_R16G16_SFLOAT, halfSize, "path.halfMotion");
 	if (ok && !p.nrd && !ref)
-		ok = CreateStorage(p.history[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-			&& CreateStorage(p.history[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
-			&& CreateBuffer(p.gbuffers[1], pixels * 16, usage, Memory::Gpu);
+		ok = CreateStorage(p.history[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.history0")
+			&& CreateStorage(p.history[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.history1")
+			&& CreateBuffer(p.gbuffers[1], pixels * 16, usage, Memory::Gpu, "path.gbuffer1");
 	if (ok && ref)
-		ok = CreateStorage(p.ref, VK_FORMAT_R32G32B32A32_SFLOAT, maxSize);
+		ok = CreateStorage(p.ref, VK_FORMAT_R32G32B32A32_SFLOAT, maxSize, "path.ref");
 
 	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
 	if (cmd)
 	{
+		PassScope pass(cmd, "path.layouts");
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.denoised, &p.normal, &p.history[0], &p.history[1], &p.ref,
 			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
 			if (img->image)
 				ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 					VK_IMAGE_LAYOUT_GENERAL);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	if (ok)
@@ -425,6 +429,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.gridCells = lights.gridCells;
 	pd.gridEntries = lights.gridEntries;
 	pd.gridLights = lights.gridLights;
+	pd.gridEntryCount = lights.gridEntryCount;
 	pd.flatTexels = lights.flatTexels;
 	pd.gridOrigin = { lights.gridX0, lights.gridY0 };
 	pd.gridWidth = lights.gridWidth;
@@ -436,12 +441,12 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	if (!data)
 		return false;
 
-	Dispatch(cmd, p.gbuffer, data, w, h);
+	Dispatch(cmd, "pt.gbuffer", p.gbuffer, data, w, h);
 	ComputeBarrier(cmd);
 	StatsMark(cmd, f.frame, "pt gbuffer");
 	if (aoRun)
 	{
-		Dispatch(cmd, p.ao, data, (w + 1) / 2, (h + 1) / 2);
+		Dispatch(cmd, "pt.ao", p.ao, data, (w + 1) / 2, (h + 1) / 2);
 		ComputeBarrier(cmd);
 		StatsMark(cmd, f.frame, "pt ao");
 	}
@@ -450,27 +455,27 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		// A dispatch a sample: each one short, so the GPU can be preempted between them.
 		for (int32_t i = 0; i < p.options.refsamples; i++)
 		{
-			Dispatch(cmd, p.light, data, w, h, (uint32_t)i);
+			Dispatch(cmd, "pt.light", p.light, data, w, h, (uint32_t)i);
 			ComputeBarrier(cmd);
 		}
 		p.refFrames++;
 	}
 	else
 	{
-		Dispatch(cmd, p.light, data, lw, lh);
+		Dispatch(cmd, "pt.light", p.light, data, lw, lh);
 		ComputeBarrier(cmd);
 	}
 	StatsMark(cmd, f.frame, "pt light");
 
 	if (accumulate)
 	{
-		Dispatch(cmd, p.accum, data, w, h);
+		Dispatch(cmd, "pt.accum", p.accum, data, w, h);
 		ComputeBarrier(cmd);
 		StatsMark(cmd, f.frame, "pt denoise");
 	}
 	else if (p.nrd && !refRun)
 	{
-		Dispatch(cmd, p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
+		Dispatch(cmd, "pt.nrdpack", p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
 		ComputeBarrier(cmd);
 		NrdInputs in;
 		in.motion = half ? p.halfMotion.view : p.motion.view;
@@ -501,7 +506,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	ImageBarrier(cmd, f.dst->image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	Dispatch(cmd, p.resolve, data, (uint32_t)(vd.rect.z - vd.rect.x), (uint32_t)(vd.rect.w - vd.rect.y));
+	Dispatch(cmd, "pt.resolve", p.resolve, data, (uint32_t)(vd.rect.z - vd.rect.x), (uint32_t)(vd.rect.w - vd.rect.y));
 	ImageBarrier(cmd, f.dst->image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);

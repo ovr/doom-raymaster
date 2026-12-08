@@ -11,6 +11,8 @@
 #include "view_trace.hlsli"
 #include "path.h"
 
+#define RT_FILE RT_FILE_PATH_HLSLI
+
 [[vk::push_constant]] PathPush pc;
 
 static PathData P;
@@ -19,9 +21,9 @@ static const float kPi = 3.14159265358979;
 
 void LoadPath()
 {
-	P = vk::RawBufferLoad<PathData>(pc.data);
-	d = vk::RawBufferLoad<ViewData>(P.view);
-	v = vk::RawBufferLoad<GpuView>(d.frame);
+	P = RT_LOAD(PathData, pc.data);
+	d = RT_LOAD(ViewData, P.view);
+	v = RT_LOAD(GpuView, d.frame);
 }
 
 // ---- random numbers: PCG
@@ -85,7 +87,7 @@ void StoreSurface(int2 p, Surface s)
 	g.y = (s.sector & 0xffffu) | ((uint)clamp(s.lightnum, 0, 15) << 16) | (min(s.thing, PT_G_THINGS_MAX) << 20);
 	g.z = asuint(s.viewZ);
 	g.w = EncodeNormal(s.normal);
-	vk::RawBufferStore<uint4>(PixelAddress(P.gbuffer, p, 16u), g);
+	RT_STORE(uint4, PixelAddress(P.gbuffer, p, 16u), g);
 }
 
 Surface DecodeSurface(uint4 g)
@@ -104,7 +106,7 @@ Surface DecodeSurface(uint4 g)
 
 Surface LoadSurfaceAt(uint64_t gbuffer, int2 p)
 {
-	return DecodeSurface(vk::RawBufferLoad<uint4>(PixelAddress(gbuffer, p, 16u)));
+	return DecodeSurface(RT_LOAD(uint4, PixelAddress(gbuffer, p, 16u)));
 }
 
 // The point the G-buffer's pixel shows, from its viewZ along the camera ray.
@@ -118,7 +120,7 @@ float3 SurfacePosition(int2 p, float viewZ)
 
 float3 Linear(uint index)
 {
-	return vk::RawBufferLoad<float3>(P.linearPalette + index * 12u);
+	return RT_LOAD(float3, P.linearPalette + index * 12u);
 }
 
 float Luminance(float3 c)
@@ -147,18 +149,20 @@ float FillFactor(int lightnum, float viewZ, float3 normal)
 
 uint MaterialEntry(uint material)
 {
-	return vk::RawBufferLoad<uint>(P.materialEntry + material * 4u);
+	if (!RT_INDEX(material, g_limits.numtextures + g_limits.numflats, RT_ERR_MATERIAL))
+		return 0;
+	return RT_LOAD(uint, P.materialEntry + material * 4u);
 }
 
 bool EntryEmits(uint entry, uint index)
 {
 	return entry != 0
-		&& ((vk::RawBufferLoad<uint>(P.entries + entry * 36u + 4u + (index >> 5) * 4u) >> (index & 31u)) & 1u) != 0;
+		&& ((RT_LOAD(uint, P.entries + entry * 36u + 4u + (index >> 5) * 4u) >> (index & 31u)) & 1u) != 0;
 }
 
 float EntryStrength(uint entry)
 {
-	return vk::RawBufferLoad<float>(P.entries + entry * 36u);
+	return RT_LOAD(float, P.entries + entry * 36u);
 }
 
 // The sky as a light: its texel by the direction's slope over its own run.
@@ -193,9 +197,12 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
 	const uint mask = RT_MASK_WORLD | RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
 	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+	uint visits = 0;
 	while (q.Proceed())
 	{
-		if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+		if (!RT_LOOP(visits))
+			q.Abort();
+		else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 		{
 			const uint i = q.CandidatePrimitiveIndex();
 			if (i == skipA || i == skipB || d.numthings == 0)
@@ -209,10 +216,11 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 		else
 		{
 			const float t = q.CandidateTriangleRayT();
-			const uint surface = vk::RawBufferLoad<uint>(d.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+			const uint prim = q.CandidatePrimitiveIndex();
 			uint texel, material;
 			int lightnum;
-			if (MaskedTexelRaw(surface, a, a + t * ray.Direction, false, texel, lightnum, material))
+			if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
+				d.maskedTriSurface + prim * 4u), a, a + t * ray.Direction, false, texel, lightnum, material))
 				return false;
 		}
 	}
@@ -223,20 +231,26 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 
 GpuLight LoadLight(uint i)
 {
-	return vk::RawBufferLoad<GpuLight>(P.lights + (uint64_t)i * PT_LIGHT_BYTES);
+	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
+		return (GpuLight)0;
+	return RT_LOAD(GpuLight, P.lights + (uint64_t)i * PT_LIGHT_BYTES);
 }
 
 uint PickLight(inout uint rng)
 {
 	const float u = Random(rng) * (float)P.numlights;
 	const uint i = min((uint)u, P.numlights - 1u);
-	const float2 pa = vk::RawBufferLoad<float2>(P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
+	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
+		return 0;
+	const float2 pa = RT_LOAD(float2, P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
 	return frac(u) < pa.x ? i : asuint(pa.y);
 }
 
 float LightPdf(uint light)
 {
-	return vk::RawBufferLoad<float>(P.lights + (uint64_t)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
+	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
+		return 0;
+	return RT_LOAD(float, P.lights + (uint64_t)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
 }
 
 // ---- the light grid: a cell's table picks a source cell near it by power over distance, then
@@ -245,7 +259,9 @@ float LightPdf(uint light)
 // Cell c: uint4(first entry, entries, first light, lights).
 uint4 GridCellAt(uint c)
 {
-	return vk::RawBufferLoad<uint4>(P.gridCells + (uint64_t)c * 16u);
+	if (!RT_INDEX(c, P.gridWidth * P.gridHeight, RT_ERR_GRID_CELL))
+		return 0;
+	return RT_LOAD(uint4, P.gridCells + (uint64_t)c * 16u);
 }
 
 // The cell under x; 0 outside the grid or without it.
@@ -261,12 +277,16 @@ uint4 GridCell(float3 x)
 
 GpuGridEntry LoadGridEntry(uint i)
 {
-	return vk::RawBufferLoad<GpuGridEntry>(P.gridEntries + (uint64_t)i * 16u);
+	if (!RT_INDEX(i, P.gridEntryCount, RT_ERR_GRID_ENTRY))
+		return (GpuGridEntry)0;
+	return RT_LOAD(GpuGridEntry, P.gridEntries + (uint64_t)i * 16u);
 }
 
 GpuGridLight LoadGridLight(uint light)
 {
-	return vk::RawBufferLoad<GpuGridLight>(P.gridLights + (uint64_t)light * 16u);
+	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
+		return (GpuGridLight)0;
+	return RT_LOAD(GpuGridLight, P.gridLights + (uint64_t)light * 16u);
 }
 
 // The chance the cell's table picks this light: 0 when its source cell is not listed.
@@ -277,7 +297,7 @@ float CellPdf(uint4 cell, uint light)
 	while (lo < hi)
 	{
 		const uint mid = (lo + hi) >> 1;
-		if (vk::RawBufferLoad<uint>(P.gridEntries + (uint64_t)(cell.x + mid) * 16u) < g.cell)
+		if (LoadGridEntry(cell.x + mid).cell < g.cell)
 			lo = mid + 1;
 		else
 			hi = mid;
@@ -393,7 +413,7 @@ LightSample SampleLight(uint index, float pmf, float3 x, inout uint rng)
 		const uint count = asuint(l.vtop);
 		if (P.flatTexels == 0 || count == 0)
 			return s;
-		const uint t = vk::RawBufferLoad<uint>(P.flatTexels + ((uint64_t)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
+		const uint t = RT_LOAD(uint, P.flatTexels + ((uint64_t)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
 		y = float3(l.p0.x + (float)(t & 63u) + Random(rng), l.p0.y + 64.0 - (float)(t >> 6) - Random(rng), l.p0.z);
 		area = (float)count;
 		n = float3(0, 0, l.kind == PT_LIGHT_FLOOR_SQUARE ? 1.0 : -1.0);
@@ -560,9 +580,12 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 		ray.TMax = range * (1.0 - sqrt(Random(rng)));
 		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
 		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+		uint visits = 0;
 		while (q.Proceed())
 		{
-			if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+			if (!RT_LOOP(visits))
+				q.Abort();
+			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
 				const uint k = q.CandidatePrimitiveIndex();
 				if (k == selfThing || d.numthings == 0)
@@ -577,10 +600,12 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 			else
 			{
 				const float t = q.CandidateTriangleRayT();
-				const uint surface = vk::RawBufferLoad<uint>(d.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+				const uint prim = q.CandidatePrimitiveIndex();
 				uint texel, material;
 				int lightnum;
-				if (MaskedTexelRaw(surface, ray.Origin, ray.Origin + t * ray.Direction, false, texel, lightnum, material))
+				if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
+					d.maskedTriSurface + prim * 4u), ray.Origin, ray.Origin + t * ray.Direction, false, texel, lightnum,
+					material))
 					q.CommitNonOpaqueTriangleHit();
 			}
 		}
@@ -589,5 +614,7 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 	}
 	return 1.0 - closed / (float)max(rays, 1u);
 }
+
+#undef RT_FILE
 
 #endif

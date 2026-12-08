@@ -8,6 +8,8 @@
 
 #include "path.hlsli"
 
+#define RT_FILE RT_FILE_PT_RESOLVE_CS
+
 // PT_F_HALF: the light of the four half size texels around p, each standing for its 2x2's top left
 // pixel, by distance and by how alike their surfaces are; the likest of nine where none is alike
 // (a sprite's edge thinner than two pixels).
@@ -149,6 +151,7 @@ float3 Lit(int2 p, out bool sky)
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	const int2 p = d.rect.xy + int2(id.xy);
 	if (p.x >= d.rect.z || p.y >= d.rect.w || p.x < P.splitX)
@@ -161,7 +164,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	bool sky;
 	float3 color = Lit(p, sky);
-	const uint overlay = vk::RawBufferLoad<uint>(PixelAddress(P.overlay, p, 4u));
+	const uint overlay = RT_LOAD(uint, PixelAddress(P.overlay, p, 4u));
 	bool weapon = false;
 	if ((overlay & PT_O_WEAPON) != 0)
 	{
@@ -185,3 +188,5 @@ void main(uint3 id : SV_DispatchThreadID)
 		color = saturate(color * P.tintScale + P.tintOffset);
 	g_images[P.dstImage][p] = float4(color, 1.0);
 }
+
+#undef RT_FILE

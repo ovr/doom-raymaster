@@ -8,6 +8,8 @@
 
 #include "path.hlsli"
 
+#define RT_FILE RT_FILE_PT_ACCUM_CS
+
 bool SameSurface(Surface a, Surface b)
 {
 	return (b.flags & PT_G_HIT) != 0 && (b.flags & PT_G_SKY) == 0 && a.thing == b.thing
@@ -17,6 +19,7 @@ bool SameSurface(Surface a, Surface b)
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	const int2 p = int2(id.xy);
 	if (p.x >= (int)P.width || p.y >= (int)P.height)
@@ -73,3 +76,5 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float3 result = lerp(history, light, 1.0 / frames);
 	g_images[P.denoisedImage][p] = float4(result, frames);
 }
+
+#undef RT_FILE

@@ -39,6 +39,7 @@
 #include "v_video.h"
 #include "m_argv.h"
 #include "d_main.h"
+#include "d_replay.h"
 
 #include "doomdef.h"
 
@@ -58,6 +59,8 @@
 #define RT_WipeEnd(screen, palette)
 #define RT_SetMelt(columns)
 #define RT_Shutdown()
+#define RT_CrashReport() NULL
+#define RT_GetView(modern, width, height)
 #endif
 
 
@@ -541,6 +544,13 @@ void I_FinishUpdate (void)
     {
 	RT_SetScreenMask (d_view3d || win_melting ? screenmask : NULL);
 	RT_PresentScreen (screens[0], win_palette);
+	// A GPU crash or hang, or -rtfault check: the replay beside the report, then quit.
+	if (RT_CrashReport ())
+	{
+	    D_ReplayCrash (RT_CrashReport ());
+	    I_Error ("the renderer stopped: the GPU crashed or hung, or a shader check failed.\n"
+		     "Report: %s", RT_CrashReport ());
+	}
 	// -rtnrdtest ends the program once it has its numbers.
 	if (RT_TestResult () > 0)
 	    I_Quit ();
@@ -718,6 +728,15 @@ static void I_InitPathOptions (void)
 #endif
 
 
+boolean I_GetView (int *modern, int *width, int *height)
+{
+    *modern = *width = *height = 0;
+    if (win_rt)
+	RT_GetView (modern, width, height);
+    return win_rt;
+}
+
+
 // The script's window command: fullscreen as Alt+Enter toggles it, or a client size.
 void I_SetWindow (boolean fullscreen, int width, int height)
 {
@@ -760,8 +779,27 @@ static void I_InitRenderer (void)
 	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
 
 #ifdef DOOM_RT
-    if (M_CheckParm ("-rtdebug"))
+    p = M_CheckParm ("-rtdebug");
+    if (p)
+    {
 	flags |= RT_INIT_DEBUG;
+	if (p < myargc-1 && !strcmp (myargv[p+1], "gpuav"))
+	    flags |= RT_INIT_GPUAV;
+	else if (p < myargc-1 && !strcmp (myargv[p+1], "printf"))
+	    flags |= RT_INIT_PRINTF;
+	else if (p < myargc-1 && myargv[p+1][0] != '-')
+	    I_Error ("I_InitGraphics: -rtdebug [gpuav|printf]");
+    }
+    if (M_CheckParm ("-rtchecks"))
+	flags |= RT_INIT_CHECKS;
+    if (M_CheckParm ("-rtrobust"))
+	flags |= RT_INIT_ROBUST;
+    if (M_CheckParm ("-nobreadcrumbs"))
+	flags |= RT_INIT_NOBREADCRUMBS;
+    p = M_CheckParm ("-rtfault");
+    if (p && (p == myargc-1 || !RT_SetFault (myargv[p+1], p < myargc-2 && myargv[p+2][0] != '-'
+					      ? atoi (myargv[p+2]) : 0)))
+	I_Error ("I_InitGraphics: -rtfault oob|addr|hang|check [gametic]");
     // A timedemo measures the game, not the display's refresh rate; -fixedfps runs as fast.
     if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo") || M_CheckParm ("-fixedfps"))
 	flags |= RT_INIT_NOVSYNC;

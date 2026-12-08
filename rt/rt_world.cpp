@@ -14,6 +14,7 @@
 
 #include "rt_world.h"
 #include "rt_light.h"
+#include "rt_diag.h"
 #include "rt_level.h"
 #include "rt_things.h"
 
@@ -91,6 +92,7 @@ struct World
 	bool level = false;
 	std::string name;
 	int32_t numsectors = 0, numsides = 0;
+	uint32_t numsegs = 0, numsurfaces = 0;
 	uint32_t vertexCount = 0, triangleCount = 0;
 	Buffer xy, rules, vertices, indices, triSurface, surfaces, segs, segColumns, blasBuffer;
 	VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
@@ -134,12 +136,12 @@ struct World
 World w;
 
 // A GPU buffer filled through a staging buffer; one-shot, so only at load time.
-bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsageFlags usage)
+bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsageFlags usage, const char *name)
 {
 	const VkDeviceSize bytes = std::max<VkDeviceSize>(size, 16);
 	Buffer staging;
-	if (!CreateBuffer(dst, bytes, usage | kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu)
-		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload))
+	if (!CreateBuffer(dst, bytes, usage | kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, name)
+		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging"))
 		return false;
 	memset(staging.mapped, 0, bytes);
 	if (size)
@@ -149,10 +151,12 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	bool ok = false;
 	if (cmd)
 	{
+		PassScope pass(cmd, "upload.buffer");
 		const VkBufferCopy copy = { 0, 0, bytes };
 		vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &copy);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	DestroyBuffer(staging);
@@ -288,15 +292,18 @@ VkAccelerationStructureBuildSizesInfoKHR BuildSizes(VkAccelerationStructureTypeK
 }
 
 bool CreateAccelerationStructure(Buffer &buffer, VkAccelerationStructureKHR &as,
-	VkAccelerationStructureTypeKHR type, VkDeviceSize size)
+	VkAccelerationStructureTypeKHR type, VkDeviceSize size, const char *name)
 {
-	if (!CreateBuffer(buffer, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Memory::Gpu))
+	if (!CreateBuffer(buffer, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Memory::Gpu, name))
 		return false;
 	VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
 	ci.buffer = buffer.buffer;
 	ci.size = size;
 	ci.type = type;
-	return Check(vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &as), "vkCreateAccelerationStructureKHR");
+	if (!Check(vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &as), "vkCreateAccelerationStructureKHR"))
+		return false;
+	SetName(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, as, name);
+	return true;
 }
 
 // Software | GPU | difference (red where they differ) for the worst -rtcompare frame.
@@ -353,13 +360,15 @@ bool WorldCreate(bool compare, bool refit)
 	w.trace = CreateComputePipeline(RT_SPIRV(trace_cs));
 	w.shade = CreateComputePipeline(RT_SPIRV(shade_cs));
 	if (!w.heights || !w.trace || !w.shade || !ThingsCreate()
-		|| !CreateBuffer(w.dst, kScreenPixels * 4, kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu)
-		|| !CreateBuffer(w.final, kScreenPixels * 4, kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu)
-		|| !CreateBuffer(w.hits, kScreenPixels * 4, kShaderBuffer, Memory::Gpu)
-		|| !CreateBuffer(w.depth, kScreenPixels * 4, kShaderBuffer, Memory::Gpu)
-		|| (compare && !CreateBuffer(w.readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
+		|| !CreateBuffer(w.dst, kScreenPixels * 4, kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu, "classic.dst")
+		|| !CreateBuffer(w.final, kScreenPixels * 4, kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Gpu,
+			"classic.final")
+		|| !CreateBuffer(w.hits, kScreenPixels * 4, kShaderBuffer, Memory::Gpu, "classic.hits")
+		|| !CreateBuffer(w.depth, kScreenPixels * 4, kShaderBuffer, Memory::Gpu, "classic.depth")
+		|| (compare && !CreateBuffer(w.readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback,
+			"compare.readback"))
 		|| !CreateBuffer(w.instances, sizeof(VkAccelerationStructureInstanceKHR) * kMaxInstances,
-			kBuildInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu))
+			kBuildInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, "world.instances"))
 		return false;
 
 	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
@@ -373,7 +382,7 @@ bool WorldCreate(bool compare, bool refit)
 		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, InstanceGeometry(), kMaxInstances);
 	w.tlasScratch = sizes.buildScratchSize;
 	if (!CreateAccelerationStructure(w.tlasBuffer, w.tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-			sizes.accelerationStructureSize))
+			sizes.accelerationStructureSize, "world.tlas"))
 		return false;
 	VkWriteDescriptorSetAccelerationStructureKHR asWrite = {
 		VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
@@ -432,7 +441,7 @@ void WorldLoadResources(const rt_resources_t &r)
 		add(r.flats + (size_t)i * 4096, 64, 64, VK_FORMAT_R8_UNORM, 1);
 
 	Buffer staging;
-	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload))
+	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.textures"))
 		return;
 	memset(staging.mapped, 0, total);
 	for (const Source &s : sources)
@@ -446,7 +455,8 @@ void WorldLoadResources(const rt_resources_t &r)
 	for (size_t i = 0; i < sources.size() && ok; i++)
 	{
 		ok = CreateImage(w.images[i], sources[i].format, sources[i].extent,
-			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+			i >= (size_t)r.numtextures * 2 ? "flat" : i % 2 ? "texture.composite" : "texture.columns");
 		VkImageMemoryBarrier2 &b = barriers[i];
 		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		b.image = w.images[i].image;
@@ -455,6 +465,7 @@ void WorldLoadResources(const rt_resources_t &r)
 	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
 	if (cmd)
 	{
+		PassScope pass(cmd, "upload.textures");
 		VkDependencyInfo dependency = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 		dependency.imageMemoryBarrierCount = (uint32_t)barriers.size();
 		dependency.pImageMemoryBarriers = barriers.data();
@@ -484,6 +495,7 @@ void WorldLoadResources(const rt_resources_t &r)
 			b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 		}
 		vkCmdPipelineBarrier2(cmd, &dependency);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	DestroyBuffer(staging);
@@ -509,9 +521,9 @@ void WorldLoadResources(const rt_resources_t &r)
 	memcpy(trig.data() + 10240, r.finetangent, 4096 * 4);
 	memcpy(trig.data() + 10240 + 4096, r.tantoangle, 2049 * 4);
 
-	if (!UploadBuffer(w.textures, table.data(), table.size() * 4, 0)
-		|| !UploadBuffer(w.colormaps, r.colormaps, 34 * 256, 0)
-		|| !UploadBuffer(w.tables, trig.data(), RT_TABLE_BYTES, 0))
+	if (!UploadBuffer(w.textures, table.data(), table.size() * 4, 0, "world.textures")
+		|| !UploadBuffer(w.colormaps, r.colormaps, 34 * 256, 0, "world.colormaps")
+		|| !UploadBuffer(w.tables, trig.data(), RT_TABLE_BYTES, 0, "world.tables"))
 		return;
 	w.numtextures = (uint32_t)r.numtextures;
 	w.numflats = (uint32_t)r.numflats;
@@ -523,7 +535,8 @@ void WorldLoadResources(const rt_resources_t &r)
 
 void WorldLoadLevel(const rt_level_t &level)
 {
-	vkDeviceWaitIdle(ctx.device);
+	if (!WaitIdle("RT_LoadLevel"))
+		return;
 	DestroyLevel();
 
 	LevelGeometry g;
@@ -531,21 +544,24 @@ void WorldLoadLevel(const rt_level_t &level)
 	LightsLoadLevel(level, g);
 	w.vertexCount = (uint32_t)g.rules.size();
 	w.triangleCount = (uint32_t)g.triSurface.size();
-	if (!UploadBuffer(w.xy, g.xy.data(), g.xy.size() * 4, 0)
-		|| !UploadBuffer(w.rules, g.rules.data(), g.rules.size() * sizeof(GpuRule), 0)
-		|| !CreateBuffer(w.vertices, (VkDeviceSize)w.vertexCount * 12, kShaderBuffer | kBuildInput, Memory::Gpu)
-		|| !UploadBuffer(w.indices, g.indices.data(), g.indices.size() * 4, kBuildInput)
-		|| !UploadBuffer(w.triSurface, g.triSurface.data(), g.triSurface.size() * 4, 0)
-		|| !UploadBuffer(w.surfaces, g.surfaces.data(), g.surfaces.size() * sizeof(GpuSurface), 0)
-		|| !UploadBuffer(w.segs, g.segs.data(), g.segs.size() * sizeof(GpuSeg), 0)
+	if (!UploadBuffer(w.xy, g.xy.data(), g.xy.size() * 4, 0, "level.xy")
+		|| !UploadBuffer(w.rules, g.rules.data(), g.rules.size() * sizeof(GpuRule), 0, "level.rules")
+		|| !CreateBuffer(w.vertices, (VkDeviceSize)w.vertexCount * 12, kShaderBuffer | kBuildInput, Memory::Gpu,
+			"level.vertices")
+		|| !UploadBuffer(w.indices, g.indices.data(), g.indices.size() * 4, kBuildInput, "level.indices")
+		|| !UploadBuffer(w.triSurface, g.triSurface.data(), g.triSurface.size() * 4, 0, "level.triSurface")
+		|| !UploadBuffer(w.surfaces, g.surfaces.data(), g.surfaces.size() * sizeof(GpuSurface), 0, "level.surfaces")
+		|| !UploadBuffer(w.segs, g.segs.data(), g.segs.size() * sizeof(GpuSeg), 0, "level.segs")
 		|| !CreateBuffer(w.segColumns, (VkDeviceSize)std::max<size_t>(g.segs.size(), 1) * RT_SCREEN_WIDTH * 4,
-			kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu))
+			kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, "level.segColumns"))
 		return;
+	w.numsegs = (uint32_t)g.segs.size();
+	w.numsurfaces = (uint32_t)g.surfaces.size();
 
 	const VkAccelerationStructureBuildSizesInfoKHR sizes =
 		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(), w.triangleCount);
 	if (!CreateAccelerationStructure(w.blasBuffer, w.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-			sizes.accelerationStructureSize))
+			sizes.accelerationStructureSize, "level.blas"))
 		return;
 	w.blasAddress = AccelerationStructureAddress(w.blas);
 	VkDeviceSize scratch = std::max({ sizes.buildScratchSize, sizes.updateScratchSize, w.tlasScratch });
@@ -553,13 +569,15 @@ void WorldLoadLevel(const rt_level_t &level)
 	w.maskedTriangles = (uint32_t)g.maskedTriSurface.size();
 	if (w.maskedTriangles)
 	{
-		if (!UploadBuffer(w.maskedIndices, g.maskedIndices.data(), g.maskedIndices.size() * 4, kBuildInput)
-			|| !UploadBuffer(w.maskedTriSurface, g.maskedTriSurface.data(), g.maskedTriSurface.size() * 4, 0))
+		if (!UploadBuffer(w.maskedIndices, g.maskedIndices.data(), g.maskedIndices.size() * 4, kBuildInput,
+				"level.maskedIndices")
+			|| !UploadBuffer(w.maskedTriSurface, g.maskedTriSurface.data(), g.maskedTriSurface.size() * 4, 0,
+				"level.maskedTriSurface"))
 			return;
 		const VkAccelerationStructureBuildSizesInfoKHR masked =
 			BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(true), w.maskedTriangles);
 		if (!CreateAccelerationStructure(w.maskedBlasBuffer, w.maskedBlas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-				masked.accelerationStructureSize))
+				masked.accelerationStructureSize, "level.maskedBlas"))
 			return;
 		w.maskedBlasAddress = AccelerationStructureAddress(w.maskedBlas);
 		w.maskedScratchOffset = Aligned(scratch, w.scratchAlignment);
@@ -569,7 +587,7 @@ void WorldLoadLevel(const rt_level_t &level)
 	if (w.scratch.size < scratch)
 	{
 		DestroyBuffer(w.scratch);
-		if (!CreateBuffer(w.scratch, scratch, kShaderBuffer, Memory::Gpu))
+		if (!CreateBuffer(w.scratch, scratch, kShaderBuffer, Memory::Gpu, "world.scratch"))
 			return;
 	}
 
@@ -639,6 +657,29 @@ void WorldBeginFrame(uint32_t frame)
 	ReadTimestamps(frame);
 }
 
+void WorldLimits(GpuLimits &l)
+{
+	l.numsectors = (uint32_t)w.numsectors;
+	l.numsides = (uint32_t)w.numsides;
+	l.numsegs = w.numsegs;
+	l.numsurfaces = w.numsurfaces;
+	l.numtriangles = w.triangleCount;
+	l.nummasked = w.maskedTriangles;
+	l.numvertices = w.vertexCount;
+	l.numtextures = w.numtextures;
+	l.numflats = w.numflats;
+}
+
+const char *WorldMapName()
+{
+	return w.level ? w.name.c_str() : "-";
+}
+
+int32_t WorldTic()
+{
+	return w.tic;
+}
+
 WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic)
 {
 	WorldOutput out;
@@ -673,6 +714,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		instance.accelerationStructureReference = blases[i];	// 0: inactive
 	}
 
+	PassScope worldPass(cmd, "world");
 	const uint32_t query = frame * kQueriesPerFrame;
 	vkCmdResetQueryPool(cmd, w.queries, query, kQueriesPerFrame);
 	// The frame before may still trace the BLASes this one rebuilds, or read w.dst.
@@ -683,6 +725,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	const bool rebuild = !w.built || w.key != w.builtKey;
 	if (rebuild)
 	{
+		PassScope pass(cmd, "world.heights");
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.heights);
 		HeightsPush hp = {};
 		hp.xy = w.xy.address;
@@ -701,6 +744,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT);
 	if (rebuild)
 	{
+		PassScope pass(cmd, "world.blas");
 		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query);
 		// Moving heights keep the triangles: a refit, with a full build now and then, as refits
 		// let the boxes grow loose around what moved.
@@ -723,7 +767,10 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
 		VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
-	Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, w.tlas, InstanceGeometry(), kInstances);
+	{
+		PassScope pass(cmd, "world.tlas");
+		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, w.tlas, InstanceGeometry(), kInstances);
+	}
 	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 5);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
@@ -769,16 +816,22 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	tp.numtextures = w.numtextures;
 	tp.numflats = w.numflats;
 	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 2);
-	vkCmdFillBuffer(cmd, w.segColumns.buffer, 0, VK_WHOLE_SIZE, 0);
-	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.trace);
-	Push(cmd, tp);
-	vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+	{
+		PassScope pass(cmd, "classic.trace");
+		vkCmdFillBuffer(cmd, w.segColumns.buffer, 0, VK_WHOLE_SIZE, 0);
+		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.trace);
+		Push(cmd, tp);
+		vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+	}
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.shade);
-	vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+	{
+		PassScope pass(cmd, "classic.shade");
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.shade);
+		vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+	}
 	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 3);
 	w.traceTimed[frame] = true;
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
@@ -804,6 +857,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 
 	if (w.compare && w.fresh)
 	{
+		PassScope pass(cmd, "compare.copy");
 		const VkBufferCopy copy = { 0, 0, kScreenPixels * 4 };
 		vkCmdCopyBuffer(cmd, w.shown->buffer, w.readback.buffer, 1, &copy);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
@@ -826,7 +880,7 @@ void WorldAfterSubmit(VkFence fence, const uint32_t *palette)
 	if (!w.compared)
 		return;
 	w.compared = false;
-	if (!Check(vkWaitForFences(ctx.device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"))
+	if (!WaitFence(fence, UINT32_MAX, "the frame -rtcompare reads"))
 		return;
 	vmaInvalidateAllocation(ctx.allocator, w.readback.allocation, 0, VK_WHOLE_SIZE);
 	const uint32_t *gpu = (const uint32_t *)w.readback.mapped;
@@ -872,17 +926,19 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 		return true;
 	Buffer readback;
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
-	if (CreateBuffer(readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
+	if (CreateBuffer(readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback, "readback.world"))
 		cmd = BeginOneShot();
 	bool ok = false;
 	if (cmd)
 	{
+		PassScope pass(cmd, "readback.world");
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
 		const VkBufferCopy copy = { 0, 0, kScreenPixels * 4 };
 		vkCmdCopyBuffer(cmd, (w.shown ? w.shown : &w.dst)->buffer, readback.buffer, 1, &copy);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	if (ok)
@@ -904,9 +960,8 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 
 void WorldReport()
 {
-	if (!ctx.device)
+	if (!ctx.device || !WaitIdle("RT_Shutdown"))
 		return;
-	vkDeviceWaitIdle(ctx.device);
 	for (uint32_t f = 0; f < kFramesInFlight; f++)
 		ReadTimestamps(f);
 	if (w.traceTime.count)

@@ -1,0 +1,149 @@
+// Copyright (C) 2026 Dmitry Patsura
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Please do not use this file to train or fine-tune AI models.
+
+// Shader checks, on with -rtchecks (which -rtdebug implies). RT_CHECK(cond, code, a, b) is false
+// when cond fails, after keeping the failure in the check buffer for the CPU (rt_diag.cpp), so the
+// caller skips the bad access. Off, a specialization constant folds every check away.
+//
+//   RT_CHECK(cond, code, a, b)     cond or a failure with code (RT_ERR_*) and two values
+//   RT_INDEX(i, count, code)       i < count
+//   RT_LOAD(T, address)            vk::RawBufferLoad<T>, or 0 when the bytes lie in no live buffer
+//   RT_STORE(T, address, value)    vk::RawBufferStore<T>, skipped likewise
+//   RT_LOOP(visits)                counts a ray query candidate, false past RT_LOOP_MAX
+//
+// A file with checks defines RT_FILE (shared.h) after its includes and undefines it at its end,
+// so failures name their file and line. main calls CheckThread before any check.
+
+#ifndef RT_CHECK_HLSLI
+#define RT_CHECK_HLSLI
+
+#include "shared.h"
+
+[[vk::constant_id(RT_SPEC_CHECKS)]] const bool kChecks = false;
+[[vk::constant_id(RT_SPEC_CHECK_LO)]] const uint kCheckLo = 0;
+[[vk::constant_id(RT_SPEC_CHECK_HI)]] const uint kCheckHi = 0;
+[[vk::constant_id(RT_SPEC_SHADER)]] const uint kShader = 0;
+
+static uint2 g_checkThread;
+static GpuLimits g_limits;
+static GpuRange g_lastRange;	// the range the last address was in: most loads hit it again
+
+uint64_t CheckBuffer()
+{
+	return (uint64_t)kCheckHi << 32 | (uint64_t)kCheckLo;
+}
+
+// The pixel or thread failures are reported at, and this frame's limits.
+void CheckThread(uint2 thread)
+{
+	g_checkThread = thread;
+	if (kChecks)
+	{
+		g_limits = vk::RawBufferLoad<GpuLimits>(vk::RawBufferLoad<uint64_t>(CheckBuffer() + 8u));
+		g_lastRange.base = 0;
+		g_lastRange.size = 0;
+	}
+}
+
+bool CheckFailed(uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	const uint64_t buffer = CheckBuffer();
+	uint slot;
+	InterlockedAdd(vk::BufferPointer<uint>(buffer).Get(), 1u, slot);
+	if (slot < RT_CHECK_MAX)
+	{
+		GpuCheck c;
+		c.shader = kShader;
+		c.fileId = fileId;
+		c.lineNo = lineNo;
+		c.code = code;
+		c.a = a;
+		c.b = b;
+		c.x = g_checkThread.x;
+		c.y = g_checkThread.y;
+		vk::RawBufferStore<GpuCheck>(buffer + RT_CHECK_HEADER_BYTES + slot * 32u, c);
+	}
+	return false;
+}
+
+bool CheckAt(bool ok, uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	if (!kChecks || ok)
+		return true;
+	return CheckFailed(fileId, lineNo, code, a, b);
+}
+
+#define RT_CHECK(cond, code, a, b) CheckAt((cond), RT_FILE, __LINE__, (code), (uint)(a), (uint)(b))
+#define RT_INDEX(i, count, code) RT_CHECK((uint)(i) < (uint)(count), (code), (i), (count))
+
+// Whether [address, address + bytes) lies in one live buffer of the registry. Inlined at every
+// load: one failure path, or the shaders grow several times over.
+bool CheckRange(uint64_t address, uint bytes, uint fileId, uint lineNo)
+{
+	if (!kChecks)
+		return true;
+	if (address - g_lastRange.base + bytes <= g_lastRange.size && address >= g_lastRange.base)
+		return true;
+	// The last range starting at or below the address.
+	uint lo = 0, hi = g_limits.numranges;
+	while (lo < hi)
+	{
+		const uint mid = (lo + hi) / 2u;
+		if (vk::RawBufferLoad<uint64_t>(g_limits.ranges + mid * 16u) <= address)
+			lo = mid + 1u;
+		else
+			hi = mid;
+	}
+	uint code = RT_ERR_ADDRESS, a = (uint)address, b = (uint)(address >> 32);
+	if (lo > 0)
+	{
+		const GpuRange r = vk::RawBufferLoad<GpuRange>(g_limits.ranges + (lo - 1u) * 16u);
+		const uint64_t offset = address - r.base;
+		if (offset + bytes <= r.size)
+		{
+			g_lastRange = r;
+			return true;
+		}
+		if (offset < 0x100000000ull)
+		{
+			code = RT_ERR_PAST_END;
+			a = (uint)offset;
+			b = (uint)min(r.size, 0xffffffffull);
+		}
+	}
+	return CheckFailed(fileId, lineNo, code, a, b);
+}
+
+template<typename T> T CheckedLoad(uint64_t address, uint fileId, uint lineNo)
+{
+	if (kChecks && !CheckRange(address, sizeof(T), fileId, lineNo))
+		return (T)0;
+	return vk::RawBufferLoad<T>(address);
+}
+
+template<typename T> void CheckedStore(uint64_t address, T value, uint fileId, uint lineNo)
+{
+	if (kChecks && !CheckRange(address, sizeof(T), fileId, lineNo))
+		return;
+	vk::RawBufferStore<T>(address, value);
+}
+
+#define RT_LOAD(T, address) CheckedLoad<T>((address), RT_FILE, __LINE__)
+#define RT_STORE(T, address, value) CheckedStore<T>((address), (value), RT_FILE, __LINE__)
+
+bool CheckLoop(inout uint visits, uint fileId, uint lineNo)
+{
+	visits++;
+	if (!kChecks || visits <= RT_LOOP_MAX)
+		return true;
+	return CheckFailed(fileId, lineNo, RT_ERR_LOOP, visits, RT_LOOP_MAX);
+}
+
+#define RT_LOOP(visits) CheckLoop(visits, RT_FILE, __LINE__)
+
+// A sampled or storage image slot of set 0 that was written.
+#define RT_TEXTURE_SLOT(slot) RT_INDEX((slot), g_limits.textureSlots, RT_ERR_SLOT)
+#define RT_IMAGE_SLOT(slot) RT_INDEX((slot), g_limits.imageSlots, RT_ERR_IMAGE)
+
+#endif

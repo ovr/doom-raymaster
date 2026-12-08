@@ -174,6 +174,7 @@ struct PathData
 	float gridShare;	// the chance a candidate comes from the whole level's table
 	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
 	uint halfMotionImage;
+	uint gridEntryCount;	// the entries gridEntries holds, for the shader checks
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid

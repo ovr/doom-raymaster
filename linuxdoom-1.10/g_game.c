@@ -44,6 +44,7 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 #include "d_main.h"
 #include "d_harness.h"
+#include "d_replay.h"
 
 #include "wi_stuff.h"
 #include "hu_stuff.h"
@@ -133,6 +134,7 @@ boolean		netdemo;
 byte*		demobuffer;
 byte*		demo_p;
 byte*		demoend; 
+static boolean	demolongtics;	// version 111: the angleturn in 2 bytes
 boolean         singledemo;            	// quit after playing a demo from cmdline 
  
 boolean         precache = true;        // if true, load all graphics at start 
@@ -779,6 +781,7 @@ void G_Ticker (void)
 		G_ReadDemoTiccmd (cmd); 
 	    if (demorecording) 
 		G_WriteDemoTiccmd (cmd);
+	    D_ReplayTiccmd (cmd);
 	    if (i == consoleplayer)
 	    {
 		lastturn = cmd->angleturn;
@@ -863,6 +866,7 @@ void G_Ticker (void)
 	break; 
     }        
 
+    D_ReplayTicEnd ();
     D_HarnessTic ();
 } 
  
@@ -1348,6 +1352,7 @@ void G_DoLoadGame (void)
 
     // load a base level 
     G_InitNew (gameskill, gameepisode, gamemap); 
+    D_ReplayTaint ("a savegame was loaded");
  
     // get the times 
     a = *save_p++; 
@@ -1540,6 +1545,7 @@ G_InitNew
       map = 9; 
 		 
     M_ClearRandom (); 
+    D_ReplayStart (skill, episode, map);
 	 
     if (skill == sk_nightmare || respawnparm )
 	respawnmonsters = true;
@@ -1626,7 +1632,13 @@ void G_ReadDemoTiccmd (ticcmd_t* cmd)
     } 
     cmd->forwardmove = ((signed char)*demo_p++); 
     cmd->sidemove = ((signed char)*demo_p++); 
-    cmd->angleturn = ((unsigned char)*demo_p++)<<8; 
+    if (demolongtics)
+    {
+	cmd->angleturn = (short) (demo_p[0] | demo_p[1] << 8);
+	demo_p += 2;
+    }
+    else
+	cmd->angleturn = ((unsigned char)*demo_p++)<<8;
     cmd->buttons = (unsigned char)*demo_p++; 
 } 
 
@@ -1679,6 +1691,7 @@ void G_BeginRecording (void)
     int             i; 
 		
     demo_p = demobuffer;
+    demolongtics = false;
 	
     *demo_p++ = VERSION;
     *demo_p++ = gameskill; 
@@ -1707,6 +1720,29 @@ void G_DeferedPlayDemo (char* name)
     gameaction = ga_playdemo; 
 } 
  
+// A lump as id's, or a file by path (with a dot or a slash): the crash replay's .lmp.
+static byte* G_LoadDemo (char *name)
+{
+    FILE*	f;
+    long	size;
+
+    if (!strchr (name, '.') && !strchr (name, '/') && !strchr (name, '\\'))
+	return W_CacheLumpName (name, PU_STATIC);
+    f = fopen (name, "rb");
+    if (!f)
+	I_Error ("G_DoPlayDemo: can't open %s", name);
+    fseek (f, 0, SEEK_END);
+    size = ftell (f);
+    fseek (f, 0, SEEK_SET);
+    // An owner, as G_CheckDemoStatus makes it purgable.
+    Z_Malloc (size + 1, PU_STATIC, &demobuffer);
+    if (size < 1 || fread (demobuffer, 1, size, f) != (size_t) size)
+	I_Error ("G_DoPlayDemo: can't read %s", name);
+    fclose (f);
+    demobuffer[size] = DEMOMARKER;	// a cut file still ends
+    return demobuffer;
+}
+
 void G_DoPlayDemo (void) 
 { 
     skill_t skill; 
@@ -1714,9 +1750,10 @@ void G_DoPlayDemo (void)
 	 
     gameaction = ga_nothing; 
     lookpitch = 0;
-    demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC); 
-    // 1.10 plays as 1.9 does, and the IWADs carry 1.9 demos (version 109).
-    if ( *demo_p != VERSION && *demo_p != 109)
+    demobuffer = demo_p = G_LoadDemo (defdemoname);
+    // 1.10 plays as 1.9 does, and the IWADs carry 1.9 demos (version 109); 111 has long tics.
+    demolongtics = *demo_p == 111;
+    if ( *demo_p != VERSION && *demo_p != 109 && !demolongtics)
     {
       fprintf( stderr, "Demo is from a different game version!\n");
       gameaction = ga_nothing;
@@ -1790,6 +1827,7 @@ boolean G_CheckDemoStatus (void)
     { 
 	if (singledemo) 
 	    I_Quit (); 
+	D_ReplayStop ();
 			 
 	Z_ChangeTag (demobuffer, PU_CACHE); 
 	demoplayback = false; 

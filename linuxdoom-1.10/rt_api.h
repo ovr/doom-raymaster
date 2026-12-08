@@ -27,7 +27,12 @@ enum
     RT_INIT_NONRD	= 16,	// no denoiser, as in a build without NRD
     RT_INIT_COMPARE	= 32,	// every 3D frame: the GPU view against the software one
     RT_INIT_CLASSIC	= 64,	// the classic view: id's 320x200 projection, as -rtcompare needs
-    RT_INIT_STATS	= 128	// GPU time per pass, summed up at RT_Shutdown
+    RT_INIT_STATS	= 128,	// GPU time per pass, summed up at RT_Shutdown
+    RT_INIT_CHECKS	= 256,	// shader checks (RT_CHECK): failures printed; DEBUG implies it
+    RT_INIT_ROBUST	= 512,	// robustBufferAccess2 and robustImageAccess2 (not buffer device addresses)
+    RT_INIT_GPUAV	= 1024,	// with DEBUG: GPU-assisted validation
+    RT_INIT_PRINTF	= 2048,	// with DEBUG: shader debug printf
+    RT_INIT_NOBREADCRUMBS = 4096	// no markers around the passes, to measure what they cost
 };
 
 // How the modern view lights the world (-rtlight, the config's rtlight).
@@ -127,6 +132,17 @@ void RT_WipeEnd (const uint8_t *screen, const uint32_t *palette);
 void RT_SetMelt (const int32_t *columns);
 
 void RT_Shutdown (void);
+
+// -rtfault: before RT_Init. The first frame with a 3D view from gametic tic on breaks the GPU on
+// purpose ("oob", "addr", "hang" or "check"), to see what the crash tools report. 0 if unknown.
+int RT_SetFault (const char *mode, int tic);
+
+// Once the GPU crashed, hung or failed -rtfault check: the crash report's path, else NULL.
+// The renderer has stopped by then; the game should quit.
+const char *RT_CrashReport (void);
+
+// The view and the render size of the frame drawn last, for the crash replay's command line.
+void RT_GetView (int *modern, int *width, int *height);
 
 
 // The map as P_SetupLevel left it. Indices refer to the game's arrays.

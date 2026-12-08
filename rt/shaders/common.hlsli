@@ -9,6 +9,7 @@
 #define RT_COMMON_HLSLI
 
 #include "shared.h"
+#include "check.hlsli"
 
 [[vk::binding(RT_BINDING_SAMPLERS, 0)]] SamplerState g_samplers[RT_SAMPLER_COUNT];
 

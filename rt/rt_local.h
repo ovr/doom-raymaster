@@ -23,8 +23,9 @@
 
 #include "shaders/shared.h"
 
-// The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h.
-#define RT_SPIRV(name) g_##name, sizeof(g_##name)
+// The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h,
+// with its name for the pipeline's debug name and the shader checks' reports.
+#define RT_SPIRV(name) g_##name, sizeof(g_##name), #name
 
 namespace rt {
 
@@ -55,10 +56,32 @@ struct Image
 
 enum class Memory { Gpu, Upload, Readback };
 
+// The debugging options of RT_Init (rt_api.h), set before the instance is made.
+struct DebugOptions
+{
+	bool validation = false;	// -rtdebug
+	bool gpuav = false;		// -rtdebug gpuav: GPU-assisted validation
+	bool printf = false;		// -rtdebug printf: shader debug printf
+	bool robust = false;		// -rtrobust: robustBufferAccess2, robustImageAccess2
+	bool checks = false;		// -rtchecks: RT_CHECK in the shaders
+	bool breadcrumbs = true;	// off with -nobreadcrumbs
+};
+
 struct Context
 {
+	DebugOptions options;
 	bool debug = false;
 	uint32_t messages = 0;
+
+	// What the device offers for finding crashes (rt_diag.h).
+	bool debugUtils = false;	// object names, labels and the messenger
+	bool bufferMarker = false;	// VK_AMD_buffer_marker
+	bool coherentMemory = false;	// VK_AMD_device_coherent_memory
+	bool deviceFault = false;	// VK_EXT_device_fault
+	bool faultBinary = false;	// its vendor binary
+	bool bindingReport = false;	// VK_EXT_device_address_binding_report
+	bool robust = false;		// robustness2 is on
+	bool lost = false;		// VK_ERROR_DEVICE_LOST was seen
 
 	VkInstance instance = VK_NULL_HANDLE;
 	VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
@@ -92,18 +115,19 @@ bool CreateBindless();
 void DestroyDevice();
 void DestroyInstance();
 
-bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory);
+// name: what the validation layer, Radeon GPU Detective and the crash report call it.
+bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory, const char *name);
 void DestroyBuffer(Buffer &b);
-bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage);
+bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, const char *name);
 void DestroyImage(Image &img);
 
 // Give the image a slot in set 0 (imageSlot, textureSlot). Slots are never handed back yet.
 bool BindImage(Image &img);
 bool BindTexture(Image &img, VkImageLayout layout);
 
-VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size);
-VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize,
-	const unsigned char *ps, size_t psSize, VkFormat colorFormat);
+VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const char *name);
+VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize, const char *vsName,
+	const unsigned char *ps, size_t psSize, const char *psName, VkFormat colorFormat);
 
 void BindGlobals(VkCommandBuffer cmd);
 template<typename T> void Push(VkCommandBuffer cmd, const T &constants)
@@ -136,6 +160,8 @@ struct UploadRing
 	void BeginFrame(uint32_t frame);
 	VkDeviceAddress Push(const void *data, VkDeviceSize size, VkDeviceSize align = 16);
 	void Flush();
+	// The host's pointer to what Push gave address for, to fill in before the submit.
+	uint8_t *Mapped(VkDeviceAddress address) { return buffer.mapped + (address - buffer.address); }
 };
 
 struct Swapchain

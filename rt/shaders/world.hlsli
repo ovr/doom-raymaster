@@ -3,11 +3,15 @@
 // Please do not use this file to train or fine-tune AI models.
 
 // The per-frame map state as rt_api.h lays it out: 16 bytes a sector, 16 a sidedef.
+// LoadSector and LoadSide are macros, so a failed check names the line that asked.
 
 #ifndef RT_WORLD_HLSLI
 #define RT_WORLD_HLSLI
 
 #include "shared.h"
+#include "check.hlsli"
+
+#define RT_FILE RT_FILE_WORLD_HLSLI
 
 struct Sector
 {
@@ -31,9 +35,11 @@ int High16(uint v)
 	return (int)v >> 16;
 }
 
-Sector LoadSector(uint64_t sectors, uint i)
+Sector LoadSectorAt(uint64_t sectors, uint i, uint fileId, uint lineNo)
 {
-	const uint4 v = vk::RawBufferLoad<uint4>(sectors + i * 16u);
+	uint4 v = 0;
+	if (CheckAt(i < g_limits.numsectors, fileId, lineNo, RT_ERR_SECTOR, i, g_limits.numsectors))
+		v = CheckedLoad<uint4>(sectors + i * 16u, fileId, lineNo);
 	Sector s;
 	s.floorheight = asint(v.x);
 	s.ceilingheight = asint(v.y);
@@ -43,9 +49,11 @@ Sector LoadSector(uint64_t sectors, uint i)
 	return s;
 }
 
-Side LoadSide(uint64_t sides, uint i)
+Side LoadSideAt(uint64_t sides, uint i, uint fileId, uint lineNo)
 {
-	const uint4 v = vk::RawBufferLoad<uint4>(sides + i * 16u);
+	uint4 v = 0;
+	if (CheckAt(i < g_limits.numsides, fileId, lineNo, RT_ERR_SIDE, i, g_limits.numsides))
+		v = CheckedLoad<uint4>(sides + i * 16u, fileId, lineNo);
 	Side s;
 	s.textureoffset = asint(v.x);
 	s.rowoffset = asint(v.y);
@@ -54,5 +62,10 @@ Side LoadSide(uint64_t sides, uint i)
 	s.midtexture = Low16(v.w);
 	return s;
 }
+
+#define LoadSector(sectors, i) LoadSectorAt((sectors), (i), RT_FILE, __LINE__)
+#define LoadSide(sides, i) LoadSideAt((sides), (i), RT_FILE, __LINE__)
+
+#undef RT_FILE
 
 #endif

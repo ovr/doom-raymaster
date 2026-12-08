@@ -52,6 +52,10 @@ const rt_view_t *WorldView();
 
 // After the frame's fence: reads the timestamps that frame slot wrote last time.
 void WorldBeginFrame(uint32_t frame);
+// The counts the shader checks hold the level's indices against; the map and tic for reports.
+void WorldLimits(GpuLimits &limits);
+const char *WorldMapName();
+int32_t WorldTic();
 // With a view and a mask: the acceleration structures, then with classic the classic view's passes.
 WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic);
 // -rtcompare: waits for the frame, then compares its indices with the software's.

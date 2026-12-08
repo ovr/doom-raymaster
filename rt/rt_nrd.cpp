@@ -14,6 +14,7 @@
 // is made once; the constants go to a host-visible ring, a slice per frame in flight.
 
 #include "rt_nrd.h"
+#include "rt_diag.h"
 
 #include <NRD.h>
 
@@ -140,7 +141,7 @@ bool CreatePoolImage(Image &img, const nrd::TextureDesc &desc)
 	}
 	const uint32_t factor = std::max<uint32_t>(desc.downsampleFactor, 1);
 	const VkExtent2D extent = { DivideUp(n.size.width, factor), DivideUp(n.size.height, factor) };
-	if (!CreateImage(img, format, extent, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT))
+	if (!CreateImage(img, format, extent, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, "nrd.pool"))
 		return false;
 	VmaAllocationInfo info = {};
 	vmaGetAllocationInfo(ctx.allocator, img.allocation, &info);
@@ -158,7 +159,8 @@ bool CreateConstants(const nrd::InstanceDesc &desc)
 		printf("RT NRD: NRD's constants (%u bytes) are larger than a uniform buffer\n", desc.constantBufferMaxDataSize);
 		return false;
 	}
-	if (!CreateBuffer(n.ring, n.ringStride * n.ringSlots * kFramesInFlight, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload))
+	if (!CreateBuffer(n.ring, n.ringStride * n.ringSlots * kFramesInFlight, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload,
+			"nrd.constants"))
 		return false;
 
 	VkSampler samplers[(size_t)nrd::Sampler::MAX_NUM] = {};
@@ -254,6 +256,8 @@ bool CreatePipeline(Pipeline &p, const nrd::PipelineDesc &desc, const char *entr
 	const bool ok = Check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &ci, nullptr, &p.pipeline),
 		"vkCreateComputePipelines");
 	vkDestroyShaderModule(ctx.device, module, nullptr);
+	if (ok)
+		SetName(VK_OBJECT_TYPE_PIPELINE, p.pipeline, (std::string("nrd.") + entry).c_str());
 	return ok;
 }
 
@@ -570,18 +574,11 @@ bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &in, const 
 		if (d > 0)
 			GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
 				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kShaderAccess);
-		if (ctx.debug && vkCmdBeginDebugUtilsLabelEXT)
-		{
-			VkDebugUtilsLabelEXT label = { VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT };
-			label.pLabelName = dispatch.name ? dispatch.name : "NRD";
-			vkCmdBeginDebugUtilsLabelEXT(cmd, &label);
-		}
+		PassScope pass(cmd, (std::string("nrd.") + (dispatch.name ? dispatch.name : "?")).c_str());
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.pipeline);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, n.resourceSet, 1, &set, 0, nullptr);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, n.constantSet, 1, &n.constants, 1, &constants);
 		vkCmdDispatch(cmd, dispatch.gridWidth, dispatch.gridHeight, 1);
-		if (ctx.debug && vkCmdEndDebugUtilsLabelEXT)
-			vkCmdEndDebugUtilsLabelEXT(cmd);
 	}
 	if (ringUsed)
 		vmaFlushAllocation(ctx.allocator, n.ring.allocation, ringBase, ringUsed * n.ringStride);

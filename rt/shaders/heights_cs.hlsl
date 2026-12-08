@@ -7,15 +7,18 @@
 
 #include "world.hlsli"
 
+#define RT_FILE RT_FILE_HEIGHTS_CS
+
 [[vk::push_constant]] HeightsPush pc;
 
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
-	if (id.x >= pc.count)
+	CheckThread(id.xy);
+	if (id.x >= pc.count || !RT_INDEX(id.x, g_limits.numvertices, RT_ERR_VERTEX))
 		return;
-	const float2 xy = vk::RawBufferLoad<float2>(pc.xy + id.x * 8u);
-	const GpuRule rule = vk::RawBufferLoad<GpuRule>(pc.rules + id.x * 16u);
+	const float2 xy = RT_LOAD(float2, pc.xy + id.x * 8u);
+	const GpuRule rule = RT_LOAD(GpuRule, pc.rules + id.x * 16u);
 	const Sector a = LoadSector(pc.sectors, rule.a);
 
 	int z = a.floorheight;
@@ -43,5 +46,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		else
 			z = max(min(b.floorheight, a.ceilingheight), a.floorheight);
 	}
-	vk::RawBufferStore<float3>(pc.vertices + id.x * 12u, float3(xy, z / 65536.0));
+	RT_STORE(float3, pc.vertices + id.x * 12u, float3(xy, z / 65536.0));
 }
+
+#undef RT_FILE

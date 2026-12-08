@@ -59,6 +59,7 @@ rcsid[] = "$Id: st_stuff.c,v 1.6 1997/02/03 22:45:13 b1 Exp $";
 
 // Data.
 #include "dstrings.h"
+#include "d_replay.h"
 #include "sounds.h"
 
 //
@@ -548,6 +549,7 @@ ST_Responder (event_t* ev)
       // 'dqd' cheat for toggleable god mode
       if (cht_CheckCheat(&cheat_god, ev->data1))
       {
+	D_ReplayTaint ("a cheat");
 	plyr->cheats ^= CF_GODMODE;
 	if (plyr->cheats & CF_GODMODE)
 	{
@@ -563,6 +565,7 @@ ST_Responder (event_t* ev)
       // 'fa' cheat for killer fucking arsenal
       else if (cht_CheckCheat(&cheat_ammonokey, ev->data1))
       {
+	D_ReplayTaint ("a cheat");
 	plyr->armorpoints = 200;
 	plyr->armortype = 2;
 	
@@ -577,6 +580,7 @@ ST_Responder (event_t* ev)
       // 'kfa' cheat for key full ammo
       else if (cht_CheckCheat(&cheat_ammo, ev->data1))
       {
+	D_ReplayTaint ("a cheat");
 	plyr->armorpoints = 200;
 	plyr->armortype = 2;
 	
@@ -625,6 +629,7 @@ ST_Responder (event_t* ev)
       else if ( cht_CheckCheat(&cheat_noclip, ev->data1) 
 		|| cht_CheckCheat(&cheat_commercial_noclip,ev->data1) )
       {	
+	D_ReplayTaint ("a cheat");
 	plyr->cheats ^= CF_NOCLIP;
 	
 	if (plyr->cheats & CF_NOCLIP)
@@ -637,6 +642,7 @@ ST_Responder (event_t* ev)
       {
 	if (cht_CheckCheat(&cheat_powerup[i], ev->data1))
 	{
+	  D_ReplayTaint ("a cheat");
 	  if (!plyr->powers[i])
 	    P_GivePower( plyr, i);
 	  else if (i!=pw_strength)
@@ -656,6 +662,7 @@ ST_Responder (event_t* ev)
       // 'choppers' invulnerability & chainsaw
       else if (cht_CheckCheat(&cheat_choppers, ev->data1))
       {
+	D_ReplayTaint ("a cheat");
 	plyr->weaponowned[wp_chainsaw] = true;
 	plyr->powers[pw_invulnerability] = true;
 	plyr->message = STSTR_CHOPPERS;

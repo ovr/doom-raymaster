@@ -22,6 +22,7 @@
 #include "rt_light.h"
 #include "rt_stats.h"
 #include "rt_nrd.h"
+#include "rt_diag.h"
 
 #include "palette_cs.h"
 #include "present_vs.h"
@@ -33,6 +34,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -109,10 +111,10 @@ double Ms(std::chrono::steady_clock::time_point since)
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
 }
 
-bool CreateTarget(Image &img, VkExtent2D extent)
+bool CreateTarget(Image &img, VkExtent2D extent, const char *name)
 {
 	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, extent,
-			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, name)
 		&& BindImage(img) && BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
 }
 
@@ -136,11 +138,12 @@ bool CreateResources()
 			|| !Check(vkCreateFence(ctx.device, &fi, nullptr, &f.fence), "vkCreateFence")
 			|| !Check(vkCreateSemaphore(ctx.device, &si, nullptr, &f.acquired), "vkCreateSemaphore"))
 			return false;
+		SetName(VK_OBJECT_TYPE_COMMAND_BUFFER, f.cmd, "frame");
 	}
 
 	if (!s.upload.Create(kUploadBytesPerFrame)
-		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT })
-		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT })))
+		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, "screen")
+		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, "canvas")))
 		return false;
 
 	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
@@ -162,7 +165,8 @@ bool CreateResources()
 	max.height = std::max(max.height, s.fixedSize.height);
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
 	s.presentPipeline = CreateGraphicsPipeline(RT_SPIRV(present_vs), RT_SPIRV(present_ps), swap.format.format);
-	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max);
+	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max)
+		&& FaultCreate();
 }
 
 void DestroyResources()
@@ -207,8 +211,28 @@ void Destroy()
 void Fail()
 {
 	s.failed = true;
-	printf("RT: the renderer stopped; the window keeps its last frame\n");
+	if (DiagReportPath())
+		printf("RT: the renderer stopped; report %s\n", DiagReportPath());
+	else
+		printf("RT: the renderer stopped; the window keeps its last frame\n");
 	fflush(stdout);
+}
+
+// What the frame draws, for the crash report's breadcrumbs.
+void DescribeFrame(uint32_t slot, bool keep)
+{
+	const rt_view_t *v = WorldView();
+	char text[256];
+	int n = snprintf(text, sizeof(text), "frame %llu%s, tic %d, map %s, %s view %ux%u", (unsigned long long)s.presented,
+		keep ? " (a melt's end, not presented)" : "", WorldTic(), WorldMapName(),
+		!s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
+		s.renderSize.width, s.renderSize.height);
+	if (v && n > 0 && n < (int)sizeof(text))
+		snprintf(text + n, sizeof(text) - n, ", camera (%.1f, %.1f, %.1f) angle %.1f pitch %d", v->x / 65536.0,
+			v->y / 65536.0, v->z / 65536.0, v->angle * (360.0 / 4294967296.0), ViewScreen().pitch);
+	else if (n > 0 && n < (int)sizeof(text))
+		snprintf(text + n, sizeof(text) - n, ", no 3D view");
+	DiagFrameInfo(slot, text);
 }
 
 // The modern frame follows the window unless -rtsize fixed it; the targets cap it.
@@ -231,6 +255,7 @@ VkExtent2D RenderSize()
 
 void RecordPalettePass(VkCommandBuffer cmd, const Image &target, const PalettePush &push)
 {
+	PassScope pass(cmd, "palette");
 	// The previous frame's present, composite or a readback may still read the image.
 	ImageBarrier(cmd, target.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
@@ -282,6 +307,8 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 	if (!s.modern)
 	{
 		const WorldOutput view = WorldRecord(cmd, s.upload, s.frame, true);
+		if (view.indices)
+			FaultRecord(cmd, WorldTic());
 		StatsMark(cmd, s.frame, "world");
 		pp.view = view.indices;
 		pp.mask = view.mask;
@@ -300,6 +327,8 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 
 	ViewPrepare(layout);
 	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
+	if (world.frame)
+		FaultRecord(cmd, WorldTic());
 	StatsMark(cmd, s.frame, "world");
 	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout, s.frame, ++s.recorded);
 	StatsMark(cmd, s.frame, "view");
@@ -379,10 +408,11 @@ bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rg
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	bool ok = false;
 	if (CreateBuffer(readback, (VkDeviceSize)size.width * size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-			Memory::Readback))
+			Memory::Readback, "readback.image"))
 		cmd = BeginOneShot();
 	if (cmd)
 	{
+		PassScope pass(cmd, "readback.image");
 		ImageBarrier(cmd, img.image,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
@@ -393,6 +423,7 @@ bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rg
 		vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &region);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	if (ok)
@@ -463,9 +494,12 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 
 	Frame &f = s.frames[s.frame];
 	const auto wait = std::chrono::steady_clock::now();
-	if (!Check(vkWaitForFences(ctx.device, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"))
+	if (!WaitFence(f.fence, s.frame, "a frame"))
 		return Fail();
 	StatsCpu("cpu fence wait", Ms(wait));
+	DiagCollectChecks(s.frame);
+	if (DiagReportPath())
+		return Fail();
 
 	uint32_t index = 0;
 	if (!keep)
@@ -492,6 +526,7 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(f.cmd, &begin);
+	DiagCommandsBegin(f.cmd, s.frame, &s.upload);
 	BindGlobals(f.cmd);
 	StatsBeginFrame(f.cmd, s.frame);
 	s.shown = RecordFrame(f.cmd, screen, palette);
@@ -502,6 +537,7 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 		ViewKeepWipeFrame(f.cmd, *s.shown.image, s.shown.size, true);
 	else
 	{
+		PassScope pass(f.cmd, "present");
 		const VkImage target = swap.images[index];
 		ImageBarrier(f.cmd, target,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
@@ -514,6 +550,13 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	}
 	StatsMark(f.cmd, s.frame, keep ? "keep" : "present");
+	GpuLimits limits = {};
+	WorldLimits(limits);
+	ThingsLimits(limits);
+	limits.textureSlots = ctx.nextTextureSlot;
+	limits.imageSlots = ctx.nextImageSlot;
+	DiagCommandsEnd(f.cmd, &s.upload, &limits);
+	DescribeFrame(s.frame, keep);
 	if (!Check(vkEndCommandBuffer(f.cmd), "vkEndCommandBuffer"))
 		return Fail();
 	s.upload.Flush();
@@ -537,6 +580,7 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 	const auto queued = std::chrono::steady_clock::now();
 	if (!Check(vkQueueSubmit2(ctx.queue, 1, &submit, f.fence), "vkQueueSubmit2"))
 		return Fail();
+	DiagSubmitted(s.frame, f.fence);
 	StatsCpu("cpu submit", Ms(queued));
 	WorldAfterSubmit(f.fence, palette);
 	s.frame = (s.frame + 1) % kFramesInFlight;
@@ -587,6 +631,13 @@ int RT_Init(void *hwnd, int flags)
 
 	s.compare = (flags & RT_INIT_COMPARE) != 0;
 	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
+	DebugOptions &o = ctx.options;
+	o.validation = (flags & RT_INIT_DEBUG) != 0;
+	o.gpuav = o.validation && (flags & RT_INIT_GPUAV);
+	o.printf = o.validation && (flags & RT_INIT_PRINTF);
+	o.robust = (flags & RT_INIT_ROBUST) != 0;
+	o.checks = o.checks || (flags & (RT_INIT_CHECKS | RT_INIT_DEBUG));
+	o.breadcrumbs = !(flags & RT_INIT_NOBREADCRUMBS);
 	if (!CreateInstance(flags & RT_INIT_DEBUG)
 		|| !CreateSurface((HWND)hwnd)
 		|| !CreateDevice(swap.surface)
@@ -616,6 +667,10 @@ int RT_Init(void *hwnd, int flags)
 		ctx.driver.driverName, ctx.driver.driverInfo,
 		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api),
 		PresentModeName(swap.presentMode), !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
+	printf("RT_Init: crash diagnostics: breadcrumbs %s, device fault %s, binding reports %s, shader checks %s%s\n",
+		!o.breadcrumbs ? "off" : !ctx.bufferMarker ? "unavailable" : ctx.coherentMemory ? "on (device-coherent)" : "on",
+		ctx.deviceFault ? "on" : "unavailable", ctx.bindingReport ? "on" : "unavailable", DiagChecks() ? "on" : "off",
+		ctx.robust ? ", robustness2 on" : "");
 	fflush(stdout);
 	return 1;
 }
@@ -640,6 +695,7 @@ void RT_WipeStart(void)
 	VkCommandBuffer cmd = BeginOneShot();
 	if (!cmd)
 		return Fail();
+	DiagFrameInfo(kOneShotSlot, "the melt's start frame (RT_WipeStart)");
 	ViewKeepWipeFrame(cmd, *s.shown.image, s.shown.size, false);
 	if (!EndOneShot(cmd))
 		Fail();
@@ -683,12 +739,13 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 	Buffer readback;
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	if (CreateImage(target, swap.format.format, extent,
-			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-		&& CreateBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
+			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, "readback.frame")
+		&& CreateBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback, "readback.frame"))
 		cmd = BeginOneShot();
 	bool ok = false;
 	if (cmd)
 	{
+		PassScope pass(cmd, "readback.frame");
 		BindGlobals(cmd);
 		ImageBarrier(cmd, s.shown.image->image,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
@@ -708,6 +765,7 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 		vkCmdCopyImageToBuffer(cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
+		pass.End();
 		ok = EndOneShot(cmd);
 	}
 	if (ok)
@@ -901,14 +959,41 @@ void RT_Shutdown(void)
 	if (!ctx.instance)
 		return;
 	const bool debug = ctx.debug;
+	if (debug)
+		printf("RT_Shutdown: %u validation messages\n", ctx.messages);
+	// After a crash the process ends: waiting for a GPU that may never finish would hang it.
+	if (ctx.lost)
+	{
+		fflush(stdout);
+		return;
+	}
 	if (s.ready)
 	{
 		WorldReport();
 		PathReport();
 		StatsReport();
+		DiagReport();
 	}
 	Destroy();
-	if (debug)
-		printf("RT_Shutdown: %u validation messages\n", ctx.messages);
 	fflush(stdout);
+}
+
+int RT_SetFault(const char *mode, int tic)
+{
+	return !s.ready && mode && FaultSet(mode, tic) ? 1 : 0;
+}
+
+const char *RT_CrashReport(void)
+{
+	return DiagReportPath();
+}
+
+void RT_GetView(int *modern, int *width, int *height)
+{
+	if (modern)
+		*modern = s.modern;
+	if (width)
+		*width = (int)s.renderSize.width;
+	if (height)
+		*height = (int)s.renderSize.height;
 }

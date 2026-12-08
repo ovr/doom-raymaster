@@ -8,9 +8,12 @@
 #include "path.hlsli"
 #include "NRD.hlsli"
 
+#define RT_FILE RT_FILE_PT_NRD_CS
+
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	const bool halfSize = (P.flags & PT_F_HALF) != 0;
 	const int2 o = int2(id.xy);
@@ -26,3 +29,5 @@ void main(uint3 id : SV_DispatchThreadID)
 		g_images[P.halfMotionImage][o] = g_images[P.motionImage][p];
 	}
 }
+
+#undef RT_FILE

@@ -17,6 +17,8 @@
 #include "things.hlsli"
 #include "world.hlsli"
 
+#define RT_FILE RT_FILE_THINGS_CS
+
 [[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
 [[vk::push_constant]] ThingsPush pc;
 
@@ -38,22 +40,26 @@ uint ViewByte(uint offset)
 uint Shade(uint colormap, uint index)
 {
 	const uint i = colormap * 256u + index;
-	return (vk::RawBufferLoad<uint>(tp.colormaps + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
+	return (RT_LOAD(uint, tp.colormaps + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
 }
 
 uint ByteAt(uint64_t address, uint i)
 {
-	return (vk::RawBufferLoad<uint>(address + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
+	return (RT_LOAD(uint, address + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
 }
 
 GpuSurface LoadSurface(uint index)
 {
-	return vk::RawBufferLoad<GpuSurface>(tp.surfaces + index * 16u);
+	if (!RT_INDEX(index, g_limits.numsurfaces, RT_ERR_SURFACE))
+		return (GpuSurface)0;
+	return RT_LOAD(GpuSurface, tp.surfaces + index * 16u);
 }
 
 GpuSeg LoadSeg(uint index)
 {
-	return vk::RawBufferLoad<GpuSeg>(tp.segs + index * 32u);
+	if (!RT_INDEX(index, g_limits.numsegs, RT_ERR_SEG))
+		return (GpuSeg)0;
+	return RT_LOAD(GpuSeg, tp.segs + index * 32u);
 }
 
 uint ScreenPixel(uint x, int y)
@@ -89,7 +95,7 @@ static const int kFuzz[50] = {
 uint Fuzz(uint x, int y)
 {
 	const int other = clamp(y + kFuzz[(x * 7u + (uint)y) % 50u], 0, v.height - 1);
-	return Shade(FUZZ_COLORMAP, vk::RawBufferLoad<uint>(tp.dst + ScreenPixel(x, other) * 4u) & 0xffu);
+	return Shade(FUZZ_COLORMAP, RT_LOAD(uint, tp.dst + ScreenPixel(x, other) * 4u) & 0xffu);
 }
 
 // Whether the world in front hides this pixel of a sprite (see the top of the file).
@@ -143,8 +149,12 @@ bool MaskedPixel(GpuSurface surface, uint x, int y, out uint color, out int scal
 	const Side side = LoadSide(tp.sides, seg.sidedef);
 	const Sector front = LoadSector(tp.sectors, surface.sector);
 	const Sector back = LoadSector(tp.sectors, surface.back);
-	const uint texnum = vk::RawBufferLoad<uint>(tp.translation + (uint)side.midtexture * 4u);
-	const GpuTexture tex = vk::RawBufferLoad<GpuTexture>(tp.textures + texnum * 16u);
+	if (!RT_INDEX(side.midtexture, g_limits.numtextures, RT_ERR_TEXTURE))
+		return false;
+	const uint texnum = RT_LOAD(uint, tp.translation + (uint)side.midtexture * 4u);
+	if (!RT_INDEX(texnum, g_limits.numtextures, RT_ERR_TEXTURE))
+		return false;
+	const GpuTexture tex = RT_LOAD(GpuTexture, tp.textures + texnum * 16u);
 
 	const DrawSeg d = FindDrawSeg(surface.index, x);
 	scale1 = d.scale1;
@@ -184,8 +194,8 @@ bool MaskedPixel(GpuSurface surface, uint x, int y, out uint color, out int scal
 bool WeaponPixel(uint i, uint x, int y, inout uint result)
 {
 	const uint64_t p = pc.psprites + i * RT_PSPRITE_BYTES;
-	const int4 a = vk::RawBufferLoad<int4>(p);
-	const int4 b = vk::RawBufferLoad<int4>(p + 16u);
+	const int4 a = RT_LOAD(int4, p);
+	const int4 b = RT_LOAD(int4, p + 16u);
 	const int lump = a.x, x1 = a.y, x2 = a.z, startfrac = a.w;
 	const int xiscale = b.x, texturemid = b.y, scale = b.z, colormap = b.w;
 	if (lump < 0 || (int)x < max(x1, 0) || (int)x > x2)
@@ -209,11 +219,12 @@ bool WeaponPixel(uint i, uint x, int y, inout uint result)
 
 void ResolvePixel(uint x, int y)
 {
+	g_checkThread = uint2(x, y);
 	const uint pixel = (uint)y * RT_SCREEN_WIDTH + x;
 	const uint screen = ScreenPixel(x, y);
-	const uint stored = vk::RawBufferLoad<uint>(tp.hits + pixel * 4u);
-	const float depth = vk::RawBufferLoad<float>(tp.depth + pixel * 4u);
-	uint result = vk::RawBufferLoad<uint>(tp.dst + screen * 4u);
+	const uint stored = RT_LOAD(uint, tp.hits + pixel * 4u);
+	const float depth = RT_LOAD(float, tp.depth + pixel * 4u);
+	uint result = RT_LOAD(uint, tp.dst + screen * 4u);
 
 	int bestScale = -1;
 	uint bestThing = 0;
@@ -227,9 +238,12 @@ void ResolvePixel(uint x, int y)
 
 	RayQuery<RAY_FLAG_NONE> q;
 	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, ClassicRay(v, tp.view, x, y));
+	uint visits = 0;
 	while (q.Proceed())
 	{
-		if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+		if (!RT_LOOP(visits))
+			q.Abort();
+		else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 		{
 			const uint i = q.CandidatePrimitiveIndex();
 			const Thing t = LoadThing(pc.things, i);
@@ -246,7 +260,10 @@ void ResolvePixel(uint x, int y)
 		else
 		{
 			const float t = q.CandidateTriangleRayT();
-			const uint surfaceIndex = vk::RawBufferLoad<uint>(pc.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+			const uint prim = q.CandidatePrimitiveIndex();
+			uint surfaceIndex = 0;
+			if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED))
+				surfaceIndex = RT_LOAD(uint, pc.maskedTriSurface + prim * 4u);
 			const GpuSurface surface = LoadSurface(surfaceIndex);
 			uint color;
 			int scale1, scale2;
@@ -298,16 +315,17 @@ void ResolvePixel(uint x, int y)
 	WeaponPixel(0, x, y, result);
 	WeaponPixel(1, x, y, result);
 
-	vk::RawBufferStore<uint>(pc.dst + screen * 4u, result);
+	RT_STORE(uint, pc.dst + screen * 4u, result);
 	if (v.detailshift)
-		vk::RawBufferStore<uint>(pc.dst + screen * 4u + 4u, result);
+		RT_STORE(uint, pc.dst + screen * 4u + 4u, result);
 }
 
 [numthreads(64, 1, 1)]
 void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 {
-	tp = vk::RawBufferLoad<TracePush>(pc.trace);
-	v = vk::RawBufferLoad<GpuView>(tp.view);
+	CheckThread(uint2(group.x, thread.x));
+	tp = RT_LOAD(TracePush, pc.trace);
+	v = RT_LOAD(GpuView, tp.view);
 	const uint x = group.x;
 	if ((int)x >= v.width)
 		return;
@@ -321,17 +339,17 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 	GroupMemoryBarrierWithGroupSync();
 	for (int y = (int)thread.x; y < v.height; y += 64)
 	{
-		const uint stored = vk::RawBufferLoad<uint>(tp.hits + ((uint)y * RT_SCREEN_WIDTH + x) * 4u);
+		const uint stored = RT_LOAD(uint, tp.hits + ((uint)y * RT_SCREEN_WIDTH + x) * 4u);
 		if (stored != 0 && LoadSurface(stored - 1u).kind == RT_SURF_MID)
-			InterlockedMin(gs_solidDepth, asuint(vk::RawBufferLoad<float>(tp.depth + ((uint)y * RT_SCREEN_WIDTH + x) * 4u)));
+			InterlockedMin(gs_solidDepth, asuint(RT_LOAD(float, tp.depth + ((uint)y * RT_SCREEN_WIDTH + x) * 4u)));
 	}
 	GroupMemoryBarrierWithGroupSync();
 	for (int y = (int)thread.x; y < v.height; y += 64)
 	{
 		const uint pixel = (uint)y * RT_SCREEN_WIDTH + x;
-		const uint stored = vk::RawBufferLoad<uint>(tp.hits + pixel * 4u);
+		const uint stored = RT_LOAD(uint, tp.hits + pixel * 4u);
 		if (stored != 0 && LoadSurface(stored - 1u).kind == RT_SURF_MID
-			&& asuint(vk::RawBufferLoad<float>(tp.depth + pixel * 4u)) == gs_solidDepth)
+			&& asuint(RT_LOAD(float, tp.depth + pixel * 4u)) == gs_solidDepth)
 			gs_solidSurface = stored;
 	}
 	GroupMemoryBarrierWithGroupSync();
@@ -346,3 +364,5 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 	for (int y = (int)thread.x; y < v.height; y += 64)
 		ResolvePixel(x, y);
 }
+
+#undef RT_FILE

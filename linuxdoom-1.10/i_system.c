@@ -229,17 +229,28 @@ byte*	I_AllocLow(int length)
 // I_Error
 //
 extern boolean demorecording;
+extern boolean timingdemo;
+
+// A message box for a game started from the desktop or a console, not for a run whose output
+// goes to a file or a pipe: scripts and the harness wait for the exit, not for a click.
+static boolean I_ErrorBox (void)
+{
+    DWORD	type;
+
+    type = GetFileType (GetStdHandle (STD_ERROR_HANDLE));
+    return !timingdemo && type != FILE_TYPE_DISK && type != FILE_TYPE_PIPE;
+}
 
 void I_Error (char *error, ...)
 {
     va_list	argptr;
+    char	text[1024];
 
     // Message first.
     va_start (argptr,error);
-    fprintf (stderr, "Error: ");
-    vfprintf (stderr,error,argptr);
-    fprintf (stderr, "\n");
+    vsnprintf (text, sizeof(text), error, argptr);
     va_end (argptr);
+    fprintf (stderr, "Error: %s\n", text);
 
     fflush( stderr );
 
@@ -251,5 +262,7 @@ void I_Error (char *error, ...)
     I_ShutdownSound ();
     I_ShutdownGraphics();
 
+    if (I_ErrorBox ())
+	MessageBoxA (NULL, text, "DOOM", MB_OK | MB_ICONERROR);
     exit(-1);
 }

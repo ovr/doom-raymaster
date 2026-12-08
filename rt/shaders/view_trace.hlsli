@@ -13,6 +13,8 @@
 #include "world.hlsli"
 #include "view.hlsli"
 
+#define RT_FILE RT_FILE_VIEW_TRACE_HLSLI
+
 [[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
 
 #define ML_DONTPEGTOP		8
@@ -29,17 +31,31 @@ static const int kFuzz[50] = {
 
 uint ByteAt(uint64_t base, uint offset)
 {
-	return (vk::RawBufferLoad<uint>(base + (offset & ~3u)) >> ((offset & 3u) * 8u)) & 0xffu;
+	return (RT_LOAD(uint, base + (offset & ~3u)) >> ((offset & 3u) * 8u)) & 0xffu;
 }
 
 uint Texel(uint slot, int x, int y)
 {
+	if (!RT_TEXTURE_SLOT(slot))
+		return 0;
 	return (uint)(g_textures[NonUniformResourceIndex(slot)].Load(int3(x, y, 0)).r * 255.0 + 0.5);
+}
+
+// A texture's record, after texturetranslation when translate; texture becomes the one read.
+GpuTexture LoadTexture(inout uint texture, bool translate)
+{
+	if (!RT_INDEX(texture, d.numtextures, RT_ERR_TEXTURE))
+		return (GpuTexture)0;
+	if (translate)
+		texture = RT_LOAD(uint, d.translation + texture * 4u);
+	if (!RT_INDEX(texture, d.numtextures, RT_ERR_TEXTURE))
+		return (GpuTexture)0;
+	return RT_LOAD(GpuTexture, d.textures + texture * 16u);
 }
 
 float3 Color(uint index)
 {
-	const uint rgb = vk::RawBufferLoad<uint>(d.palette + index * 4u);
+	const uint rgb = RT_LOAD(uint, d.palette + index * 4u);
 	return float3((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu) / 255.0;
 }
 
@@ -71,8 +87,13 @@ uint ZLight(int lightlevel, float depth)
 // R_DrawSpan: xfrac is the map's x, yfrac its -y. flat: after flattranslation.
 uint FlatTexel(int pic, float2 p, out uint flat)
 {
-	flat = vk::RawBufferLoad<uint>(d.translation + (d.numtextures + (uint)pic) * 4u);
-	const uint slot = vk::RawBufferLoad<uint>(d.textures + d.numtextures * 16u + flat * 4u);
+	flat = 0;
+	if (!RT_INDEX(pic, d.numflats, RT_ERR_FLAT))
+		return 0;
+	flat = RT_LOAD(uint, d.translation + (d.numtextures + (uint)pic) * 4u);
+	if (!RT_INDEX(flat, d.numflats, RT_ERR_FLAT))
+		return 0;
+	const uint slot = RT_LOAD(uint, d.textures + d.numtextures * 16u + flat * 4u);
 	return Texel(slot, (int)floor(p.x) & 63, (int)floor(-p.y) & 63);
 }
 
@@ -80,7 +101,8 @@ uint FlatTexel(int pic, float2 p, out uint flat)
 // unit as at screenblocks 11; above row 0 the top row stays.
 uint SkyTexel(float3 dir, float run)
 {
-	const GpuTexture t = vk::RawBufferLoad<GpuTexture>(d.textures + (uint)v.skytexture * 16u);
+	uint sky = (uint)v.skytexture;
+	const GpuTexture t = LoadTexture(sky, false);
 	const float turn = frac(atan2(dir.y, dir.x) * (0.5 / 3.14159265358979));
 	const uint angle = (uint)(turn * 4294967296.0);
 	const float row = clamp((float)v.skytexturemid / 65536.0 - dir.z / run * 160.0, 0.0, 1.0e6);
@@ -124,12 +146,16 @@ float3 SegNormal(GpuSeg seg)
 
 GpuSurface LoadSurface(uint index)
 {
-	return vk::RawBufferLoad<GpuSurface>(d.surfaces + index * 16u);
+	if (!RT_INDEX(index, g_limits.numsurfaces, RT_ERR_SURFACE))
+		return (GpuSurface)0;
+	return RT_LOAD(GpuSurface, d.surfaces + index * 16u);
 }
 
 GpuSeg LoadSeg(uint index)
 {
-	return vk::RawBufferLoad<GpuSeg>(d.segs + index * 32u);
+	if (!RT_INDEX(index, g_limits.numsegs, RT_ERR_SEG))
+		return (GpuSeg)0;
+	return RT_LOAD(GpuSeg, d.segs + index * 32u);
 }
 
 int WallLight(int lightlevel, GpuSeg seg)
@@ -175,7 +201,9 @@ WorldHit TraceWorld(RayDesc ray)
 		return h;
 	h.hit = true;
 	h.t = q.CommittedRayT();
-	h.surface = vk::RawBufferLoad<uint>(d.triSurface + q.CommittedPrimitiveIndex() * 4u);
+	const uint prim = q.CommittedPrimitiveIndex();
+	if (RT_INDEX(prim, g_limits.numtriangles, RT_ERR_TRIANGLE))
+		h.surface = RT_LOAD(uint, d.triSurface + prim * 4u);
 
 	const GpuSurface surface = LoadSurface(h.surface);
 	const Sector front = LoadSector(d.sectors, surface.sector);
@@ -243,7 +271,7 @@ WorldHit TraceWorld(RayDesc ray)
 			{
 				texture = (uint)side.midtexture;
 				top = (seg.lineflags & ML_DONTPEGBOTTOM)
-					? front.floorheight + vk::RawBufferLoad<GpuTexture>(d.textures + texture * 16u).heightfixed
+					? front.floorheight + LoadTexture(texture, false).heightfixed
 					: front.ceilingheight;
 			}
 			else if (surface.kind == RT_SURF_UPPER)
@@ -251,7 +279,7 @@ WorldHit TraceWorld(RayDesc ray)
 				texture = (uint)side.toptexture;
 				top = (seg.lineflags & ML_DONTPEGTOP)
 					? worldtop
-					: back.ceilingheight + vk::RawBufferLoad<GpuTexture>(d.textures + texture * 16u).heightfixed;
+					: back.ceilingheight + LoadTexture(texture, false).heightfixed;
 			}
 			else
 			{
@@ -263,8 +291,8 @@ WorldHit TraceWorld(RayDesc ray)
 			// The column: the distance along the seg from its v1, plus the seg's and the side's offsets.
 			const float2 v1 = SegV1(seg);
 			const float u = dot(p.xy - v1, normalize(SegV2(seg) - v1)) + (float)(seg.offset + side.textureoffset) / 65536.0;
-			const uint translated = vk::RawBufferLoad<uint>(d.translation + texture * 4u);
-			const GpuTexture t = vk::RawBufferLoad<GpuTexture>(d.textures + translated * 16u);
+			uint translated = texture;
+			const GpuTexture t = LoadTexture(translated, true);
 			texel = Texel(t.columnsSlot, (int)floor(u) & t.widthmask, (int)floor((float)top / 65536.0 - p.z) & 127);
 			h.lightnum = WallLight(front.lightlevel, seg);
 			colormap = ScaleLight(h.lightnum, Depth(p.xy, ray.Origin));
@@ -299,14 +327,16 @@ bool MaskedTexelRaw(uint surfaceIndex, float3 eye, float3 p, bool frontOnly, out
 	const Side side = LoadSide(d.sides, seg.sidedef);
 	const Sector front = LoadSector(d.sectors, surface.sector);
 	const Sector back = LoadSector(d.sectors, surface.back);
-	material = vk::RawBufferLoad<uint>(d.translation + (uint)side.midtexture * 4u);
-	const GpuTexture tex = vk::RawBufferLoad<GpuTexture>(d.textures + material * 16u);
+	material = (uint)side.midtexture;
+	const GpuTexture tex = LoadTexture(material, true);
 	int top = (seg.lineflags & ML_DONTPEGBOTTOM)
 		? max(front.floorheight, back.floorheight) + tex.heightfixed
 		: min(front.ceilingheight, back.ceilingheight);
 	top += side.rowoffset;
 
 	uint width, height;
+	if (!RT_TEXTURE_SLOT(tex.compositeSlot))
+		return false;
 	g_textures[NonUniformResourceIndex(tex.compositeSlot)].GetDimensions(width, height);
 	const float u = dot(p.xy - v1, normalize(along)) + (float)(seg.offset + side.textureoffset) / 65536.0;
 	const int column = (int)floor(u) & tex.widthmask;
@@ -352,14 +382,13 @@ bool CardTexel(Thing t, float3 eye, float3 dir, out float tcard, out uint index)
 	tcard = dist / run;
 	const float3 p = eye + tcard * dir;
 
-	const uint64_t frame = d.spriteFrames + t.frame * RT_SPRITE_FRAME_BYTES;
 	uint rot = 0;
-	if (vk::RawBufferLoad<uint>(frame) != 0)
+	if (SpriteFrameWord(d.spriteFrames, t.frame, 0u) != 0)
 	{
 		const uint angle = (uint)(frac(atan2(toward.y, toward.x) * (0.5 / 3.14159265358979)) * 4294967296.0);
 		rot = (angle - t.angle + (ANG45 / 2u) * 9u) >> 29;
 	}
-	const uint entry = vk::RawBufferLoad<uint>(frame + 4u + rot * 4u);
+	const uint entry = SpriteFrameWord(d.spriteFrames, t.frame, 1u + rot);
 	const SpriteLump l = LoadSpriteLump(d.spriteLumps, entry & 0x7fffffffu);
 	if (l.width <= 0)
 		return false;
@@ -410,8 +439,8 @@ bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 	index = 0;
 	fuzz = false;
 	const uint64_t p = d.psprites + i * RT_PSPRITE_BYTES;
-	const int4 a = vk::RawBufferLoad<int4>(p);
-	const int4 b = vk::RawBufferLoad<int4>(p + 16u);
+	const int4 a = RT_LOAD(int4, p);
+	const int4 b = RT_LOAD(int4, p + 16u);
 	const int lump = a.x, x1 = a.y, startfrac = a.w;
 	const int xiscale = b.x, texturemid = b.y, scale = b.z, colormap = b.w;
 	if (lump < 0 || scale <= 0)
@@ -435,5 +464,7 @@ bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 		index = Shade((uint)colormap, texel.x);
 	return true;
 }
+
+#undef RT_FILE
 
 #endif

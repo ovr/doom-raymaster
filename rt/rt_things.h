@@ -38,6 +38,8 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view);
 // The BLAS build ThingsPrepare set up; the TLAS build waits for it.
 void ThingsRecordBuild(VkCommandBuffer cmd);
 uint32_t ThingsInBlas();
+// The counts the shader checks hold thing, sprite lump and frame numbers against.
+void ThingsLimits(GpuLimits &limits);
 // The frame's things in the BLAS's order, the weapon and the sprite tables, as a pass reads them.
 struct ThingsInputs
 {

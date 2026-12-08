@@ -209,6 +209,114 @@ struct ThingsPush
 	uint numthings;
 };
 
+// Shader checks (check.hlsli, rt_diag.cpp): specialization constants every pipeline gets.
+#define RT_SPEC_CHECKS		0	// bool: -rtchecks
+#define RT_SPEC_CHECK_LO	1	// the check buffer's device address, low and high words
+#define RT_SPEC_CHECK_HI	2
+#define RT_SPEC_SHADER		3	// the pipeline's number in the diagnostics' list, for reports
+
+#define RT_CHECK_MAX		16	// failures kept per frame; the count goes on
+#define RT_LOOP_MAX		4096	// candidates one ray query may visit with checks on
+
+// What a check found (GpuCheck::code); a and b are the index and the count unless said.
+#define RT_ERR_ADDRESS		1	// a load from no buffer: a, b the address's low and high words
+#define RT_ERR_PAST_END		2	// a load past a buffer's end: a the offset, b the buffer's size
+#define RT_ERR_SECTOR		3
+#define RT_ERR_SIDE		4
+#define RT_ERR_SEG		5
+#define RT_ERR_SURFACE		6
+#define RT_ERR_TRIANGLE		7	// a world triangle (primitive index)
+#define RT_ERR_MASKED		8	// a masked middle's triangle
+#define RT_ERR_TEXTURE		9	// a texture number
+#define RT_ERR_FLAT		10
+#define RT_ERR_SLOT		11	// a sampled image slot past those written
+#define RT_ERR_IMAGE		12	// a storage image slot past those written
+#define RT_ERR_THING		13
+#define RT_ERR_LUMP		14	// a sprite lump
+#define RT_ERR_FRAME		15	// a sprite frame
+#define RT_ERR_VERTEX		16
+#define RT_ERR_LOOP		17	// a ray query's candidate loop: a the candidates, b the cap
+#define RT_ERR_FAULT		18	// -rtfault check
+#define RT_ERR_LIGHT		19	// a light of the path tracer's table
+#define RT_ERR_GRID_CELL	20	// a cell of the light grid
+#define RT_ERR_GRID_ENTRY	21	// an entry of a cell's table
+#define RT_ERR_MATERIAL		22	// a texture or flat as the path tracer numbers them
+#define RT_ERR_CODES		23
+
+// The files with checks, for the CPU to name a failure's file (RT_FILE in the shader).
+#define RT_FILE_VIEW_CS		1
+#define RT_FILE_THINGS_CS	2
+#define RT_FILE_TRACE_CS	3
+#define RT_FILE_SHADE_CS	4
+#define RT_FILE_HEIGHTS_CS	5
+#define RT_FILE_FAULT_CS	6
+#define RT_FILE_WORLD_HLSLI	7
+#define RT_FILE_THINGS_HLSLI	8
+#define RT_FILE_CLASSIC_HLSLI	9
+#define RT_FILE_VIEW_TRACE_HLSLI	10
+#define RT_FILE_PATH_HLSLI	11
+#define RT_FILE_PT_GBUFFER_CS	12
+#define RT_FILE_PT_LIGHT_CS	13
+#define RT_FILE_PT_ACCUM_CS	14
+#define RT_FILE_PT_RESOLVE_CS	15
+#define RT_FILE_PT_NRD_CS	16
+#define RT_FILE_PT_AO_CS	17
+#define RT_FILE_COUNT		18
+
+struct GpuCheck
+{
+	uint shader;		// RT_SPEC_SHADER of the pipeline
+	uint fileId, lineNo;	// RT_FILE_*, __LINE__
+	uint code;		// RT_ERR_*
+	uint a, b;
+	uint x, y;		// the pixel or thread
+};
+
+// The check buffer: this header, then RT_CHECK_MAX GpuChecks. The frame writes it first.
+struct GpuCheckHeader
+{
+	uint count;		// failures this frame, also those not kept
+	uint frame;		// the frame's serial
+	uint64_t limits;	// GpuLimits
+};
+
+#define RT_CHECK_HEADER_BYTES	16
+#define RT_CHECK_BYTES		(RT_CHECK_HEADER_BYTES + RT_CHECK_MAX * 32)
+
+// A live buffer of the registry: base address and size.
+struct GpuRange
+{
+	uint64_t base;
+	uint64_t size;
+};
+
+// What the checks hold indices and addresses against, made each frame.
+struct GpuLimits
+{
+	uint64_t ranges;	// GpuRange per live buffer, sorted by base
+	uint numranges;
+	uint numsectors, numsides, numsegs, numsurfaces;
+	uint numtriangles, nummasked, numvertices;
+	uint numtextures, numflats;
+	uint numthings, numlumps, numframes;	// lumps with the stand-in one at the end
+	uint textureSlots, imageSlots;		// slots of set 0 written so far
+};
+
+// -rtfault: a tiny dispatch that breaks the GPU on purpose.
+#define RT_FAULT_NONE		0
+#define RT_FAULT_OOB		1	// reads past the end of a buffer, where nothing is mapped
+#define RT_FAULT_ADDR		2	// reads through a device address cut to 32 bits
+#define RT_FAULT_HANG		3	// loops until the driver resets the GPU
+#define RT_FAULT_CHECK		4	// an RT_CHECK that fails: the read is skipped
+
+struct FaultPush
+{
+	uint64_t address;	// what the dispatch reads
+	uint64_t result;		// where it writes what it read
+	uint mode;		// RT_FAULT_*
+	uint index, count;	// RT_FAULT_CHECK: an index and the count it fails against
+};
+
 #ifndef __HLSL_VERSION
 }
 #endif

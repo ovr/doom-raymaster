@@ -9,6 +9,9 @@
 #define RT_CLASSIC_HLSLI
 
 #include "shared.h"
+#include "check.hlsli"
+
+#define RT_FILE RT_FILE_CLASSIC_HLSLI
 
 #define ANG90		0x40000000u
 #define ANG180		0x80000000u
@@ -164,11 +167,13 @@ void SegRun(uint64_t segColumns, uint seg, uint x, int width, out uint start, ou
 	const uint64_t columns = segColumns + seg * RT_SCREEN_WIDTH * 4u;
 	start = x;
 	stop = x;
+	if (!RT_INDEX(seg, g_limits.numsegs, RT_ERR_SEG))
+		return;
 	for (; start > 0; start--)
-		if (vk::RawBufferLoad<uint>(columns + (start - 1u) * 4u) == 0)
+		if (RT_LOAD(uint, columns + (start - 1u) * 4u) == 0)
 			break;
 	for (; (int)stop + 1 < width; stop++)
-		if (vk::RawBufferLoad<uint>(columns + (stop + 1u) * 4u) == 0)
+		if (RT_LOAD(uint, columns + (stop + 1u) * 4u) == 0)
 			break;
 }
 
@@ -202,5 +207,7 @@ uint PointOnSegSide(int x, int y, GpuSeg seg)
 	const int right = FixedMul(dy, ldx >> 16);
 	return right < left ? 0u : 1u;
 }
+
+#undef RT_FILE
 
 #endif

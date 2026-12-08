@@ -6,7 +6,9 @@
 // set and the helpers for pipelines, barriers and one-shot command buffers.
 
 #include "rt_local.h"
+#include "rt_diag.h"
 
+#include <chrono>
 #include <cstring>
 #include <iterator>
 #include <string>
@@ -44,6 +46,8 @@ bool Check(VkResult r, const char *what)
 		return true;
 	printf("RT: %s failed: %s (%d)\n", what, ResultName(r), (int)r);
 	fflush(stdout);
+	if (r == VK_ERROR_DEVICE_LOST)
+		DiagDeviceLost(what);
 	return false;
 }
 
@@ -55,7 +59,10 @@ static VKAPI_ATTR VkBool32 VKAPI_CALL DebugMessage(VkDebugUtilsMessageSeverityFl
 	const bool validation = (type & (VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT
 		| VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT)) != 0;
 	if (validation)
+	{
 		ctx.messages++;
+		DiagMessage(data->pMessage);
+	}
 	printf("RT %s %s: %s\n", validation ? "validation" : "general",
 		(severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) ? "error" : "warning", data->pMessage);
 	fflush(stdout);
@@ -115,13 +122,13 @@ bool CreateInstance(bool debug)
 		}
 		else
 			printf("RT_Init: -rtdebug: no %s, install the Vulkan SDK\n", validation);
-
-		if (HasInstanceExtension(nullptr, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)
-			|| (!layers.empty() && HasInstanceExtension(validation, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)))
-			extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
-		else
-			debug = false;
 	}
+	// Debug utils in every run: names and labels for crash reports, the driver's binding reports.
+	ctx.debugUtils = HasInstanceExtension(nullptr, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)
+		|| (!layers.empty() && HasInstanceExtension(validation, VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+	if (ctx.debugUtils)
+		extensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+	debug = debug && ctx.debugUtils;
 	ctx.debug = debug;
 
 	VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
@@ -146,12 +153,24 @@ bool CreateInstance(bool debug)
 	messenger.pfnUserCallback = DebugMessage;
 
 	// Synchronization validation is off by default. It checks transfers, attachments and layout
-	// transitions, but not what shaders read and write through set 0's arrays.
-	const VkBool32 on = VK_TRUE;
-	const VkLayerSettingEXT sync = { validation, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on };
+	// transitions, but not what shaders read and write through set 0's arrays. GPU-AV checks
+	// those and every buffer device address, alone: with the other checks it takes minutes to start.
+	const VkBool32 on = VK_TRUE, off = VK_FALSE;
+	const VkBool32 *others = ctx.options.gpuav ? &off : &on;
+	std::vector<VkLayerSettingEXT> list = { { validation, "validate_sync", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, others } };
+	if (ctx.options.gpuav)
+	{
+		list.push_back({ validation, "gpuav_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on });
+		list.push_back({ validation, "gpuav_safe_mode", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on });
+		list.push_back({ validation, "validate_core", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &off });
+	}
+	if (ctx.options.printf)
+		list.push_back({ validation, "printf_enable", VK_LAYER_SETTING_TYPE_BOOL32_EXT, 1, &on });
 	VkLayerSettingsCreateInfoEXT settings = { VK_STRUCTURE_TYPE_LAYER_SETTINGS_CREATE_INFO_EXT };
-	settings.settingCount = 1;
-	settings.pSettings = &sync;
+	settings.settingCount = (uint32_t)list.size();
+	settings.pSettings = list.data();
+	if (debug && !layerSettings && (ctx.options.gpuav || ctx.options.printf))
+		printf("RT_Init: -rtdebug: the layer takes no settings, so no GPU-AV or printf\n");
 
 	if (debug)
 		ci.pNext = &messenger;
@@ -228,6 +247,40 @@ const struct
 };
 
 #undef RT_FEATURE
+
+// For finding crashes, taken when the device has them (rt_diag.h).
+struct Optional
+{
+	VkPhysicalDeviceCoherentMemoryFeaturesAMD coherent = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COHERENT_MEMORY_FEATURES_AMD };
+	VkPhysicalDeviceFaultFeaturesEXT fault = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+	VkPhysicalDeviceAddressBindingReportFeaturesEXT binding = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT };
+	VkPhysicalDeviceRobustness2FeaturesEXT robust = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
+	std::vector<const char *> extensions;
+	void *chain = nullptr;
+
+	void Add(const std::vector<VkExtensionProperties> &have, const char *name, void *features)
+	{
+		for (const VkExtensionProperties &e : have)
+			if (!strcmp(e.extensionName, name))
+			{
+				extensions.push_back(name);
+				if (features)
+				{
+					((VkBaseOutStructure *)features)->pNext = (VkBaseOutStructure *)chain;
+					chain = features;
+				}
+				return;
+			}
+	}
+	bool Has(const char *name) const
+	{
+		for (const char *e : extensions)
+			if (!strcmp(e, name))
+				return true;
+		return false;
+	}
+};
 
 // Why the GPU can't run the renderer; empty when it can, with the queue family to use.
 std::string Unsuitable(VkPhysicalDevice gpu, VkSurfaceKHR surface, uint32_t &family)
@@ -320,6 +373,35 @@ bool CreateDevice(VkSurfaceKHR surface)
 	for (const auto &feature : kFeatures)
 		feature.get(enabled) = VK_TRUE;
 
+	vkEnumerateDeviceExtensionProperties(ctx.physical, nullptr, &n, nullptr);
+	std::vector<VkExtensionProperties> have(n);
+	vkEnumerateDeviceExtensionProperties(ctx.physical, nullptr, &n, have.data());
+	Optional optional;
+	optional.Add(have, VK_AMD_BUFFER_MARKER_EXTENSION_NAME, nullptr);
+	optional.Add(have, VK_AMD_DEVICE_COHERENT_MEMORY_EXTENSION_NAME, &optional.coherent);
+	optional.Add(have, VK_EXT_DEVICE_FAULT_EXTENSION_NAME, &optional.fault);
+	if (ctx.debugUtils)
+		optional.Add(have, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME, &optional.binding);
+	if (ctx.options.robust)
+		optional.Add(have, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, &optional.robust);
+	// What each offers is asked through the same chain, then enabled as answered.
+	VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, optional.chain };
+	vkGetPhysicalDeviceFeatures2(ctx.physical, &query);
+	optional.robust.nullDescriptor = VK_FALSE;
+	ctx.bufferMarker = optional.Has(VK_AMD_BUFFER_MARKER_EXTENSION_NAME);
+	ctx.coherentMemory = optional.coherent.deviceCoherentMemory;
+	ctx.deviceFault = optional.fault.deviceFault;
+	ctx.faultBinary = optional.fault.deviceFaultVendorBinary;
+	ctx.bindingReport = optional.binding.reportAddressBinding;
+	ctx.robust = optional.robust.robustBufferAccess2 && optional.robust.robustImageAccess2;
+	if (ctx.robust)
+		enabled.core.features.robustBufferAccess = VK_TRUE;
+	else if (ctx.options.robust)
+		printf("RT_Init: -rtrobust: the GPU has no robustness2\n");
+	enabled.rq.pNext = optional.chain;
+	std::vector<const char *> extensions(std::begin(kDeviceExtensions), std::end(kDeviceExtensions));
+	extensions.insert(extensions.end(), optional.extensions.begin(), optional.extensions.end());
+
 	const float priority = 1.0f;
 	VkDeviceQueueCreateInfo queue = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO };
 	queue.queueFamilyIndex = ctx.queueFamily;
@@ -330,8 +412,8 @@ bool CreateDevice(VkSurfaceKHR surface)
 	ci.pNext = &enabled.core;
 	ci.queueCreateInfoCount = 1;
 	ci.pQueueCreateInfos = &queue;
-	ci.enabledExtensionCount = (uint32_t)std::size(kDeviceExtensions);
-	ci.ppEnabledExtensionNames = kDeviceExtensions;
+	ci.enabledExtensionCount = (uint32_t)extensions.size();
+	ci.ppEnabledExtensionNames = extensions.data();
 	if (!Check(vkCreateDevice(ctx.physical, &ci, nullptr, &ctx.device), "vkCreateDevice"))
 		return false;
 	volkLoadDevice(ctx.device);
@@ -339,6 +421,9 @@ bool CreateDevice(VkSurfaceKHR surface)
 
 	VmaAllocatorCreateInfo allocator = {};
 	allocator.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+	// Only the breadcrumbs ask for device-coherent memory: VMA keeps every other allocation out of it.
+	if (ctx.coherentMemory)
+		allocator.flags |= VMA_ALLOCATOR_CREATE_AMD_DEVICE_COHERENT_MEMORY_BIT;
 	allocator.physicalDevice = ctx.physical;
 	allocator.device = ctx.device;
 	allocator.instance = ctx.instance;
@@ -353,7 +438,8 @@ bool CreateDevice(VkSurfaceKHR surface)
 	VkCommandPoolCreateInfo pool = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
 	pool.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
 	pool.queueFamilyIndex = ctx.queueFamily;
-	return Check(vkCreateCommandPool(ctx.device, &pool, nullptr, &ctx.oneShotPool), "vkCreateCommandPool");
+	return Check(vkCreateCommandPool(ctx.device, &pool, nullptr, &ctx.oneShotPool), "vkCreateCommandPool")
+		&& DiagInit();
 }
 
 bool CreateBindless()
@@ -450,6 +536,7 @@ void DestroyDevice()
 			vkDestroySampler(ctx.device, sampler, nullptr);
 	if (ctx.oneShotPool)
 		vkDestroyCommandPool(ctx.device, ctx.oneShotPool, nullptr);
+	DiagShutdown();
 	if (ctx.allocator)
 		vmaDestroyAllocator(ctx.allocator);
 	vkDestroyDevice(ctx.device, nullptr);
@@ -464,11 +551,13 @@ void DestroyInstance()
 
 	// The count outlives the instance: RT_Shutdown prints it after the last message.
 	const uint32_t messages = ctx.messages;
+	const DebugOptions options = ctx.options;
 	ctx = Context();
 	ctx.messages = messages;
+	ctx.options = options;
 }
 
-bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory)
+bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory, const char *name)
 {
 	VkBufferCreateInfo bi = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
 	bi.size = size;
@@ -492,17 +581,21 @@ bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory
 	VkBufferDeviceAddressInfo address = { VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO };
 	address.buffer = b.buffer;
 	b.address = vkGetBufferDeviceAddress(ctx.device, &address);
+	RegisterBuffer(b, name);
 	return true;
 }
 
 void DestroyBuffer(Buffer &b)
 {
 	if (b.buffer)
+	{
+		UnregisterBuffer(b);
 		vmaDestroyBuffer(ctx.allocator, b.buffer, b.allocation);
+	}
 	b = Buffer();
 }
 
-bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage)
+bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, const char *name)
 {
 	VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO };
 	ii.imageType = VK_IMAGE_TYPE_2D;
@@ -521,6 +614,7 @@ bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFla
 		return false;
 	img.format = format;
 	img.extent = extent;
+	RegisterImage(img.image, name);
 
 	VkImageViewCreateInfo vi = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO };
 	vi.image = img.image;
@@ -535,7 +629,10 @@ void DestroyImage(Image &img)
 	if (img.view)
 		vkDestroyImageView(ctx.device, img.view, nullptr);
 	if (img.image)
+	{
+		UnregisterImage(img.image);
 		vmaDestroyImage(ctx.allocator, img.image, img.allocation);
+	}
 	img = Image();
 }
 
@@ -589,7 +686,7 @@ static VkShaderModule CreateModule(const unsigned char *spirv, size_t size)
 	return module;
 }
 
-VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size)
+VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const char *name)
 {
 	const VkShaderModule module = CreateModule(spirv, size);
 	if (!module)
@@ -599,15 +696,26 @@ VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size)
 	ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
 	ci.stage.module = module;
 	ci.stage.pName = "main";
+	ci.stage.pSpecializationInfo = DiagSpecialization(name);
 	ci.layout = ctx.pipelineLayout;
 	VkPipeline pipeline = VK_NULL_HANDLE;
+	const auto start = std::chrono::steady_clock::now();
 	Check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline), "vkCreateComputePipelines");
+	// GPU-AV instruments every shader as its pipeline is made: the big ones take a while.
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	if (seconds > 1)
+	{
+		printf("RT_Init: making pipeline %s took %.1f s\n", name, seconds);
+		fflush(stdout);
+	}
 	vkDestroyShaderModule(ctx.device, module, nullptr);
+	if (pipeline)
+		SetName(VK_OBJECT_TYPE_PIPELINE, pipeline, name);
 	return pipeline;
 }
 
-VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize,
-	const unsigned char *ps, size_t psSize, VkFormat colorFormat)
+VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize, const char *vsName,
+	const unsigned char *ps, size_t psSize, const char *psName, VkFormat colorFormat)
 {
 	const VkShaderModule vertex = CreateModule(vs, vsSize);
 	const VkShaderModule fragment = CreateModule(ps, psSize);
@@ -621,9 +729,11 @@ VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize,
 		stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
 		stages[0].module = vertex;
 		stages[0].pName = "main";
+		stages[0].pSpecializationInfo = DiagSpecialization(vsName);
 		stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
 		stages[1].module = fragment;
 		stages[1].pName = "main";
+		stages[1].pSpecializationInfo = DiagSpecialization(psName);
 
 		VkPipelineVertexInputStateCreateInfo vertexInput = { VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO };
 		VkPipelineInputAssemblyStateCreateInfo assembly = { VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO };
@@ -665,6 +775,8 @@ VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize,
 		ci.layout = ctx.pipelineLayout;
 		Check(vkCreateGraphicsPipelines(ctx.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline),
 			"vkCreateGraphicsPipelines");
+		if (pipeline)
+			SetName(VK_OBJECT_TYPE_PIPELINE, pipeline, psName);
 	}
 	if (vertex)
 		vkDestroyShaderModule(ctx.device, vertex, nullptr);
@@ -727,6 +839,7 @@ VkCommandBuffer BeginOneShot()
 	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(cmd, &begin);
+	DiagCommandsBegin(cmd, kOneShotSlot, nullptr);
 	return cmd;
 }
 
@@ -734,7 +847,8 @@ bool EndOneShot(VkCommandBuffer cmd)
 {
 	VkFence fence = VK_NULL_HANDLE;
 	const VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-	bool ok = Check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer")
+	DiagCommandsEnd(cmd, nullptr, nullptr);
+	bool ok = !ctx.lost && Check(vkEndCommandBuffer(cmd), "vkEndCommandBuffer")
 		&& Check(vkCreateFence(ctx.device, &fi, nullptr, &fence), "vkCreateFence");
 	if (ok)
 	{
@@ -743,8 +857,11 @@ bool EndOneShot(VkCommandBuffer cmd)
 		VkSubmitInfo2 submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
 		submit.commandBufferInfoCount = 1;
 		submit.pCommandBufferInfos = &buffer;
-		ok = Check(vkQueueSubmit2(ctx.queue, 1, &submit, fence), "vkQueueSubmit2")
-			&& Check(vkWaitForFences(ctx.device, 1, &fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+		ok = Check(vkQueueSubmit2(ctx.queue, 1, &submit, fence), "vkQueueSubmit2");
+		if (ok)
+			DiagSubmitted(kOneShotSlot, fence);
+		ok = ok && WaitFence(fence, kOneShotSlot, "a one-shot command buffer");
+		DiagSubmitted(kOneShotSlot, VK_NULL_HANDLE);
 	}
 	if (fence)
 		vkDestroyFence(ctx.device, fence, nullptr);
@@ -755,7 +872,8 @@ bool EndOneShot(VkCommandBuffer cmd)
 bool UploadRing::Create(VkDeviceSize bytesPerFrame)
 {
 	sliceSize = bytesPerFrame;
-	return CreateBuffer(buffer, bytesPerFrame * kFramesInFlight, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload);
+	return CreateBuffer(buffer, bytesPerFrame * kFramesInFlight, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload,
+		"upload ring");
 }
 
 void UploadRing::Destroy()

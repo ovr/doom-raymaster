@@ -5,6 +5,7 @@
 // The window's surface and swapchain, rebuilt whenever the window changes size.
 
 #include "rt_local.h"
+#include "rt_diag.h"
 
 #include <algorithm>
 
@@ -87,7 +88,8 @@ SwapStatus RecreateSwapchain()
 	if (extent.width == 0 || extent.height == 0)
 		return SwapStatus::Empty;
 
-	vkDeviceWaitIdle(ctx.device);
+	if (!WaitIdle("RecreateSwapchain"))
+		return SwapStatus::Failed;
 
 	// Without vsync an image more, so that acquire seldom waits for the compositor to free one.
 	uint32_t count = caps.minImageCount + (swap.presentMode == VK_PRESENT_MODE_FIFO_KHR ? 1 : 2);

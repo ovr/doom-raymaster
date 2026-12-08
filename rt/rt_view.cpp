@@ -16,6 +16,7 @@
 // fy = 1.2 fx with aspect_correct (id's pixels on a 4:3 CRT), so wider windows see more (Hor+).
 
 #include "rt_view.h"
+#include "rt_diag.h"
 #include "rt_things.h"
 #include "rt_path.h"
 
@@ -113,9 +114,9 @@ ThingsFrustum MakeFrustum(const ViewCamera &c, const int4 &rect)
 	return fr;
 }
 
-bool CreateTarget(Image &img, VkExtent2D size)
+bool CreateTarget(Image &img, VkExtent2D size, const char *name)
 {
-	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, size, kTargetUsage) && BindImage(img)
+	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, size, kTargetUsage, name) && BindImage(img)
 		&& BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
 }
 
@@ -147,13 +148,13 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	vw.modern = modern;
 	vw.maxSize = modern ? maxSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
 	vw.composite = CreateComputePipeline(RT_SPIRV(composite_cs));
-	if (!vw.composite || !CreateTarget(vw.composed, vw.maxSize) || !CreateTarget(vw.wipeStart, vw.maxSize)
-		|| !CreateTarget(vw.wipeEnd, vw.maxSize))
+	if (!vw.composite || !CreateTarget(vw.composed, vw.maxSize, "view.composed")
+		|| !CreateTarget(vw.wipeStart, vw.maxSize, "view.wipeStart") || !CreateTarget(vw.wipeEnd, vw.maxSize, "view.wipeEnd"))
 		return false;
 	if (modern)
 	{
 		vw.view = CreateComputePipeline(RT_SPIRV(view_cs));
-		if (!vw.view || !CreateTarget(vw.image, vw.maxSize))
+		if (!vw.view || !CreateTarget(vw.image, vw.maxSize, "view.image"))
 			return false;
 	}
 
@@ -161,6 +162,7 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	VkCommandBuffer cmd = BeginOneShot();
 	if (!cmd)
 		return false;
+	PassScope pass(cmd, "view.clear");
 	const VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
 	const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	for (Image *img : { &vw.image, &vw.composed, &vw.wipeStart, &vw.wipeEnd })
@@ -173,6 +175,7 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	}
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+	pass.End();
 	if (!EndOneShot(cmd))
 		return false;
 	if (modern)
@@ -296,6 +299,7 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	}
 
 	// The frame before's composite may still read the image.
+	PassScope pass(cmd, "view");
 	ImageBarrier(cmd, vw.image.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
@@ -305,6 +309,7 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	ImageBarrier(cmd, vw.image.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
+	pass.End();
 	if (split)
 	{
 		PathFrame f;
@@ -344,6 +349,7 @@ void CompositeRecord(VkCommandBuffer cmd, const CompositeInput &in)
 	pc.dstImage = vw.composed.imageSlot;
 
 	// Present, a readback or a wipe copy of the frame before may still read it.
+	PassScope pass(cmd, in.melt ? "melt" : "composite");
 	ImageBarrier(cmd, vw.composed.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
@@ -366,6 +372,7 @@ void ViewKeepWipeFrame(VkCommandBuffer cmd, const Image &shown, VkExtent2D size,
 	const Image &dst = end ? vw.wipeEnd : vw.wipeStart;
 	size.width = std::min(size.width, dst.extent.width);
 	size.height = std::min(size.height, dst.extent.height);
+	PassScope pass(cmd, end ? "wipe.end" : "wipe.start");
 	ImageBarrier(cmd, shown.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);

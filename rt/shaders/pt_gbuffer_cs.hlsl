@@ -8,6 +8,8 @@
 
 #include "path.hlsli"
 
+#define RT_FILE RT_FILE_PT_GBUFFER_CS
+
 // Where p was the frame before, in render pixels: moving planes and things moved it.
 float2 PreviousPixel(float3 p, bool infinite)
 {
@@ -23,7 +25,7 @@ void WriteEmpty(int2 p)
 	s.viewZ = 1.0e7;
 	s.normal = float3(0, 0, 1);
 	StoreSurface(p, s);
-	vk::RawBufferStore<uint>(PixelAddress(P.overlay, p, 4u), 0u);
+	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), 0u);
 	g_images[P.viewZImage][p] = float4(1.0e7, 0, 0, 0);
 	g_images[P.motionImage][p] = float4(0, 0, 0, 0);
 }
@@ -31,6 +33,7 @@ void WriteEmpty(int2 p)
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
+	CheckThread(id.xy);
 	LoadPath();
 	const int2 p = int2(id.xy);
 	if (p.x >= (int)P.width || p.y >= (int)P.height)
@@ -86,9 +89,12 @@ void main(uint3 id : SV_DispatchThreadID)
 		bool thing = false, masked = false;
 		RayQuery<RAY_FLAG_NONE> q;
 		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
+		uint visits = 0;
 		while (q.Proceed())
 		{
-			if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+			if (!RT_LOOP(visits))
+				q.Abort();
+			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
 				const uint i = q.CandidatePrimitiveIndex();
 				const Thing t = LoadThing(d.things, i);
@@ -106,10 +112,12 @@ void main(uint3 id : SV_DispatchThreadID)
 			else
 			{
 				const float t = q.CandidateTriangleRayT();
-				const uint surface = vk::RawBufferLoad<uint>(d.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+				const uint prim = q.CandidatePrimitiveIndex();
+				const bool known = RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED);
+				const uint surface = known ? RT_LOAD(uint, d.maskedTriSurface + prim * 4u) : 0u;
 				uint texel, material;
 				int lightnum;
-				if (t < maskedT && MaskedTexelRaw(surface, ray.Origin, ray.Origin + t * ray.Direction, true,
+				if (known && t < maskedT && MaskedTexelRaw(surface, ray.Origin, ray.Origin + t * ray.Direction, true,
 					texel, lightnum, material))
 				{
 					maskedT = t;
@@ -140,11 +148,11 @@ void main(uint3 id : SV_DispatchThreadID)
 			s.normal = length(toEye) > 1.0e-3 ? float3(normalize(toEye), 0) : -d.camera.forward;
 			s.sector = t.sector;
 			s.lightnum = (LoadSector(d.sectors, t.sector).lightlevel >> 4) + v.extralight;
-			s.entry = vk::RawBufferLoad<uint>(P.frameEntry + t.frame * 4u);
+			s.entry = RT_LOAD(uint, P.frameEntry + t.frame * 4u);
 			s.thing = bestThing + 1u;
 			s.viewZ = dot(position - ray.Origin, d.camera.forward);
 			infinite = false;
-			motion = P.thingMotion != 0 ? vk::RawBufferLoad<float3>(P.thingMotion + bestThing * 12u) : 0;
+			motion = P.thingMotion != 0 ? RT_LOAD(float3, P.thingMotion + bestThing * 12u) : 0;
 		}
 		else if (masked)
 		{
@@ -178,9 +186,11 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 
 	StoreSurface(p, s);
-	vk::RawBufferStore<uint>(PixelAddress(P.overlay, p, 4u), overlay);
+	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), overlay);
 	const float2 before = PreviousPixel(infinite ? ray.Origin + ray.Direction : position - motion, infinite);
 	const float2 size = float2(P.width, P.height);
 	g_images[P.viewZImage][p] = float4(s.viewZ, 0, 0, 0);
 	g_images[P.motionImage][p] = float4((before - pixel) / size, 0, 0);
 }
+
+#undef RT_FILE

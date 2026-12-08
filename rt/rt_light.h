@@ -54,6 +54,7 @@ struct LightsOutput
 	bool sky = false;	// some light comes from the sky
 	// The light grid (path.h); gridCells 0 without it.
 	VkDeviceAddress gridCells = 0, gridEntries = 0, gridLights = 0;
+	uint32_t gridEntryCount = 0;
 	float gridX0 = 0, gridY0 = 0;
 	uint32_t gridWidth = 0, gridHeight = 0;
 };
