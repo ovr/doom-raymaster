@@ -70,6 +70,7 @@ rcsid[] = "$Id: g_game.c,v 1.8 1997/02/03 22:45:09 b1 Exp $";
 
 
 #include "g_game.h"
+#include "rt_game.h"
 
 
 #define SAVEGAMESIZE	0x100000
@@ -586,6 +587,7 @@ void G_DoLoadLevel (void)
     lookpitch = 0;	// the harness camera may set it
     P_SetupLevel (gameepisode, gamemap, 0, gameskill);    
     D_HarnessLevelLoaded ();
+    RTG_LevelLoaded ();
     displayplayer = consoleplayer;		// view the guy you are playing    
     starttime = I_GetTime (); 
     gameaction = ga_nothing; 

@@ -14,7 +14,8 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target
 	float2 offset = frac(texel) - 0.5;
 	float2 flat = 0.5 - 0.5 / pc.prescale;
 	float2 f = (offset - clamp(offset, -flat, flat)) * pc.prescale + 0.5;
-	float2 coord = (floor(texel) + f) / pc.srcSize;
+	// Kept inside the shown corner: past it the image holds older frames.
+	float2 coord = clamp(floor(texel) + f, 0.5, pc.srcSize - 0.5) / pc.srcSize * pc.srcScale;
 	float3 rgb = g_textures[pc.srcTexture].SampleLevel(g_samplers[RT_SAMPLER_LINEAR_CLAMP], coord, 0).rgb;
 	return float4(rgb, 1.0);
 }

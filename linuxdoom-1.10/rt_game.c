@@ -22,7 +22,11 @@
 #include "w_wad.h"
 #include "z_zone.h"
 
+#include "g_game.h"
 #include "rt_game.h"
+
+// The config's aspect_correct: id's pixels 1.2 times taller than wide, as a 4:3 CRT showed them.
+int		aspect_correct = 1;
 
 #ifdef DOOM_RT
 
@@ -368,6 +372,40 @@ static void RTG_ExportView (rt_view_t* view, player_t* player)
     }
 }
 
+// What lies beside the 4:3 area in the modern view, and its camera's pitch and pixel shape.
+static void RTG_ExportScreen (void)
+{
+    static int		borderflat = -2;
+    rt_screen_t		screen;
+    int			lump;
+
+    if (borderflat == -2)
+    {
+	// R_FillBackScreen's flat.
+	lump = W_CheckNumForName (gamemode == commercial ? "GRNROCK" : "FLOOR7_2");
+	borderflat = lump >= firstflat && lump < firstflat + numflats ? lump - firstflat : -1;
+    }
+    screen.pitch = lookpitch;
+    screen.aspectcorrect = aspect_correct != 0;
+    screen.statusbar = gamestate == GS_LEVEL && (viewheight != SCREENHEIGHT || automapactive);
+    screen.bordered = gamestate == GS_LEVEL && !automapactive && scaledviewwidth != SCREENWIDTH;
+    screen.borderflat = borderflat;
+    RT_SetScreen (&screen);
+}
+
+void RTG_LevelLoaded (void)
+{
+    if (!RT_Active ())
+	return;
+    if (!rtg_resources)
+    {
+	RTG_LoadResources ();
+	RTG_LoadSprites ();
+	rtg_resources = true;
+    }
+    RTG_CheckLevel ();
+}
+
 void RTG_Frame (boolean viewdrawn)
 {
     static boolean	first = true;
@@ -383,19 +421,14 @@ void RTG_Frame (boolean viewdrawn)
 
     if (!RT_Active ())
 	return;
+    RTG_ExportScreen ();
     if (!viewdrawn)
     {
 	RT_SetFrame (NULL);
 	return;
     }
 
-    if (!rtg_resources)
-    {
-	RTG_LoadResources ();
-	RTG_LoadSprites ();
-	rtg_resources = true;
-    }
-    RTG_CheckLevel ();
+    RTG_LevelLoaded ();
 
     rtg_sectors = RTG_Alloc (rtg_sectors, numsectors * sizeof(*rtg_sectors));
     for (i = 0 ; i < numsectors ; i++)
@@ -447,7 +480,20 @@ boolean RTG_WorldOnly (void)
     return worldonly;
 }
 
+boolean RTG_SoftwareView (void)
+{
+    static int	compare = -1;
+
+    if (compare < 0)
+	compare = M_CheckParm ("-rtcompare") != 0;
+    return !RT_Active () || compare;
+}
+
 #else
+
+void RTG_LevelLoaded (void)
+{
+}
 
 void RTG_Frame (boolean viewdrawn)
 {
@@ -456,6 +502,11 @@ void RTG_Frame (boolean viewdrawn)
 boolean RTG_WorldOnly (void)
 {
     return false;
+}
+
+boolean RTG_SoftwareView (void)
+{
+    return true;
 }
 
 #endif

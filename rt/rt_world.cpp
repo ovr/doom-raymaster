@@ -44,6 +44,7 @@ constexpr uint32_t kMaxInstances = 16;
 constexpr uint32_t kInstances = 3;		// the world, the things, the masked middles
 // Begin and end of: the world's BLASes, trace and shade, things BLAS and TLAS, things_cs.
 constexpr uint32_t kQueriesPerFrame = 8;
+constexpr uint32_t kRefitsPerBuild = 64;
 constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
 constexpr VkBufferUsageFlags kShaderBuffer = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr VkBufferUsageFlags kBuildInput = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
@@ -99,6 +100,8 @@ struct World
 	VkDeviceSize maskedScratchOffset = 0;	// its own part of w.scratch: both BLASes build at once
 	bool built = false;
 	uint64_t builtKey = 0;
+	bool refit = false;		// the modern view refits the BLAS when only heights move
+	uint32_t refits = 0;		// since the last full build
 
 	bool view = false;	// RT_SetFrame gave a view for this level
 	bool fresh = false;	// not yet traced
@@ -213,13 +216,24 @@ void ReadTimestamps(uint32_t frame)
 	read(w.thingsTimed[frame], 3, w.thingsTime);
 }
 
+VkBuildAccelerationStructureFlagsKHR BuildFlags(VkAccelerationStructureTypeKHR type)
+{
+	// The classic view keeps the BVH -rtcompare was measured with: a refit one may break ties.
+	VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+	if (w.refit && type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
+		flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
+	return flags;
+}
+
 void Build(VkCommandBuffer cmd, VkAccelerationStructureTypeKHR type, VkAccelerationStructureKHR target,
-	const VkAccelerationStructureGeometryKHR &geometry, uint32_t primitives, VkDeviceSize scratchOffset = 0)
+	const VkAccelerationStructureGeometryKHR &geometry, uint32_t primitives, bool update = false,
+	VkDeviceSize scratchOffset = 0)
 {
 	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
 	info.type = type;
-	info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+	info.flags = BuildFlags(type);
+	info.mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+	info.srcAccelerationStructure = update ? target : VK_NULL_HANDLE;
 	info.dstAccelerationStructure = target;
 	info.geometryCount = 1;
 	info.pGeometries = &geometry;
@@ -261,7 +275,7 @@ VkAccelerationStructureBuildSizesInfoKHR BuildSizes(VkAccelerationStructureTypeK
 {
 	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
 	info.type = type;
-	info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+	info.flags = BuildFlags(type);
 	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 	info.geometryCount = 1;
 	info.pGeometries = &geometry;
@@ -322,9 +336,10 @@ void WriteCompareImage()
 
 namespace rt {
 
-bool WorldCreate(bool compare)
+bool WorldCreate(bool compare, bool refit)
 {
 	w.compare = compare;
+	w.refit = refit;
 	VkPhysicalDeviceAccelerationStructurePropertiesKHR as = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
 	VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &as };
@@ -528,7 +543,7 @@ void WorldLoadLevel(const rt_level_t &level)
 			sizes.accelerationStructureSize))
 		return;
 	w.blasAddress = AccelerationStructureAddress(w.blas);
-	VkDeviceSize scratch = std::max(sizes.buildScratchSize, w.tlasScratch);
+	VkDeviceSize scratch = std::max({ sizes.buildScratchSize, sizes.updateScratchSize, w.tlasScratch });
 
 	w.maskedTriangles = (uint32_t)g.maskedTriSurface.size();
 	if (w.maskedTriangles)
@@ -543,7 +558,7 @@ void WorldLoadLevel(const rt_level_t &level)
 			return;
 		w.maskedBlasAddress = AccelerationStructureAddress(w.maskedBlas);
 		w.maskedScratchOffset = Aligned(scratch, w.scratchAlignment);
-		scratch = w.maskedScratchOffset + masked.buildScratchSize;
+		scratch = w.maskedScratchOffset + std::max(masked.buildScratchSize, masked.updateScratchSize);
 	}
 	scratch += w.scratchAlignment;
 	if (w.scratch.size < scratch)
@@ -577,7 +592,8 @@ void WorldSetFrame(const rt_frame_t *f)
 	w.translation.resize(w.numtextures + w.numflats);
 	memcpy(w.translation.data(), f->texturetranslation, w.numtextures * 4);
 	memcpy(w.translation.data() + w.numtextures, f->flattranslation, w.numflats * 4);
-	w.software.assign(f->screen, f->screen + kScreenPixels);
+	if (w.compare)
+		w.software.assign(f->screen, f->screen + kScreenPixels);
 	w.key = GeometryKey();
 	w.view = w.fresh = true;
 }
@@ -589,12 +605,24 @@ void WorldSetScreenMask(const uint8_t *mask)
 		w.mask.assign(mask, mask + kScreenPixels);
 }
 
+void WorldSkipCompare()
+{
+	w.fresh = false;
+}
+
+uint32_t WorldFlatTexture(int32_t flat)
+{
+	if (!w.resources || flat < 0 || (uint32_t)flat >= w.numflats)
+		return UINT32_MAX;
+	return w.images[(size_t)w.numtextures * 2 + flat].textureSlot;
+}
+
 void WorldBeginFrame(uint32_t frame)
 {
 	ReadTimestamps(frame);
 }
 
-WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame)
+WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic)
 {
 	WorldOutput out;
 	w.compared = false;
@@ -605,8 +633,8 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame)
 	const VkDeviceAddress sectors = upload.Push(w.sectors.data(), w.sectors.size() * sizeof(rt_sector_state_t));
 	const VkDeviceAddress sides = upload.Push(w.sides.data(), w.sides.size() * sizeof(rt_side_state_t));
 	const VkDeviceAddress translation = upload.Push(w.translation.data(), w.translation.size() * 4);
-	const VkDeviceAddress mask = upload.Push(w.mask.data(), kScreenPixels);
-	if (!view || !sectors || !sides || !translation || !mask)
+	const VkDeviceAddress mask = classic ? upload.Push(w.mask.data(), kScreenPixels) : 0;
+	if (!view || !sectors || !sides || !translation || (classic && !mask))
 		return out;
 
 	// The things' AABBs first: growing their BLAS moves it, and the instances name it.
@@ -652,10 +680,14 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame)
 	if (rebuild)
 	{
 		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query);
-		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, w.blas, TriangleGeometry(), w.triangleCount);
+		// Moving heights keep the triangles: a refit, with a full build now and then, as refits
+		// let the boxes grow loose around what moved.
+		const bool update = w.refit && w.built && w.refits < kRefitsPerBuild;
+		w.refits = update ? w.refits + 1 : 0;
+		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, w.blas, TriangleGeometry(), w.triangleCount, update);
 		if (w.maskedTriangles)
 			Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, w.maskedBlas, TriangleGeometry(true),
-				w.maskedTriangles, w.maskedScratchOffset);
+				w.maskedTriangles, update, w.maskedScratchOffset);
 		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 1);
 		w.blasTimed[frame] = true;
 		w.built = true;
@@ -676,6 +708,21 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame)
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 	w.tlasTimed[frame] = true;
 	w.thingsInBlas += ThingsInBlas();
+
+	out.frame = view;
+	out.sectors = sectors;
+	out.sides = sides;
+	out.translation = translation;
+	out.segs = w.segs.address;
+	out.surfaces = w.surfaces.address;
+	out.triSurface = w.triSurface.address;
+	out.textures = w.textures.address;
+	out.colormaps = w.colormaps.address;
+	out.numtextures = w.numtextures;
+	out.numflats = w.numflats;
+	out.view = &w.frame;
+	if (!classic)
+		return out;
 
 	TracePush tp = {};
 	tp.view = view;

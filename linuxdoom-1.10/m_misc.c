@@ -58,6 +58,7 @@ rcsid[] = "$Id: m_misc.c,v 1.6 1997/02/03 22:45:10 b1 Exp $";
 #include "m_misc.h"
 #include "d_harness.h"
 #include "d_main.h"
+#include "rt_game.h"
 
 //
 // M_DrawText
@@ -296,6 +297,7 @@ default_t	defaults[] =
 
     {"uncapped",&uncapped, 1},
     {"fps_limit",&fps_limit, 0},
+    {"aspect_correct",&aspect_correct, 1},
 
     {"chatmacro0", &chat_macros[0], (intptr_t) HUSTR_CHATMACRO0 },
     {"chatmacro1", &chat_macros[1], (intptr_t) HUSTR_CHATMACRO1 },

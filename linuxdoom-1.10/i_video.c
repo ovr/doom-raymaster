@@ -27,6 +27,7 @@
 //
 //-----------------------------------------------------------------------------
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -50,8 +51,11 @@
 #define RT_Resize(w, h)
 #define RT_PresentScreen(screen, palette)
 #define RT_TestResult() 0
-#define RT_ReadScreen(rgba) 0
+#define RT_ReadFrame(rgba, maxbytes, w, h) 0
 #define RT_SetScreenMask(mask)
+#define RT_WipeStart()
+#define RT_WipeEnd(screen, palette)
+#define RT_SetMelt(columns)
 #define RT_Shutdown()
 #endif
 
@@ -65,6 +69,7 @@ static uint32_t		win_palette[256];
 static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 
 static boolean		win_rt;		// Vulkan presents, not GDI
+static boolean		win_melting;	// rt: the GPU melts, screens[0] holds only the menu
 static boolean		win_active;
 static boolean		win_fullscreen;
 static WINDOWPLACEMENT	win_placement;
@@ -533,7 +538,7 @@ void I_FinishUpdate (void)
 
     if (win_rt)
     {
-	RT_SetScreenMask (d_view3d ? screenmask : NULL);
+	RT_SetScreenMask (d_view3d || win_melting ? screenmask : NULL);
 	RT_PresentScreen (screens[0], win_palette);
 	// -rtnrdtest ends the program once it has its numbers.
 	if (RT_TestResult () > 0)
@@ -560,24 +565,58 @@ void I_ReadScreen (byte* scr)
 }
 
 
+void I_WipeScreen (boolean end)
+{
+    if (!win_rt)
+	return;
+    if (!end)
+    {
+	RT_WipeStart ();
+	return;
+    }
+    RT_SetScreenMask (d_view3d ? screenmask : NULL);
+    RT_WipeEnd (screens[0], win_palette);
+}
+
+
+void I_MeltFrame (const int* columns)
+{
+    if (!win_rt)
+	return;
+    win_melting = columns != NULL;
+    // Only what is drawn over the melt from here on (the menu) covers it.
+    if (columns)
+	memset (screenmask, 0, sizeof(screenmask));
+    RT_SetMelt ((const int32_t*) columns);
+}
+
+
 int I_CaptureFrame (const char* path)
 {
     static byte	rgb[SCREENWIDTH*SCREENHEIGHT*3];
-    static byte	rgba[SCREENWIDTH*SCREENHEIGHT*4];
     uint32_t	color;
     byte*	screen;
     int		i;
 
-    // With rt the screen as the GPU composed it: the traced view in its window.
-    if (win_rt && RT_ReadScreen (rgba))
+    // With rt the frame as the GPU composed it: 320x200 in the classic view, the render size
+    // in the modern one.
+    if (win_rt)
     {
-	for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
-	{
-	    rgb[i*3+0] = rgba[i*4+0];
-	    rgb[i*3+1] = rgba[i*4+1];
-	    rgb[i*3+2] = rgba[i*4+2];
-	}
-	return I_WritePNG (path, SCREENWIDTH, SCREENHEIGHT, rgb);
+	int	w = 0, h = 0, ok;
+	byte*	frame;
+
+	RT_ReadFrame (NULL, 0, &w, &h);
+	if (w <= 0 || h <= 0)
+	    return 0;
+	frame = malloc ((size_t) w * h * 4);
+	if (!frame)
+	    return 0;
+	ok = RT_ReadFrame (frame, w * h * 4, &w, &h) > 0;
+	for (i=0 ; ok && i<w*h ; i++)
+	    memmove (frame + i*3, frame + i*4, 3);	// RGBA to RGB in place, front to back
+	ok = ok && I_WritePNG (path, w, h, frame);
+	free (frame);
+	return ok;
     }
 
     screen = V_ComposedScreen ();
@@ -611,6 +650,44 @@ void I_SetPalette (byte* palette)
 }
 
 
+#ifdef DOOM_RT
+// -rtsize WxH fixes the modern view's size; its targets are as large as the monitor, or larger.
+static void I_InitRenderSize (void)
+{
+    MONITORINFO	monitor;
+    int		p, w, h;
+
+    w = h = 0;
+    p = M_CheckParm ("-rtsize");
+    if (p && (p == myargc-1 || sscanf (myargv[p+1], "%dx%d", &w, &h) != 2 || w < 64 || h < 64
+	      || w > 8192 || h > 8192))
+	I_Error ("I_InitGraphics: -rtsize <width>x<height>, 64 to 8192 each");
+    monitor.cbSize = sizeof(monitor);
+    GetMonitorInfo (MonitorFromWindow (win_hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor);
+    RT_SetRenderSize (w, h, monitor.rcMonitor.right - monitor.rcMonitor.left,
+		      monitor.rcMonitor.bottom - monitor.rcMonitor.top);
+}
+#endif
+
+
+// The script's window command: fullscreen as Alt+Enter toggles it, or a client size.
+void I_SetWindow (boolean fullscreen, int width, int height)
+{
+    RECT	rect;
+
+    if (fullscreen || win_fullscreen)
+	I_ToggleFullscreen ();
+    if (fullscreen)
+	return;
+    rect.left = rect.top = 0;
+    rect.right = width;
+    rect.bottom = height;
+    AdjustWindowRect (&rect, GetWindowLong (win_hwnd, GWL_STYLE), FALSE);
+    SetWindowPos (win_hwnd, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+		  SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+}
+
+
 // -renderer sw (the default) blits with GDI; rt presents with Vulkan, or falls back to GDI.
 // swsplit blits with GDI too, the 3D view drawn into a screen of its own and composed.
 static void I_InitRenderer (void)
@@ -637,9 +714,17 @@ static void I_InitRenderer (void)
 #ifdef DOOM_RT
     if (M_CheckParm ("-rtdebug"))
 	flags |= RT_INIT_DEBUG;
-    // A timedemo measures the game, not the display's refresh rate.
-    if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo"))
+    // A timedemo measures the game, not the display's refresh rate; -fixedfps runs as fast.
+    if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo") || M_CheckParm ("-fixedfps"))
 	flags |= RT_INIT_NOVSYNC;
+    p = M_CheckParm ("-rtview");
+    if (p && p < myargc-1 && !strcmp (myargv[p+1], "classic"))
+	flags |= RT_INIT_CLASSIC;
+    else if (p && (p == myargc-1 || strcmp (myargv[p+1], "modern")))
+	I_Error ("I_InitGraphics: -rtview classic|modern");
+    if (M_CheckParm ("-rtstats"))
+	flags |= RT_INIT_STATS;
+    I_InitRenderSize ();
     if (M_CheckParm ("-rtcheck"))
 	flags |= RT_INIT_CHECK;
     if (M_CheckParm ("-rtnrdtest"))
@@ -649,8 +734,8 @@ static void I_InitRenderer (void)
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
     win_rt = RT_Init (win_hwnd, flags) != 0;
-    // The GPU draws the 3D view where screenmask leaves it; the software view still
-    // draws into screens[0] under it, which -rtcompare compares with.
+    // The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
+    // software view draw into screens[0] under it, to compare with.
     d_splitview = win_rt;
     if (!win_rt && (flags & RT_INIT_NRDTEST))
 	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");

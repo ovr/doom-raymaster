@@ -136,6 +136,12 @@ wipe_exitColorXForm
 
 
 static int*	y;
+static int	meltcolumns[SCREENWIDTH/2];	// y kept past wipe_exitMelt
+
+const int* wipe_MeltColumns (void)
+{
+    return meltcolumns;
+}
 
 int
 wipe_initMelt
@@ -164,6 +170,7 @@ wipe_initMelt
 	if (y[i] > 0) y[i] = 0;
 	else if (y[i] == -16) y[i] = -15;
     }
+    memcpy (meltcolumns, y, sizeof(meltcolumns));
 
     return 0;
 }
@@ -218,6 +225,7 @@ wipe_doMelt
 	    }
 	}
     }
+    memcpy (meltcolumns, y, sizeof(meltcolumns));
 
     return done;
 
@@ -242,6 +250,7 @@ wipe_StartScreen
 {
     wipe_scr_start = screens[2];
     I_ReadScreen(wipe_scr_start);
+    I_WipeScreen(false);
     return 0;
 }
 
@@ -254,6 +263,7 @@ wipe_EndScreen
 {
     wipe_scr_end = screens[3];
     I_ReadScreen(wipe_scr_end);
+    I_WipeScreen(true);	// before screens[0] gets the start back
     V_DrawBlock(x, y, 0, width, height, wipe_scr_start); // restore start scr.
     return 0;
 }

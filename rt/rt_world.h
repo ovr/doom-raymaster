@@ -17,18 +17,31 @@ struct WorldOutput
 	VkDeviceAddress indices = 0;	// 320x200 uints
 	VkDeviceAddress mask = 0;	// the game's screenmask
 	uint32_t x = 0, y = 0, width = 0, height = 0;
+
+	// The frame's state as the trace reads it, for the modern view; frame is 0 when the world
+	// recorded nothing.
+	VkDeviceAddress frame = 0, sectors = 0, sides = 0, translation = 0;
+	VkDeviceAddress segs = 0, surfaces = 0, triSurface = 0, textures = 0, colormaps = 0;
+	uint32_t numtextures = 0, numflats = 0;
+	const rt_view_t *view = nullptr;
 };
 
-bool WorldCreate(bool compare);
+// refit: the modern view refits the BLAS when heights move, the classic one rebuilds it.
+bool WorldCreate(bool compare, bool refit);
 void WorldDestroy();
 void WorldLoadResources(const rt_resources_t &resources);
 void WorldLoadLevel(const rt_level_t &level);
 void WorldSetFrame(const rt_frame_t *frame);
 void WorldSetScreenMask(const uint8_t *mask);
+// The frame set last is not one for -rtcompare.
+void WorldSkipCompare();
+// A flat's RT_BINDING_TEXTURES slot (R8 indices), UINT32_MAX before the textures load.
+uint32_t WorldFlatTexture(int32_t flat);
 
 // After the frame's fence: reads the timestamps that frame slot wrote last time.
 void WorldBeginFrame(uint32_t frame);
-WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame);
+// With a view and a mask: the acceleration structures, then with classic the classic view's passes.
+WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic);
 // -rtcompare: waits for the frame, then compares its indices with the software's.
 void WorldAfterSubmit(VkFence fence, const uint32_t *palette);
 // The screen's indices as palette_cs composes them, for -rtcheck.

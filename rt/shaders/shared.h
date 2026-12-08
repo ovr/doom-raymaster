@@ -31,21 +31,32 @@ struct float2 { float x, y; };
 #define RT_SAMPLER_LINEAR_WRAP	3
 #define RT_SAMPLER_COUNT	4
 
+// What the modern canvas holds left and right of the 320x200 screen (PalettePush::sides).
+#define RT_SIDES_NONE		0	// transparent: the 3D view, the melt or black shows
+#define RT_SIDES_FLAT		1	// the border flat, the whole height (a view with id's border)
+#define RT_SIDES_STATUSBAR	2	// the border flat beside the status bar only
+#define RT_STATUSBAR_Y		168
+
 struct PalettePush
 {
 	uint64_t screen;	// device address of 320x200 palette indices
 	uint64_t palette;	// device address of 256 x 0x00RRGGBB
-	uint64_t view;		// 320x200 uints from the trace pass, 0 when there is no 3D view
-	uint64_t mask;		// 320x200 bytes, screenmask: 0 where the traced view shows
+	uint64_t view;		// 320x200 uints from the classic trace pass, 0 when there is none
+	uint64_t mask;		// 320x200 bytes, screenmask: 0 where the 3D view or the melt shows
 	uint dstImage;		// RT_BINDING_IMAGES slot
 	uint viewX, viewY, viewW, viewH;	// the view window the traced indices fill
+	uint canvasX0;		// the canvas column of the screen's x 0
+	uint canvasWidth;
+	uint sides;		// RT_SIDES_*
+	uint flatTexture;	// RT_BINDING_TEXTURES slot of the border flat, R8 indices
 };
 
 struct PresentPush
 {
-	float2 srcSize;
+	float2 srcSize;		// the source's pixels shown: the image or a corner of it
 	float2 prescale;	// whole part of the scale per axis, at least 1
 	uint srcTexture;	// RT_BINDING_TEXTURES slot
+	float2 srcScale;	// srcSize / the image's size
 };
 
 // What a world triangle belongs to (GpuSurface::kind).

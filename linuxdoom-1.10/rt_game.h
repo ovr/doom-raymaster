@@ -11,12 +11,23 @@
 
 #include "doomtype.h"
 
-// After R_RenderPlayerView in D_Display. viewdrawn is false without a 3D view this frame,
-// and while a wipe melts the screen. Runs -rtcoverage on its first call.
+// The config's aspect_correct (m_misc.c): the modern rt view's pixels are 1.2 times taller
+// than wide, as id's were on a 4:3 CRT. 0 makes them square.
+extern int aspect_correct;
+
+// After P_SetupLevel: the textures once and the level, so that neither stalls the first frame
+// (nor a timedemo's clock). RTG_Frame catches what this missed, before the renderer started.
+void RTG_LevelLoaded (void);
+
+// After R_RenderPlayerView in D_Display, every frame but the melt's. viewdrawn is false
+// without a 3D view this frame. Runs -rtcoverage on its first call.
 void RTG_Frame (boolean viewdrawn);
 
 // -rtcompare world: both views leave out sprites, the weapon and masked middles, so the
 // walls, flats and sky compare alone.
 boolean RTG_WorldOnly (void);
+
+// The software renderer draws the 3D view: without rt, or with rt for -rtcompare.
+boolean RTG_SoftwareView (void);
 
 #endif

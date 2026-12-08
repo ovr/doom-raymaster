@@ -63,6 +63,10 @@ wipe_ScreenWipe
   int		height,
   int		ticks );
 
+// The melt's 160 column offsets in rows of 200 as the last wipe_ScreenWipe left them:
+// below 0 not started, 200 or more done. For a presenter that melts at its own size.
+const int* wipe_MeltColumns (void);
+
 #endif
 //-----------------------------------------------------------------------------
 //

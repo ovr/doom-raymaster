@@ -50,8 +50,17 @@ void I_WaitVBL(int count);
 
 void I_ReadScreen (byte* scr);
 
-// The presented 320x200 frame in its palette, gamma applied, as a PNG file.
-// Returns 0 when the file can't be written.
+// The screen melt with rt, which melts on the GPU at the render size: the start screen
+// (end false) and the end screen are kept as composed; every melt frame passes f_wipe.c's
+// column offsets before M_Drawer, and NULL after the last.
+void I_WipeScreen (boolean end);
+void I_MeltFrame (const int* columns);
+
+// The script's window command: borderless fullscreen (toggled, as Alt+Enter), or a client size.
+void I_SetWindow (boolean fullscreen, int width, int height);
+
+// The presented frame in its palette, gamma applied, as a PNG file: 320x200, or with the
+// modern rt view the render size. Returns 0 when the file can't be written.
 int I_CaptureFrame (const char* path);
 
 // 8-bit RGB rows without padding (i_png.c).

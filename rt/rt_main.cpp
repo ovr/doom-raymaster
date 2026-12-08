@@ -4,16 +4,21 @@
 
 // The C API (rt_api.h) and the frame. A frame is one command buffer:
 //
-//   upload ring: screen (64000 bytes), palette (1 KB), the world's frame state
-//   world:       with a view, the traced view's palette indices (rt_world.cpp)
-//   palette_cs:  screen through the palette -> s.screen, 320x200 RGBA8 (GENERAL), with the
-//                traced indices in the view window
-//   present:     s.screen at 4:3 with black bars -> swapchain image, then vkQueuePresentKHR
+//   upload ring: screen (64000 bytes), palette (1 KB), the mask, the world's frame state
+//   world:       the acceleration structures; in the classic view its traced palette indices
+//   classic:     palette_cs -> s.screen, 320x200 RGBA8, the traced indices in the view window;
+//                present draws it at 4:3 with black bars
+//   modern:      view_cs -> the 3D view at the render size (rt_view.cpp); palette_cs -> s.canvas,
+//                the screen and the border flat beside it, transparent where the view shows;
+//                composite_cs -> the frame at the render size, which present fits to the window
+//   melt:        palette_cs (the menu only) and composite_cs over the melt of two kept frames
 //
 // -rtnrdtest gives present another image: its NRD frame (rt_nrd_test.cpp).
 
 #include "rt_world.h"
 #include "rt_things.h"
+#include "rt_view.h"
+#include "rt_stats.h"
 #include "rt_nrd.h"
 
 #include "palette_cs.h"
@@ -23,6 +28,7 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
@@ -33,6 +39,9 @@ namespace {
 constexpr uint64_t kCheckFrame = 100;
 constexpr VkDeviceSize kUploadBytesPerFrame = 4 << 20;
 constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
+// The modern canvas: 320-space x from -352 to 672, as wide as a 4.27:1 window needs.
+constexpr uint32_t kCanvasWidth = 1024;
+constexpr uint32_t kCanvasX0 = 352;
 
 struct Frame
 {
@@ -42,12 +51,22 @@ struct Frame
 	VkSemaphore acquired = VK_NULL_HANDLE;
 };
 
+// What present draws: a corner of an image, at 4:3 (the 320x200 screen, as on a CRT) or at
+// its own shape (the modern frame).
+struct Shown
+{
+	const Image *image = nullptr;
+	VkExtent2D size = {};
+	bool crt = true;
+};
+
 struct State
 {
 	bool ready = false;
 	bool failed = false;
 	bool check = false;
 	bool compare = false;
+	bool modern = false;
 	bool resize = false;
 	bool minimized = false;
 
@@ -55,18 +74,39 @@ struct State
 	uint32_t frame = 0;
 	uint64_t presented = 0;
 	VkExtent2D lastExtent = {};
+	VkExtent2D fixedSize = {}, maxSize = {}, renderSize = {};
 
 	UploadRing upload;
-	Image screen;
-	const Image *shown = nullptr;	// what present drew last: s.screen or a test's image
+	Image screen;	// classic: the frame; modern: unused
+	Image canvas;	// modern: the 2D layer, kCanvasWidth x 200
+	Shown shown;	// what present drew last
 	VkPipeline palettePipeline = VK_NULL_HANDLE;
 	VkPipeline presentPipeline = VK_NULL_HANDLE;
+
+	std::vector<uint8_t> mask;
+	bool masked = false;
+	int32_t melt[160] = {};
+	bool melting = false;
+	// How the last palette pass covered the view, for -rtcheck.
+	bool lastMasked = false, lastTraced = false;
 
 	bool nrdTest = false;
 	bool testFailed = false;
 };
 
 State s;
+
+double Ms(std::chrono::steady_clock::time_point since)
+{
+	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
+}
+
+bool CreateTarget(Image &img, VkExtent2D extent)
+{
+	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, extent,
+			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
+		&& BindImage(img) && BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
+}
 
 bool CreateResources()
 {
@@ -91,26 +131,30 @@ bool CreateResources()
 	}
 
 	if (!s.upload.Create(kUploadBytesPerFrame)
-		|| !CreateImage(s.screen, VK_FORMAT_R8G8B8A8_UNORM, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT },
-			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)
-		|| !BindImage(s.screen)
-		|| !BindTexture(s.screen, VK_IMAGE_LAYOUT_GENERAL))
+		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT })
+		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT })))
 		return false;
 
-	// The screen image lives in GENERAL: the palette pass writes it, present samples it.
+	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
+	// composite samples them.
 	VkCommandBuffer cmd = BeginOneShot();
 	if (!cmd)
 		return false;
-	ImageBarrier(cmd, s.screen.image,
-		VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-		VK_IMAGE_LAYOUT_GENERAL);
+	for (Image *img : { &s.screen, &s.canvas })
+		if (img->image)
+			ImageBarrier(cmd, img->image,
+				VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+				VK_IMAGE_LAYOUT_GENERAL);
 	if (!EndOneShot(cmd))
 		return false;
 
+	VkExtent2D max = s.maxSize.width ? s.maxSize : VkExtent2D{ 3840, 2160 };
+	max.width = std::max(max.width, s.fixedSize.width);
+	max.height = std::max(max.height, s.fixedSize.height);
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
 	s.presentPipeline = CreateGraphicsPipeline(RT_SPIRV(present_vs), RT_SPIRV(present_ps), swap.format.format);
-	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare);
+	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max);
 }
 
 void DestroyResources()
@@ -118,12 +162,15 @@ void DestroyResources()
 	if (!ctx.device)
 		return;
 	vkDeviceWaitIdle(ctx.device);
+	StatsDestroy();
+	ViewDestroy();
 	WorldDestroy();
 	if (s.palettePipeline)
 		vkDestroyPipeline(ctx.device, s.palettePipeline, nullptr);
 	if (s.presentPipeline)
 		vkDestroyPipeline(ctx.device, s.presentPipeline, nullptr);
 	DestroyImage(s.screen);
+	DestroyImage(s.canvas);
 	s.upload.Destroy();
 	for (Frame &f : s.frames)
 	{
@@ -155,24 +202,124 @@ void Fail()
 	fflush(stdout);
 }
 
-void RecordPalettePass(VkCommandBuffer cmd, VkDeviceAddress screen, VkDeviceAddress palette, const WorldOutput &view)
+// The modern frame follows the window unless -rtsize fixed it; the targets cap it.
+VkExtent2D RenderSize()
 {
-	// The previous frame's present, or a readback, may still read the image.
-	ImageBarrier(cmd, s.screen.image,
+	if (!s.modern)
+		return { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
+	VkExtent2D size = s.fixedSize.width ? s.fixedSize : swap.extent;
+	if (!size.width || !size.height)
+		size = s.renderSize.width ? s.renderSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
+	const VkExtent2D max = ViewMaxSize();
+	if (size.width > max.width || size.height > max.height)
+	{
+		// Shrunk to fit, its shape kept.
+		const double k = std::min((double)max.width / size.width, (double)max.height / size.height);
+		size = { std::max(1u, (uint32_t)(size.width * k)), std::max(1u, (uint32_t)(size.height * k)) };
+	}
+	return size;
+}
+
+void RecordPalettePass(VkCommandBuffer cmd, const Image &target, const PalettePush &push)
+{
+	// The previous frame's present, composite or a readback may still read the image.
+	ImageBarrier(cmd, target.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.palettePipeline);
-	Push(cmd, PalettePush{ screen, palette, view.indices, view.mask, s.screen.imageSlot,
-		view.x, view.y, view.width, view.height });
-	vkCmdDispatch(cmd, RT_SCREEN_WIDTH / 8, RT_SCREEN_HEIGHT / 8, 1);
-	ImageBarrier(cmd, s.screen.image,
+	Push(cmd, push);
+	vkCmdDispatch(cmd, (push.canvasWidth + 7) / 8, RT_SCREEN_HEIGHT / 8, 1);
+	ImageBarrier(cmd, target.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
-		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
+		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+		VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
 
-// The target is cleared black and the picture drawn at 4:3 in its middle, with I_Blit's
-// integer rectangle, so the bars match the GDI path pixel for pixel.
-void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, const Image &source)
+// Everything before present: the image present draws and the corner of it that holds the frame.
+Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *palette)
+{
+	const VkDeviceAddress screenAddress = s.upload.Push(screen, kScreenPixels);
+	const VkDeviceAddress paletteAddress = s.upload.Push(palette, 256 * sizeof(uint32_t));
+	const VkDeviceAddress maskAddress = s.masked ? s.upload.Push(s.mask.data(), kScreenPixels) : 0;
+	const Layout layout = MakeLayout(RenderSize());
+	s.renderSize = layout.size;
+
+	PalettePush pp = {};
+	pp.screen = screenAddress;
+	pp.palette = paletteAddress;
+	pp.mask = maskAddress;
+
+	if (s.melting)
+	{
+		// The menu over the melt: the mask marks only what M_Drawer drew.
+		Image &canvas = s.modern ? s.canvas : s.screen;
+		pp.dstImage = canvas.imageSlot;
+		pp.canvasX0 = s.modern ? kCanvasX0 : 0;
+		pp.canvasWidth = canvas.extent.width;
+		RecordPalettePass(cmd, canvas, pp);
+		StatsMark(cmd, s.frame, "palette");
+		CompositeInput in;
+		in.layout = layout;
+		in.canvas = &canvas;
+		in.canvasX0 = (float)pp.canvasX0;
+		in.melt = s.upload.Push(s.melt, sizeof(s.melt));
+		CompositeRecord(cmd, in);
+		StatsMark(cmd, s.frame, "composite");
+		s.lastMasked = maskAddress != 0;
+		s.lastTraced = false;
+		return { &ViewComposed(), layout.size, !s.modern };
+	}
+
+	if (!s.modern)
+	{
+		const WorldOutput view = WorldRecord(cmd, s.upload, s.frame, true);
+		StatsMark(cmd, s.frame, "world");
+		pp.view = view.indices;
+		pp.mask = view.mask;
+		pp.dstImage = s.screen.imageSlot;
+		pp.viewX = view.x;
+		pp.viewY = view.y;
+		pp.viewW = view.width;
+		pp.viewH = view.height;
+		pp.canvasWidth = RT_SCREEN_WIDTH;
+		RecordPalettePass(cmd, s.screen, pp);
+		StatsMark(cmd, s.frame, "palette");
+		s.lastMasked = view.mask != 0;
+		s.lastTraced = view.indices != 0;
+		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
+	}
+
+	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
+	StatsMark(cmd, s.frame, "world");
+	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout);
+	StatsMark(cmd, s.frame, "view");
+
+	// Beside the 4:3 area: id's border where it frames the view, else beside the status bar.
+	const rt_screen_t &scr = ViewScreen();
+	const uint32_t flat = WorldFlatTexture(scr.borderflat);
+	pp.sides = flat == UINT32_MAX ? RT_SIDES_NONE
+		: scr.bordered ? RT_SIDES_FLAT : scr.statusbar ? RT_SIDES_STATUSBAR : RT_SIDES_NONE;
+	pp.flatTexture = flat == UINT32_MAX ? 0 : flat;
+	pp.dstImage = s.canvas.imageSlot;
+	pp.canvasX0 = kCanvasX0;
+	pp.canvasWidth = kCanvasWidth;
+	RecordPalettePass(cmd, s.canvas, pp);
+	StatsMark(cmd, s.frame, "palette");
+	CompositeInput in;
+	in.layout = layout;
+	in.canvas = &s.canvas;
+	in.canvasX0 = (float)kCanvasX0;
+	in.view = view;
+	CompositeRecord(cmd, in);
+	StatsMark(cmd, s.frame, "composite");
+	s.lastMasked = maskAddress != 0;
+	s.lastTraced = false;
+	return { &ViewComposed(), layout.size, false };
+}
+
+// The target is cleared black and the frame drawn in its middle at its shape; at 4:3 with
+// I_Blit's integer rectangle, so the bars match the GDI path pixel for pixel.
+void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, const Shown &source)
 {
 	VkRenderingAttachmentInfo color = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 	color.imageView = target;
@@ -187,14 +334,16 @@ void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D exten
 	rendering.pColorAttachments = &color;
 	vkCmdBeginRendering(cmd, &rendering);
 
+	const int sw = (int)source.size.width, sh = (int)source.size.height;
+	const int64_t aw = source.crt ? 4 : sw, ah = source.crt ? 3 : sh;
 	const int cw = (int)extent.width, ch = (int)extent.height;
-	int w = cw, h = cw * 3 / 4;
-	if (cw * 3 > ch * 4)
+	int w = cw, h = (int)(cw * ah / aw);
+	if (cw * ah > ch * aw)
 	{
 		h = ch;
-		w = ch * 4 / 3;
+		w = (int)(ch * aw / ah);
 	}
-	if (w > 0 && h > 0)
+	if (w > 0 && h > 0 && sw > 0 && sh > 0)
 	{
 		const int x = (cw - w) / 2, y = (ch - h) / 2;
 		const VkViewport viewport = { (float)x, (float)y, (float)w, (float)h, 0.0f, 1.0f };
@@ -202,34 +351,36 @@ void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D exten
 		vkCmdSetViewport(cmd, 0, 1, &viewport);
 		vkCmdSetScissor(cmd, 0, 1, &scissor);
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.presentPipeline);
-		const int sw = (int)source.extent.width, sh = (int)source.extent.height;
 		PresentPush push = {};
 		push.srcSize = { (float)sw, (float)sh };
 		push.prescale = { (float)std::max(1, w / sw), (float)std::max(1, h / sh) };
-		push.srcTexture = source.textureSlot;
+		push.srcTexture = source.image->textureSlot;
+		push.srcScale = { (float)sw / source.image->extent.width, (float)sh / source.image->extent.height };
 		Push(cmd, push);
 		vkCmdDraw(cmd, 3, 1, 0, 0);
 	}
 	vkCmdEndRendering(cmd);
 }
 
-// The 320x200 RGBA8 image the last frame's palette pass made.
-bool ReadScreenImage(uint8_t *rgba)
+// A corner of an RGBA8 image, read back to the host.
+bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rgba)
 {
 	Buffer readback;
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
 	bool ok = false;
-	if (CreateBuffer(readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
+	if (CreateBuffer(readback, (VkDeviceSize)size.width * size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+			Memory::Readback))
 		cmd = BeginOneShot();
 	if (cmd)
 	{
-		ImageBarrier(cmd, s.screen.image,
+		ImageBarrier(cmd, img.image,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 		VkBufferImageCopy region = {};
 		region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		region.imageExtent = { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT, 1 };
-		vkCmdCopyImageToBuffer(cmd, s.screen.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &region);
+		region.imageOffset = { offset.x, offset.y, 0 };
+		region.imageExtent = { size.width, size.height, 1 };
+		vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &region);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 		ok = EndOneShot(cmd);
@@ -237,26 +388,36 @@ bool ReadScreenImage(uint8_t *rgba)
 	if (ok)
 	{
 		vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
-		memcpy(rgba, readback.mapped, kScreenPixels * 4);
+		memcpy(rgba, readback.mapped, (size_t)size.width * size.height * 4);
 	}
 	DestroyBuffer(readback);
 	return ok;
 }
 
-// -rtcheck: the GPU's palette pass against the same lookup on the CPU (with the traced view as
-// palette_cs composes it), then the presented frame through RT_ReadLastFrame into rtcheck.png.
+// -rtcheck: the GPU's palette pass against the same lookup on the CPU (the classic view's traced
+// indices as palette_cs composes them, transparent where the modern view or the melt shows),
+// then the presented frame through RT_ReadLastFrame into rtcheck.png.
 void RunCheck(const uint8_t *screen, const uint32_t *palette)
 {
 	std::vector<uint8_t> image(kScreenPixels * 4), indices(kScreenPixels);
-	if (ReadScreenImage(image.data()) && WorldComposite(screen, indices.data()))
+	const bool canvas = s.modern;
+	const Image &img = canvas ? s.canvas : s.screen;
+	const VkOffset2D at = { canvas ? (int32_t)kCanvasX0 : 0, 0 };
+	bool ok = ReadImage(img, at, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, image.data());
+	if (ok && s.lastTraced)
+		ok = WorldComposite(screen, indices.data());
+	else
+		memcpy(indices.data(), screen, kScreenPixels);
+	if (ok)
 	{
 		uint32_t match = 0;
 		for (uint32_t i = 0; i < kScreenPixels; i++)
 		{
-			const uint32_t rgb = palette[indices[i]];
+			const bool clear = s.lastMasked && !s.lastTraced && !s.mask[i];
+			const uint32_t rgb = clear ? 0 : palette[indices[i]];
 			const uint8_t *p = &image[i * 4];
 			match += p[0] == ((rgb >> 16) & 0xff) && p[1] == ((rgb >> 8) & 0xff)
-				&& p[2] == (rgb & 0xff) && p[3] == 0xff;
+				&& p[2] == (rgb & 0xff) && p[3] == (clear ? 0 : 0xff);
 		}
 		printf("RT check: %u/%u pixels match\n", match, kScreenPixels);
 	}
@@ -270,6 +431,143 @@ void RunCheck(const uint8_t *screen, const uint32_t *palette)
 	fflush(stdout);
 }
 
+// One frame through the slot's command buffer: presented, or (keep) only kept as the melt's
+// end frame.
+void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
+{
+	static std::chrono::steady_clock::time_point last;
+	const auto start = std::chrono::steady_clock::now();
+	if (!s.ready || s.failed || (!keep && s.minimized))
+		return;
+	if (!keep && s.presented)
+		StatsCpu("cpu outside", std::chrono::duration<double, std::milli>(start - last).count());
+	if (!keep && s.resize)
+	{
+		const SwapStatus status = RecreateSwapchain();
+		if (status == SwapStatus::Failed)
+			return Fail();
+		if (status == SwapStatus::Empty)
+			return;
+		s.resize = false;
+	}
+
+	Frame &f = s.frames[s.frame];
+	const auto wait = std::chrono::steady_clock::now();
+	if (!Check(vkWaitForFences(ctx.device, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"))
+		return Fail();
+	StatsCpu("cpu fence wait", Ms(wait));
+
+	uint32_t index = 0;
+	if (!keep)
+	{
+		const auto acquire = std::chrono::steady_clock::now();
+		VkResult r = vkAcquireNextImageKHR(ctx.device, swap.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
+		StatsCpu("cpu acquire", Ms(acquire));
+		if (r == VK_ERROR_OUT_OF_DATE_KHR)
+		{
+			s.resize = true;
+			return;
+		}
+		if (r == VK_SUBOPTIMAL_KHR)
+			s.resize = true;	// the semaphore is signalled: present this image, rebuild after
+		else if (!Check(r, "vkAcquireNextImageKHR"))
+			return Fail();
+	}
+	vkResetFences(ctx.device, 1, &f.fence);
+	const auto recording = std::chrono::steady_clock::now();
+	WorldBeginFrame(s.frame);
+	s.upload.BeginFrame(s.frame);
+
+	vkResetCommandPool(ctx.device, f.pool, 0);
+	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	vkBeginCommandBuffer(f.cmd, &begin);
+	BindGlobals(f.cmd);
+	StatsBeginFrame(f.cmd, s.frame);
+	s.shown = RecordFrame(f.cmd, screen, palette);
+	if (s.nrdTest && NrdTestRecord(f.cmd, s.frame, s.shown.image))
+		s.shown = { s.shown.image, s.shown.image->extent, true };
+
+	if (keep)
+		ViewKeepWipeFrame(f.cmd, *s.shown.image, s.shown.size, true);
+	else
+	{
+		const VkImage target = swap.images[index];
+		ImageBarrier(f.cmd, target,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		RecordPresentPass(f.cmd, swap.views[index], swap.extent, s.shown);
+		ImageBarrier(f.cmd, target,
+			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+	}
+	StatsMark(f.cmd, s.frame, keep ? "keep" : "present");
+	if (!Check(vkEndCommandBuffer(f.cmd), "vkEndCommandBuffer"))
+		return Fail();
+	s.upload.Flush();
+	StatsCpu("cpu record", Ms(recording));
+
+	VkSemaphoreSubmitInfo wait2 = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+	wait2.semaphore = f.acquired;
+	wait2.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+	VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
+	signal.semaphore = keep ? VK_NULL_HANDLE : swap.presentReady[index];
+	signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+	VkCommandBufferSubmitInfo buffer = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
+	buffer.commandBuffer = f.cmd;
+	VkSubmitInfo2 submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
+	submit.waitSemaphoreInfoCount = keep ? 0 : 1;
+	submit.pWaitSemaphoreInfos = &wait2;
+	submit.commandBufferInfoCount = 1;
+	submit.pCommandBufferInfos = &buffer;
+	submit.signalSemaphoreInfoCount = keep ? 0 : 1;
+	submit.pSignalSemaphoreInfos = &signal;
+	const auto queued = std::chrono::steady_clock::now();
+	if (!Check(vkQueueSubmit2(ctx.queue, 1, &submit, f.fence), "vkQueueSubmit2"))
+		return Fail();
+	StatsCpu("cpu submit", Ms(queued));
+	WorldAfterSubmit(f.fence, palette);
+	s.frame = (s.frame + 1) % kFramesInFlight;
+	if (keep)
+		return;
+
+	VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+	present.waitSemaphoreCount = 1;
+	present.pWaitSemaphores = &swap.presentReady[index];
+	present.swapchainCount = 1;
+	present.pSwapchains = &swap.swapchain;
+	present.pImageIndices = &index;
+	const auto presenting = std::chrono::steady_clock::now();
+	const VkResult r = vkQueuePresentKHR(ctx.queue, &present);
+	StatsCpu("cpu present", Ms(presenting));
+	if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+		s.resize = true;
+	else if (!Check(r, "vkQueuePresentKHR"))
+		return Fail();
+
+	s.lastExtent = swap.extent;
+	StatsCpu("cpu frame", Ms(start));
+	last = std::chrono::steady_clock::now();
+	if (++s.presented == kCheckFrame && s.check)
+		RunCheck(screen, palette);
+	if (s.nrdTest)
+		NrdTestAfterFrame();
+}
+
+}
+
+void RT_SetRenderSize(int width, int height, int maxwidth, int maxheight)
+{
+	if (s.ready)
+		return;
+	s.fixedSize = { (uint32_t)std::max(width, 0), (uint32_t)std::max(height, 0) };
+	if (!s.fixedSize.width || !s.fixedSize.height)
+		s.fixedSize = {};
+	s.maxSize = { (uint32_t)std::max(maxwidth, 0), (uint32_t)std::max(maxheight, 0) };
+	if (!s.maxSize.width || !s.maxSize.height)
+		s.maxSize = {};
 }
 
 int RT_Init(void *hwnd, int flags)
@@ -278,11 +576,13 @@ int RT_Init(void *hwnd, int flags)
 		return 1;
 
 	s.compare = (flags & RT_INIT_COMPARE) != 0;
+	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
 	if (!CreateInstance(flags & RT_INIT_DEBUG)
 		|| !CreateSurface((HWND)hwnd)
 		|| !CreateDevice(swap.surface)
 		|| !ChooseSurfaceFormat(flags & RT_INIT_NOVSYNC)
 		|| !CreateBindless()
+		|| !StatsCreate((flags & RT_INIT_STATS) != 0)
 		|| !CreateResources()
 		|| RecreateSwapchain() == SwapStatus::Failed)
 	{
@@ -300,10 +600,10 @@ int RT_Init(void *hwnd, int flags)
 	}
 
 	const uint32_t api = ctx.properties.apiVersion;
-	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s\n", ctx.properties.deviceName,
+	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s, %s view\n", ctx.properties.deviceName,
 		ctx.driver.driverName, ctx.driver.driverInfo,
 		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api),
-		PresentModeName(swap.presentMode));
+		PresentModeName(swap.presentMode), s.modern ? "modern" : "classic");
 	fflush(stdout);
 	return 1;
 }
@@ -316,102 +616,33 @@ void RT_Resize(int width, int height)
 
 void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 {
-	if (!s.ready || s.failed || s.minimized)
+	RunFrame(screen, palette, false);
+}
+
+void RT_WipeStart(void)
+{
+	if (!s.ready || s.failed || !s.shown.image)
 		return;
-	if (s.resize)
-	{
-		const SwapStatus status = RecreateSwapchain();
-		if (status == SwapStatus::Failed)
-			return Fail();
-		if (status == SwapStatus::Empty)
-			return;
-		s.resize = false;
-	}
-
-	Frame &f = s.frames[s.frame];
-	if (!Check(vkWaitForFences(ctx.device, 1, &f.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences"))
+	VkCommandBuffer cmd = BeginOneShot();
+	if (!cmd)
 		return Fail();
+	ViewKeepWipeFrame(cmd, *s.shown.image, s.shown.size, false);
+	if (!EndOneShot(cmd))
+		Fail();
+}
 
-	uint32_t index = 0;
-	VkResult r = vkAcquireNextImageKHR(ctx.device, swap.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
-	if (r == VK_ERROR_OUT_OF_DATE_KHR)
-	{
-		s.resize = true;
-		return;
-	}
-	if (r == VK_SUBOPTIMAL_KHR)
-		s.resize = true;	// the semaphore is signalled: present this image, rebuild after
-	else if (!Check(r, "vkAcquireNextImageKHR"))
-		return Fail();
-	vkResetFences(ctx.device, 1, &f.fence);
-	WorldBeginFrame(s.frame);
+void RT_WipeEnd(const uint8_t *screen, const uint32_t *palette)
+{
+	// Not a frame -rtcompare counts: the classic melt never traced either.
+	WorldSkipCompare();
+	RunFrame(screen, palette, true);
+}
 
-	s.upload.BeginFrame(s.frame);
-	const VkDeviceAddress screenAddress = s.upload.Push(screen, kScreenPixels);
-	const VkDeviceAddress paletteAddress = s.upload.Push(palette, 256 * sizeof(uint32_t));
-
-	vkResetCommandPool(ctx.device, f.pool, 0);
-	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer(f.cmd, &begin);
-	BindGlobals(f.cmd);
-	const WorldOutput view = WorldRecord(f.cmd, s.upload, s.frame);
-	RecordPalettePass(f.cmd, screenAddress, paletteAddress, view);
-	s.shown = &s.screen;
-	if (s.nrdTest)
-		NrdTestRecord(f.cmd, s.frame, s.shown);
-
-	const VkImage target = swap.images[index];
-	ImageBarrier(f.cmd, target,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-	RecordPresentPass(f.cmd, swap.views[index], swap.extent, *s.shown);
-	ImageBarrier(f.cmd, target,
-		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
-	if (!Check(vkEndCommandBuffer(f.cmd), "vkEndCommandBuffer"))
-		return Fail();
-	s.upload.Flush();
-
-	VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	wait.semaphore = f.acquired;
-	wait.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-	VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	signal.semaphore = swap.presentReady[index];
-	signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-	VkCommandBufferSubmitInfo buffer = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-	buffer.commandBuffer = f.cmd;
-	VkSubmitInfo2 submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-	submit.waitSemaphoreInfoCount = 1;
-	submit.pWaitSemaphoreInfos = &wait;
-	submit.commandBufferInfoCount = 1;
-	submit.pCommandBufferInfos = &buffer;
-	submit.signalSemaphoreInfoCount = 1;
-	submit.pSignalSemaphoreInfos = &signal;
-	if (!Check(vkQueueSubmit2(ctx.queue, 1, &submit, f.fence), "vkQueueSubmit2"))
-		return Fail();
-	WorldAfterSubmit(f.fence, palette);
-
-	VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-	present.waitSemaphoreCount = 1;
-	present.pWaitSemaphores = &swap.presentReady[index];
-	present.swapchainCount = 1;
-	present.pSwapchains = &swap.swapchain;
-	present.pImageIndices = &index;
-	r = vkQueuePresentKHR(ctx.queue, &present);
-	if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
-		s.resize = true;
-	else if (!Check(r, "vkQueuePresentKHR"))
-		return Fail();
-
-	s.lastExtent = swap.extent;
-	s.frame = (s.frame + 1) % kFramesInFlight;
-	if (++s.presented == kCheckFrame && s.check)
-		RunCheck(screen, palette);
-	if (s.nrdTest)
-		NrdTestAfterFrame();
+void RT_SetMelt(const int32_t *columns)
+{
+	s.melting = columns != nullptr;
+	if (columns)
+		memcpy(s.melt, columns, sizeof(s.melt));
 }
 
 int RT_TestResult(void)
@@ -421,7 +652,7 @@ int RT_TestResult(void)
 
 int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 {
-	if (!s.ready || s.failed || !s.lastExtent.width)
+	if (!s.ready || s.failed || !s.lastExtent.width || !s.shown.image)
 		return 0;
 	const VkExtent2D extent = s.lastExtent;
 	if (width)
@@ -442,18 +673,17 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 		&& CreateBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
 		cmd = BeginOneShot();
 	bool ok = false;
-	const Image &source = s.shown ? *s.shown : s.screen;
 	if (cmd)
 	{
 		BindGlobals(cmd);
-		ImageBarrier(cmd, source.image,
+		ImageBarrier(cmd, s.shown.image->image,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 		ImageBarrier(cmd, target.image,
 			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-		RecordPresentPass(cmd, target.view, extent, source);
+		RecordPresentPass(cmd, target.view, extent, s.shown);
 		ImageBarrier(cmd, target.image,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -478,6 +708,21 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 	DestroyBuffer(readback);
 	DestroyImage(target);
 	return ok ? (int)bytes : 0;
+}
+
+int RT_ReadFrame(void *rgba, int maxbytes, int *width, int *height)
+{
+	if (!s.ready || s.failed || !s.presented || !s.shown.image)
+		return 0;
+	const VkExtent2D size = s.shown.size;
+	if (width)
+		*width = (int)size.width;
+	if (height)
+		*height = (int)size.height;
+	const VkDeviceSize bytes = (VkDeviceSize)size.width * size.height * 4;
+	if (!rgba || maxbytes < 0 || (VkDeviceSize)maxbytes < bytes)
+		return 0;
+	return ReadImage(*s.shown.image, { 0, 0 }, size, (uint8_t *)rgba) ? (int)bytes : 0;
 }
 
 int RT_Active(void)
@@ -511,13 +756,18 @@ void RT_SetFrame(const rt_frame_t *frame)
 
 void RT_SetScreenMask(const uint8_t *mask)
 {
-	if (s.ready && !s.failed)
-		WorldSetScreenMask(mask);
+	if (!s.ready || s.failed)
+		return;
+	s.masked = mask != nullptr;
+	if (mask)
+		s.mask.assign(mask, mask + kScreenPixels);
+	WorldSetScreenMask(mask);
 }
 
-int RT_ReadScreen(uint8_t *rgba)
+void RT_SetScreen(const rt_screen_t *screen)
 {
-	return s.ready && !s.failed && s.presented && ReadScreenImage(rgba);
+	if (s.ready && !s.failed && screen)
+		ViewSetScreen(*screen);
 }
 
 void RT_Shutdown(void)
@@ -526,7 +776,10 @@ void RT_Shutdown(void)
 		return;
 	const bool debug = ctx.debug;
 	if (s.ready)
+	{
 		WorldReport();
+		StatsReport();
+	}
 	Destroy();
 	if (debug)
 		printf("RT_Shutdown: %u validation messages\n", ctx.messages);

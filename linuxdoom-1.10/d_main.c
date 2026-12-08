@@ -313,9 +313,10 @@ void D_Display (void)
 		markedtic = gametic;
 	    }
 	}
-	R_RenderPlayerView (&players[displayplayer]);
+	if (RTG_SoftwareView ())
+	    R_RenderPlayerView (&players[displayplayer]);
     }
-    RTG_Frame (d_view3d && !wipe);
+    RTG_Frame (d_view3d);
 
     if (gamestate == GS_LEVEL && gametic)
 	HU_Drawer ();
@@ -395,10 +396,12 @@ void D_Display (void)
 	done = wipe_ScreenWipe(wipe_Melt
 			       , 0, 0, SCREENWIDTH, SCREENHEIGHT, tics);
 	I_UpdateNoBlit ();
+	I_MeltFrame (wipe_MeltColumns ());
 	M_Drawer ();                            // menu is drawn even on top of wipes
 	I_FinishUpdate ();                      // page flip or blit buffer
 	D_EndFrame ();
     } while (!done);
+    I_MeltFrame (NULL);
 }
 
 

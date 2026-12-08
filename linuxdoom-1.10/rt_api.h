@@ -25,8 +25,14 @@ enum
     RT_INIT_CHECK	= 4,	// at frame 100 compare the GPU palette pass with the CPU
     RT_INIT_NRDTEST	= 8,	// the NRD smoke test instead of the game (DOOM_NRD builds)
     RT_INIT_NONRD	= 16,	// no denoiser, as in a build without NRD
-    RT_INIT_COMPARE	= 32	// every 3D frame: the GPU view against the software one
+    RT_INIT_COMPARE	= 32,	// every 3D frame: the GPU view against the software one
+    RT_INIT_CLASSIC	= 64,	// the classic view: id's 320x200 projection, as -rtcompare needs
+    RT_INIT_STATS	= 128	// GPU time per pass, summed up at RT_Shutdown
 };
+
+// The modern view's render size: width x height, or 0x0 to follow the window. Its targets are made
+// at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.
+void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
 
 // 1 on success. On failure it prints why, frees what it made and returns 0.
 int RT_Init (void *hwnd, int flags);
@@ -38,18 +44,26 @@ int RT_Active (void);
 void RT_Resize (int width, int height);
 
 // 320x200 palette indices and 256 colours 0x00RRGGBB, gamma applied. With a frame set by
-// RT_SetFrame, the traced view replaces the screen inside the view window.
+// RT_SetFrame, the traced view shows where RT_SetScreenMask's mask is 0.
 void RT_PresentScreen (const uint8_t *screen, const uint32_t *palette);
 
 // The last presented image with its black bars, RGBA8 top-down. Sets *width and *height and
 // returns the bytes written: 0 without a frame or when maxbytes is short (rgba may be NULL).
 int RT_ReadLastFrame (void *rgba, int maxbytes, int *width, int *height);
 
+// The last composed frame, RGBA8 top-down: 320x200 in the classic view, the render size in the
+// modern one. Sets *width and *height and returns the bytes written, as RT_ReadLastFrame.
+int RT_ReadFrame (void *rgba, int maxbytes, int *width, int *height);
+
 // A test asked for at RT_Init: 1 passed, -1 failed, 0 still running or none.
 int RT_TestResult (void);
 
-// The last presented 320x200 screen, view included, as RGBA8: 1 on success.
-int RT_ReadScreen (uint8_t *rgba);
+// The screen melt (f_wipe.c). RT_WipeStart keeps the last presented frame, RT_WipeEnd composes
+// the new screen without presenting it. While RT_SetMelt has columns (160 offsets in rows of 200,
+// as f_wipe.c's), frames show the melt of the two under what the mask marks; NULL ends it.
+void RT_WipeStart (void);
+void RT_WipeEnd (const uint8_t *screen, const uint32_t *palette);
+void RT_SetMelt (const int32_t *columns);
 
 void RT_Shutdown (void);
 
@@ -251,9 +265,22 @@ typedef struct
 // The view for the next RT_PresentScreen and the repaints after it; NULL for none.
 void RT_SetFrame (const rt_frame_t *frame);
 
-// Before each RT_PresentScreen: screenmask (v_video.h) when the frame has a 3D view, else
-// NULL. The traced view shows in the view window where the mask is 0.
+// Before each RT_PresentScreen: screenmask (v_video.h) when the frame has a 3D view or melts,
+// else NULL. The traced view or the melt shows where the mask is 0.
 void RT_SetScreenMask (const uint8_t *mask);
+
+// What the modern view takes besides the frame, every D_Display: the camera's pitch, the shape
+// of id's pixels and what lies left and right of the 4:3 area.
+typedef struct
+{
+    int32_t	pitch;		// freelook's lookpitch: angle units, up positive
+    int32_t	aspectcorrect;	// 1: id's pixels are 1.2 times taller than wide, as on a 4:3 CRT
+    int32_t	statusbar;	// the status bar shows: beside it the border flat tiles the sides
+    int32_t	bordered;	// a 3D view in id's border (screenblocks 3..9): the flat tiles the whole sides
+    int32_t	borderflat;	// R_FillBackScreen's flat, a flat number; -1 for none
+} rt_screen_t;
+
+void RT_SetScreen (const rt_screen_t *screen);
 
 #ifdef __cplusplus
 }
