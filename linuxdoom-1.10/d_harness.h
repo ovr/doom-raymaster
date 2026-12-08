@@ -21,7 +21,7 @@ extern boolean	harness_scriptinput;
 // -hud 0 clears it: no HU messages drawn.
 extern boolean	harness_hudmessages;
 
-// -camera's pitch in degrees as given, kept for freelook; nothing reads it yet.
+// -camera's pitch in degrees as given; placing the camera puts it in lookpitch.
 extern double	harness_camerapitch;
 
 // Once the config is loaded, before R_Init and M_Init.

@@ -157,6 +157,12 @@ int             key_fire;
 int		key_use;
 int		key_strafe;
 int		key_speed; 
+int		key_lookup;
+int		key_lookdown;
+int		key_lookcenter;
+
+int		mouselook = 1;
+int		lookpitch;
  
 int             mousebfire; 
 int             mousebstrafe; 
@@ -188,8 +194,14 @@ boolean		mousearray[4];
 boolean*	mousebuttons = &mousearray[1];		// allow [-1]
 
 // mouse values are used once 
+// Counts summed since the last ticcmd: the mouse is read every frame.
 int             mousex;
 int		mousey;         
+
+// The mouse's turn in each ticcmd (by maketic) as the view showed it, and in the last one run.
+static int	mouseturns[BACKUPTICS];
+static int	lastturn;
+static int	lastmouseturn;
 
 int             dclicktime;
 int		dclickstate;
@@ -217,6 +229,95 @@ void*		statcopy;				// for statistics driver
  
  
  
+// Mouse counts in id's units: the sensitivity applied to the sum.
+static int G_MouseScale (int counts)
+{
+    return counts*(mouseSensitivity+5)/10;
+}
+
+static boolean G_Strafe (void)
+{
+    return gamekeydown[key_strafe] || mousebuttons[mousebstrafe]
+	|| joybuttons[joybstrafe];
+}
+
+// The angleturn the mouse adds to the next ticcmd, rounded as G_WriteDemoTiccmd
+// rounds the whole turn while recording.
+static int G_MouseTurn (void)
+{
+    int		turn;
+
+    turn = G_Strafe () ? 0 : -G_MouseScale (mousex)*0x8;
+    return demorecording ? (turn+128) & ~255 : turn;
+}
+
+// Freelook only where the console player drives the view.
+static boolean G_CanLook (void)
+{
+    return gamestate == GS_LEVEL && !paused && !menuactive && !demoplayback
+	&& displayplayer == consoleplayer;
+}
+
+static void G_AddLook (int64_t delta)
+{
+    int64_t	pitch;
+
+    pitch = lookpitch + delta;
+    lookpitch = (int) (pitch > LOOKPITCHMAX ? LOOKPITCHMAX
+		       : pitch < -LOOKPITCHMAX ? -LOOKPITCHMAX : pitch);
+}
+
+void G_SetLookPitch (int pitch)
+{
+    lookpitch = 0;
+    G_AddLook (pitch);
+}
+
+void G_LookFrame (void)
+{
+    static int64_t	lasttime;
+    int64_t		now;
+    int64_t		elapsed;
+    int			dir;
+
+    // As fast as the turn keys turn, by the time since the last frame.
+    now = I_GetTimeFixed ();
+    elapsed = now - lasttime;
+    lasttime = now;
+    if (elapsed < 0 || elapsed > 4*FRACUNIT)
+	elapsed = 4*FRACUNIT;
+    if (!G_CanLook ())
+	return;
+    dir = gamekeydown[key_lookup] - gamekeydown[key_lookdown];
+    if (dir)
+	G_AddLook ((dir * ((int64_t) angleturn[0] << 16) * elapsed) >> FRACBITS);
+}
+
+boolean G_FrameViewAngle (player_t* player, angle_t* angle)
+{
+    mobj_t*	mo;
+    int		pending;
+    int		t;
+
+    mo = player->mo;
+    if (player != &players[consoleplayer] || displayplayer != consoleplayer
+	|| gamestate != GS_LEVEL || netgame || demoplayback || paused || menuactive
+	|| !mo || player->playerstate != PST_LIVE || mo->reactiontime)
+	return false;
+
+    // Ticcmds built but not run yet, then the mouse no ticcmd holds yet.
+    pending = G_MouseTurn ();
+    for (t = gametic ; t < maketic ; t++)
+	pending += mouseturns[t%BACKUPTICS];
+    *angle = mo->angle + ((angle_t) pending << 16);
+
+    // The rest of the last tic's turn (the keys') is spread over it, as things move.
+    if (r_frac < FRACUNIT && mo->angle - mo->oldangle == (angle_t) lastturn << 16)
+	*angle -= FixedMul ((lastturn - lastmouseturn) << 16, FRACUNIT - r_frac);
+    return true;
+}
+
+
 int G_CmdChecksum (ticcmd_t* cmd) 
 { 
     int		i;
@@ -254,8 +355,7 @@ void G_BuildTiccmd (ticcmd_t* cmd)
 	consistancy[consoleplayer][maketic%BACKUPTICS]; 
 
  
-    strafe = gamekeydown[key_strafe] || mousebuttons[mousebstrafe] 
-	|| joybuttons[joybstrafe]; 
+    strafe = G_Strafe ();
     speed = gamekeydown[key_speed] || joybuttons[joybspeed];
  
     forward = side = 0;
@@ -403,11 +503,12 @@ void G_BuildTiccmd (ticcmd_t* cmd)
 	} 
     } 
  
-    forward += mousey; 
+    forward += G_MouseScale (mousey);
     if (strafe) 
-	side += mousex*2; 
+	side += G_MouseScale (mousex)*2;
     else 
-	cmd->angleturn -= mousex*0x8; 
+	cmd->angleturn -= G_MouseScale (mousex)*0x8;
+    mouseturns[maketic%BACKUPTICS] = G_MouseTurn ();
 
     mousex = mousey = 0; 
 	 
@@ -482,6 +583,7 @@ void G_DoLoadLevel (void)
 	memset (players[i].frags,0,sizeof(players[i].frags)); 
     } 
 		 
+    lookpitch = 0;	// the harness camera may set it
     P_SetupLevel (gameepisode, gamemap, 0, gameskill);    
     D_HarnessLevelLoaded ();
     displayplayer = consoleplayer;		// view the guy you are playing    
@@ -516,6 +618,7 @@ boolean G_Responder (event_t* ev)
 	    if (displayplayer == MAXPLAYERS) 
 		displayplayer = 0; 
 	} while (!playeringame[displayplayer] && displayplayer != consoleplayer); 
+	lookpitch = 0;
 	return true; 
     }
     
@@ -565,6 +668,8 @@ boolean G_Responder (event_t* ev)
 	    sendpause = true; 
 	    return true; 
 	} 
+	if (ev->data1 == key_lookcenter)
+	    lookpitch = 0;
 	if (ev->data1 <NUMKEYS) 
 	    gamekeydown[ev->data1] = true; 
 	return true;    // eat key down events 
@@ -578,8 +683,11 @@ boolean G_Responder (event_t* ev)
 	mousebuttons[0] = ev->data1 & 1; 
 	mousebuttons[1] = ev->data1 & 2; 
 	mousebuttons[2] = ev->data1 & 4; 
-	mousex = ev->data2*(mouseSensitivity+5)/10; 
-	mousey = ev->data3*(mouseSensitivity+5)/10; 
+	mousex += ev->data2;
+	if (!mouselook)
+	    mousey += ev->data3;
+	else if (G_CanLook ())
+	    G_AddLook ((int64_t) ev->data3*(mouseSensitivity+5)*0x8*FRACUNIT/10);
 	return true;    // eat events 
  
       case ev_joystick: 
@@ -669,6 +777,11 @@ void G_Ticker (void)
 		G_ReadDemoTiccmd (cmd); 
 	    if (demorecording) 
 		G_WriteDemoTiccmd (cmd);
+	    if (i == consoleplayer)
+	    {
+		lastturn = cmd->angleturn;
+		lastmouseturn = mouseturns[buf];
+	    }
 	    
 	    // check for turbo cheats
 	    if (cmd->forwardmove > TURBOTHRESHOLD 
@@ -1598,6 +1711,7 @@ void G_DoPlayDemo (void)
     int             i, episode, map; 
 	 
     gameaction = ga_nothing; 
+    lookpitch = 0;
     demobuffer = demo_p = W_CacheLumpName (defdemoname, PU_STATIC); 
     // 1.10 plays as 1.9 does, and the IWADs carry 1.9 demos (version 109).
     if ( *demo_p != VERSION && *demo_p != 109)

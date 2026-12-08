@@ -80,7 +80,7 @@ void I_StartFrame (void);
 void I_StartTic (void);
 
 // The window's messages: keys and mouse buttons become events, a close quits.
-// D_DoomLoop calls it every frame, I_StartTic before each ticcmd is built.
+// I_StartTic calls it, every frame and before each ticcmd is built.
 void I_PumpEvents (void);
 
 // Asynchronous interrupt functions should maintain private queues

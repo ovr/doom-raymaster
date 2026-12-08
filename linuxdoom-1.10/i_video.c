@@ -108,6 +108,12 @@ static int I_TranslateKey (WPARAM vk)
 
       case VK_PAUSE:	return KEY_PAUSE;
 
+      case VK_HOME:	return KEY_HOME;
+      case VK_PRIOR:	return KEY_PGUP;
+      case VK_END:	return KEY_END;
+      case VK_NEXT:	return KEY_PGDN;
+      case VK_INSERT:	return KEY_INS;
+
       case VK_OEM_PLUS:
       case VK_ADD:	return KEY_EQUALS;
 

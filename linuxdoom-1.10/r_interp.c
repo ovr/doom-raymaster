@@ -12,6 +12,7 @@
 #include "r_local.h"
 #include "r_state.h"
 #include "r_interp.h"
+#include "g_game.h"
 
 #define MAXSTEP		(64*FRACUNIT)
 
@@ -122,6 +123,7 @@ void R_InterpView (player_t* player, fixed_t* x, fixed_t* y, fixed_t* z, angle_t
     fixed_t	mz;
 
     R_InterpMobj (player->mo, x, y, &mz, angle);
+    G_FrameViewAngle (player, angle);
     if (viewsnaptic[player - players] >= gametic - 1)
 	*z = player->viewz;
     else

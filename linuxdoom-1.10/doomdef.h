@@ -278,6 +278,12 @@ typedef enum
 #define KEY_RCTRL	(0x80+0x1d)
 #define KEY_RALT	(0x80+0x38)
 
+#define KEY_HOME	(0x80+0x47)
+#define KEY_PGUP	(0x80+0x49)
+#define KEY_END		(0x80+0x4f)
+#define KEY_PGDN	(0x80+0x51)
+#define KEY_INS		(0x80+0x52)
+
 #define KEY_LALT	KEY_RALT
 
 

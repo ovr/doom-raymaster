@@ -30,7 +30,8 @@ void R_InterpPSprite (pspdef_t* psp, fixed_t* sx, fixed_t* sy);
 fixed_t R_InterpFloor (sector_t* sector);
 fixed_t R_InterpCeiling (sector_t* sector);
 
-// The eye of a player: the mobj's x and y, viewz, and the angle.
+// The eye of a player: the mobj's x and y, viewz, and the angle; the console
+// player's angle turns at frame rate with the mouse (G_FrameViewAngle).
 void R_InterpView (player_t* player, fixed_t* x, fixed_t* y, fixed_t* z, angle_t* angle);
 
 // Around R_RenderPlayerView: every sector's heights at r_frac, then back. The

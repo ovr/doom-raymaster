@@ -25,6 +25,7 @@
 
 #include "doomdef.h"
 #include "d_event.h"
+#include "d_player.h"
 
 
 
@@ -69,6 +70,19 @@ void G_Ticker (void);
 boolean G_Responder (event_t*	ev);
 
 void G_ScreenShot (void);
+
+// Freelook: the view's pitch in angle units, up positive, at most 60 degrees either
+// way. The view's alone: never in a ticcmd, and the game never reads it.
+#define LOOKPITCHMAX	0x2aaaaaaa
+extern int	lookpitch;
+extern int	mouselook;	// config: mouse Y looks instead of moving
+void G_SetLookPitch (int pitch);	// clamped
+void G_LookFrame (void);		// every frame: the look keys
+
+// The console player's view angle at frame rate: mo->angle and the mouse turn no
+// ticcmd has run yet, the keys' last turn spread over the tic. False where the
+// game alone turns the view (menu, pause, demo, netgame, death, another player).
+boolean G_FrameViewAngle (player_t* player, angle_t* angle);
 
 
 #endif

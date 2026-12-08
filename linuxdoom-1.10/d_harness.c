@@ -20,6 +20,7 @@
 #include "i_system.h"
 #include "i_video.h"
 #include "p_local.h"
+#include "g_game.h"
 
 #include "d_harness.h"
 
@@ -204,6 +205,13 @@ static int ParseCamera (char** argv, int argc, camera_t* cam)
     return n;
 }
 
+// Freelook's pitch in degrees, up positive; G_SetLookPitch keeps it within 60.
+static void SetPitch (double degrees)
+{
+    degrees = degrees > 90 ? 90 : degrees < -90 ? -90 : degrees;
+    G_SetLookPitch ((int) (degrees * (ANG90 / 90.0)));
+}
+
 // Puts the console player there: not P_TeleportMove, so no telefrag, and any spot will do.
 static void PlaceCamera (camera_t* cam)
 {
@@ -233,6 +241,8 @@ static void PlaceCamera (camera_t* cam)
     player->viewz = mo->z + VIEWHEIGHT;
     R_InterpSnapMobj (mo);
     R_InterpSnapPlayer (player);
+    if (cam->pitchgiven)
+	SetPitch (cam->pitch);
 }
 
 
@@ -251,6 +261,8 @@ static const struct
     {"f1", KEY_F1}, {"f2", KEY_F2}, {"f3", KEY_F3}, {"f4", KEY_F4},
     {"f5", KEY_F5}, {"f6", KEY_F6}, {"f7", KEY_F7}, {"f8", KEY_F8},
     {"f9", KEY_F9}, {"f10", KEY_F10}, {"f11", KEY_F11}, {"f12", KEY_F12},
+    {"home", KEY_HOME}, {"end", KEY_END}, {"pgup", KEY_PGUP}, {"pgdn", KEY_PGDN},
+    {"ins", KEY_INS},
 };
 
 // A name from the table or a single character: the DOOM key, 0 for none.
@@ -270,6 +282,7 @@ static int KeyByName (char* name)
 static void CheckCommand (scriptcmd_t* c)
 {
     camera_t	cam;
+    double	pitch;
     char*	cmd;
 
     cmd = c->argv[0];
@@ -293,6 +306,11 @@ static void CheckCommand (scriptcmd_t* c)
     {
 	if (c->argc != 2)
 	    I_Error ("%s:%d: capture <name>", scriptname, c->line);
+    }
+    else if (!strcmp (cmd, "pitch"))
+    {
+	if (c->argc != 2 || !ParseNumber (c->argv[1], &pitch))
+	    I_Error ("%s:%d: pitch <degrees>", scriptname, c->line);
     }
     else
 	I_Error ("%s:%d: unknown command \"%s\"", scriptname, c->line, cmd);
@@ -370,6 +388,7 @@ static void PostKey (evtype_t type, int key)
 static void RunCommand (scriptcmd_t* c)
 {
     camera_t	cam;
+    double	pitch;
     char*	cmd;
 
     cmd = c->argv[0];
@@ -391,6 +410,11 @@ static void RunCommand (scriptcmd_t* c)
 	if (numpendingcaptures == MAXPENDING)
 	    I_Error ("%s:%d: more than %d captures in a frame", scriptname, c->line, MAXPENDING);
 	pendingcaptures[numpendingcaptures++] = c->argv[1];
+    }
+    else if (!strcmp (cmd, "pitch"))
+    {
+	ParseNumber (c->argv[1], &pitch);
+	SetPitch (pitch);
     }
     else if (!strcmp (cmd, "quit"))
 	pendingquit = true;

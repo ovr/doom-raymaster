@@ -443,8 +443,11 @@ void D_DoomLoop (void)
 		
 	S_UpdateSounds (players[consoleplayer].mo);// move positional sounds
 
-	// Window messages every frame, also when no tic was due.
-	I_PumpEvents ();
+	// Input every frame, also when no tic was due: the mouse turns the view
+	// (G_FrameViewAngle) and the pitch at frame rate.
+	I_StartTic ();
+	D_ProcessEvents ();
+	G_LookFrame ();
 	D_SetFrameFraction ();
 
 	// Update display, next frame, with current state.
