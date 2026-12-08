@@ -1,0 +1,138 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+#
+# The emitters of the path tracer: the wall textures, flats and sprites that give light.
+# One entry per line; "#" starts a comment.
+#
+#   wall   <texture> <strength> <mask>
+#   flat   <flat>    <strength> <mask>
+#   sprite <sprite> [<frames>] <strength> <mask>
+#
+# name      the lump name; a trailing * matches every name that starts so. A sprite is its
+#           4-letter name, then optionally the frame letters the entry covers (CDE); none: all.
+# strength  relative radiance: 1.0 emits a texel as bright as its own colour under full sector
+#           light. The renderer scales it by one calibrated factor and by F(light level) of the
+#           sector, so lamps dim and flicker with their sector as in DOOM.
+# mask      the texels that emit; the others stay plain albedo:
+#             all            every opaque texel
+#             lum>=N         PLAYPAL colours with luma 0.299 R + 0.587 G + 0.114 B >= N (0..255)
+#             idx=a-b,c,...  PLAYPAL index ranges, inclusive
+#
+# Emitted radiance of a texel = strength x its linear colour x mask x F(level).
+# The most specific entry rules a name: an exact name before a prefix, a longer prefix first,
+# frame letters before none. Strength 0 keeps a name dark under a prefix.
+# FF_FULLBRIGHT does not make an emitter: keys, powerups and attack frames carry it too.
+# tools/wad/lights.py checks the names against the IWADs and draws review sheets.
+#
+# Scale: white lamps 6, blue and red ones 8 (their colours carry less luminance), fire walls 3-4,
+# lava 2.5, nukage 1.5, signs 2, screens 1, flames 5, projectiles 8, bursts 6. Strength is per
+# texel: a small lamp has the strength of a big one and gives less light through its area.
+
+# --- wall lamps and light strips ----------------------------------------------------------------
+wall   LITE*      6    lum>=170           # LITE2-5, LITE96, LITEMET, LITESTON: white tubes and bars
+wall   LITEBLU*   8    idx=192-207        # blue tubes
+wall   LITERED    8    idx=168-191        # red tubes
+wall   SILVER2    8    idx=192-207        # blue lamps in a silver wall
+wall   METAL6     6    idx=224-231        # yellow light strips
+wall   METAL7     6    idx=224-231
+wall   TEKGREN5   6    idx=224-231
+wall   BIGBRIK3   6    idx=224-231
+wall   BRONZE4    6    idx=224-231
+wall   SPCDOOR1   6    idx=224-231        # small lamp over the door
+wall   SPCDOOR2   6    idx=224-231
+wall   TEKBRON2   6    idx=224-231
+wall   BRICKLIT   5    lum>=190           # wall sconce: the flame, not the glow painted round it
+wall   BSTONE3    5    lum>=190
+
+# --- signs and screens ----------------------------------------------------------------------------
+wall   EXITSIGN   2    idx=168-191        # red EXIT letters
+wall   EXITSTON   2    idx=168-191
+wall   COMP2      1    idx=112-123,168-181,192-201,224-231   # readouts of computer panels
+wall   COMPSTA*   1    idx=112-123,168-181,192-201,224-231
+wall   COMPUTE2   1    idx=112-123,168-181,192-201,224-231
+wall   PLANET1    1    idx=16-47,112-127,192-207             # planet screens
+
+# --- fire, lava and nukage on walls ---------------------------------------------------------------
+wall   FIREWAL*   4    all                # FIREWALL FIREWALA FIREWALB (animated)
+wall   FIREBLU*   4    all
+wall   FIRELAV*   3    all                # FIRELAVA FIRELAV3 (animated), FIRELAV2
+wall   FIREMAG*   3    idx=32-47,168-191  # the reds, not the rock above them
+wall   DBRAIN*    2.5  all                # lava wall (animated)
+wall   CRACKLE2   3    idx=160-165,224-231  # yellow lava cracks
+wall   CRACKLE4   3    idx=160-165,224-231
+wall   SFALL*     1.5  idx=112-127        # nukage fall (animated)
+wall   SLADRIP*   1.5  idx=112-124        # nukage drip (animated)
+wall   NUKE24     1.5  idx=112-124        # nukage at the foot of a wall
+wall   NUKEDGE1   1.5  idx=112-124
+wall   NUKEPOIS   1.5  idx=112-124
+wall   NUKESLAD   1.5  idx=112-124
+
+# --- ceiling lights and glowing floors ------------------------------------------------------------
+flat   TLITE6_*   6    idx=48-75,168-191  # diamonds, red and orange dots
+flat   FLAT2      6    lum>=170           # white panels
+flat   FLAT17     6    lum>=170
+flat   CEIL1_2    6    idx=80-84          # light behind bars
+flat   CEIL1_3    6    idx=80-84
+flat   CEIL3_4    6    idx=128-131        # beige panel
+flat   CEIL3_6    6    lum>=110           # tube
+flat   GRNLITE1   6    idx=80-95          # row of round lamps
+flat   FLAT22     8    idx=192-207        # blue disc
+flat   FLOOR1_7   8    idx=80-82,168-183  # red panel, not its dark rim
+flat   LAVA*      2.5  all
+flat   NUKAGE*    1.5  all
+flat   RROCK02    2.5  idx=160-164        # yellow lava veins
+flat   RROCK05    2.5  idx=40-47,168-191  # red cracks that dim and glow again (RROCK05-08)
+flat   RROCK06    2.5  idx=40-47,168-191
+flat   RROCK07    2.5  idx=40-47,168-191
+flat   RROCK08    2.5  idx=40-47,168-191
+flat   SLIME09    2.5  idx=40-47,168-191  # the same cracks (SLIME09-12)
+flat   SLIME10    2.5  idx=40-47,168-191
+flat   SLIME11    2.5  idx=40-47,168-191
+flat   SLIME12    2.5  idx=40-47,168-191
+
+# --- projectiles, bursts and fog ------------------------------------------------------------------
+sprite BAL1       8    all                # imp fireball, C-E its burst
+sprite BAL2       8    all                # cacodemon ball
+sprite BAL7       8    all                # baron and knight plasma
+sprite PLSS       8    all                # plasma ball
+sprite PLSE       6    all
+sprite BFS1       8    all                # BFG ball
+sprite BFE1       6    all                # BFG burst
+sprite BFE2       6    all                # BFG hit on a target
+sprite APLS       8    all                # arachnotron plasma
+sprite APBX       6    all
+sprite MANF       8    all                # mancubus fireball
+sprite FATB       8    all                # revenant missile
+sprite FBXP       6    all
+sprite MISL BCD   6    all                # rocket burst; A, the rocket in flight, shows no flame
+sprite BEXP CDE   6    idx=4,32-47,160-191,208-235,248-249  # barrel burst, not its shell
+sprite TFOG       4    all                # teleport fog
+sprite IFOG       3    all                # item respawn fog
+
+# --- flames and lamps -----------------------------------------------------------------------------
+sprite FIRE       5    all                # arch-vile fire, also the boss cubes' spawn fire
+sprite FCAN       5    idx=160-180,208-231,248-249  # burning barrel: the flames
+sprite FSKU       5    idx=160-191,208-231,248-249  # floating skull rock: the flames
+sprite SKUL       4    idx=160-180,208-231,248-249  # lost soul: the flames and eyes
+sprite TRED       5    idx=160-191,208-231,248-249  # red torches
+sprite SMRT       5    idx=160-191,208-231,248-249
+sprite TBLU       8    idx=80-84,192-207            # blue torches
+sprite SMBT       8    idx=80-84,192-207
+sprite TGRN       5    idx=80-84,112-127            # green torches
+sprite SMGT       5    idx=80-84,112-127
+sprite CAND       5    idx=136-137,248-249          # candle: a few texels of flame
+sprite CBRA       5    idx=136-137,248-249          # candelabra: its gold body is 160-167
+sprite POL3       5    idx=208-215,224-231,248-249  # skulls and candles
+sprite COLU       6    idx=80-84,160-163,224-231    # floor lamp: the bulb
+sprite TLMP       6    idx=4,80-84,192-196,224-226  # techno lamps: the bulbs
+sprite TLP2       6    idx=4,80-84,192-196,224-226
+sprite CEYE       2    idx=112-121                  # evil eye: its green sign
+
+# --- monsters' attack flames ----------------------------------------------------------------------
+# The hitscan flashes (POSS, SPOS, CPOS, SSWV, SPID, CYBR) share their colours with skin, armour
+# and brains, so no palette mask isolates them: left out.
+sprite FATT H     4    idx=160-163,208-215,224-231  # mancubus cannons
+sprite SKEL J     4    idx=160-163,208-215,224-231  # revenant's shoulder launchers
+sprite BSPI GH    4    idx=160-163,208-215,224-231  # arachnotron's plasma gun
+sprite VILE GHIJKLMNOP 2 idx=160-163,208-215,224-231  # arch-vile lit by his own fire

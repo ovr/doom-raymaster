@@ -16,7 +16,7 @@ Keep this file current: a change of what it describes changes its text in the sa
 ## Layout
 
 - `linuxdoom-1.10/`: the game (C). The `i_*.c` files are the platform layer, now Win32 (see Architecture). `d_harness.c` is the test harness (see Test harness).
-- `rt/`: the Vulkan renderer (C++20, built with `DOOM_RT`). The game reaches it only through `linuxdoom-1.10/rt_api.h`, plain fixed-width C types: the C++ never includes the game's headers (`boolean` is an enum in C). `rt/shaders/`: HLSL compiled to SPIR-V at build time; `shared.h` is included by both the HLSL and the C++ (bindless slots, push constant blocks).
+- `rt/`: the Vulkan renderer (C++20, built with `DOOM_RT`). The game reaches it only through `linuxdoom-1.10/rt_api.h`, plain fixed-width C types: the C++ never includes the game's headers (`boolean` is an enum in C). `rt/shaders/`: HLSL compiled to SPIR-V at build time; `shared.h` is included by both the HLSL and the C++ (bindless slots, push constant blocks). `rt/data/`: the renderer's data tables (see Tools and test scenes).
 - `CMakeLists.txt`: the Windows build (`rt/CMakeLists.txt` for the renderer). `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
@@ -60,11 +60,13 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
 
 ## Tools and test scenes
 
-Python 3 (`tools/wad` needs only the standard library; `analyze.py` needs numpy and Pillow, and ffmpeg for `--video`).
+Python 3 (`tools/wad` needs only the standard library, but for `lights.py`; `lights.py` and `analyze.py` need numpy and Pillow, `analyze.py` also ffmpeg for `--video`).
 
 - `tools/wad/wad.py`: reads and writes WADs and the vanilla map lumps; also a CLI (`lumps`, `maps`, `textures`, `flats`, `demos`, `show`).
 - `tools/wad/make_lab.py build/lab/lab.wad`: "the lab", a DOOM2 PWAD (MAP01, vanilla specials only) with one room per lighting case around a hub: a white room with a light panel, a sky courtyard, a dark torch hall, a door, lift and crusher, deep water, the light specials 1 2 3 8 12 13, grates, a scrolling wall and nukage. The BSP comes from guillotine cuts of the layout; `--rooms` lists the rooms and viewpoints, `--start ROOM` moves the player start, `--scenes` prints the lab lines of `scenes.txt`.
 - `tools/wad/check_map.py <wad> <map>...`: walks random points of every sector down the BSP (id's `R_PointOnSide` in fixed point) and checks the sector found, the node, seg and subsector ranges, the BLOCKMAP and the REJECT size.
+- `rt/data/lights.txt`: the emitters of the path tracer, `wall|flat|sprite <name> [frames] <strength> <mask>` per line (`*` ends a prefix; masks `all`, `lum>=N`, `idx=a-b,...` over PLAYPAL); its header gives the format, the precedence and the strength scale. Sprites are listed by name: FF_FULLBRIGHT also marks keys, powerups and attack frames. Nothing reads it yet.
+- `tools/wad/lights.py check|sheet [--out-dir build/lights]`, on DOOM.WAD and DOOM2.WAD (`--iwad` for others): `check` exits 1 on a bad line or mask, a name or frame in no IWAD, a repeated entry or one that rules nothing; it prints per entry the share of texels in the mask and strength x their mean linear luminance, then the names outside the table that look like lights. `sheet` draws every name as is and with only its mask lit, per kind, and the look-alikes.
 - `tools/scenes/scenes.txt`: one scene per line, `name | doom|doom2 | game args | captures` (`{lab}` is the lab WAD): the IWAD demos, retail viewpoints (light panels and flats, nukage, lava, sky, a dark area) and one viewpoint per lab room. Viewpoints use `-camera`, `-notarget` and `-screenblocks 11`.
 - `tools/scenes/run-scenes.ps1 -Exe build\Release\doom.exe -Out build\scenes [-Renderer sw,rt] [-Scenes lab-*] [-FixedFps 35]`: runs each scene under `-fixedfps` with `-captureexit` in `<Out>\<renderer>\<scene>` (captures, `statehash.txt`, `log.txt`), builds the lab when it is missing, writes `<Out>\summary.txt` and exits 1 if a run failed, timed out or lost a capture. A software run of a scene takes about 0.1 s, a demo up to 1 s.
 - `tools/scenes/analyze.py`, on scene folders or run folders (`<Out>\<renderer>`):
