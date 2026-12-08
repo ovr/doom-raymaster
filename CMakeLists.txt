@@ -11,6 +11,13 @@ endif()
 
 option(DOOM_RT "Vulkan renderer" ON)
 
+# NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there.
+set(DOOM_NRD_DEFAULT OFF)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NRD/CMakeLists.txt)
+	set(DOOM_NRD_DEFAULT ON)
+endif()
+option(DOOM_NRD "NVIDIA NRD denoiser in the Vulkan renderer (NVIDIA RTX SDKs License, not GPL)" ${DOOM_NRD_DEFAULT})
+
 set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/linuxdoom-1.10)
 
 add_executable(doom

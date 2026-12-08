@@ -49,6 +49,7 @@
 // Without the Vulkan renderer win_rt stays false and these are never reached.
 #define RT_Resize(w, h)
 #define RT_PresentScreen(screen, palette)
+#define RT_TestResult() 0
 #define RT_Shutdown()
 #endif
 
@@ -514,6 +515,11 @@ void I_FinishUpdate (void)
     if (win_rt)
     {
 	RT_PresentScreen (screens[0], win_palette);
+	// -rtnrdtest ends the program once it has its numbers.
+	if (RT_TestResult () > 0)
+	    I_Quit ();
+	if (RT_TestResult () < 0)
+	    I_Error ("I_FinishUpdate: the renderer's test failed");
 	return;
     }
 
@@ -593,7 +599,13 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NOVSYNC;
     if (M_CheckParm ("-rtcheck"))
 	flags |= RT_INIT_CHECK;
+    if (M_CheckParm ("-rtnrdtest"))
+	flags |= RT_INIT_NRDTEST;
+    if (M_CheckParm ("-nonrd"))
+	flags |= RT_INIT_NONRD;
     win_rt = RT_Init (win_hwnd, flags) != 0;
+    if (!win_rt && (flags & RT_INIT_NRDTEST))
+	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");
     if (!win_rt)
 	printf ("I_InitGraphics: no Vulkan renderer, GDI draws the window\n");
 #else

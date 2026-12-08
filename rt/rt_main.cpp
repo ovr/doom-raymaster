@@ -9,8 +9,10 @@
 //   present:     s.screen at 4:3 with black bars -> swapchain image, then vkQueuePresentKHR
 //
 // Passes that come later record between the two and leave their result where present reads it.
+// -rtnrdtest does so: its NRD frame (rt_nrd_test.cpp) gives present another image.
 
 #include "rt_local.h"
+#include "rt_nrd.h"
 #include "../linuxdoom-1.10/rt_api.h"
 
 #include "palette_cs.h"
@@ -54,8 +56,12 @@ struct State
 
 	UploadRing upload;
 	Image screen;
+	const Image *shown = nullptr;	// what present drew last: s.screen or a test's image
 	VkPipeline palettePipeline = VK_NULL_HANDLE;
 	VkPipeline presentPipeline = VK_NULL_HANDLE;
+
+	bool nrdTest = false;
+	bool testFailed = false;
 };
 
 State s;
@@ -129,6 +135,8 @@ void DestroyResources()
 
 void Destroy()
 {
+	NrdTestShutdown();
+	NrdShutdown();
 	DestroyResources();
 	DestroySwapchain();
 	DestroyDevice();
@@ -160,7 +168,7 @@ void RecordPalettePass(VkCommandBuffer cmd, VkDeviceAddress screen, VkDeviceAddr
 
 // The target is cleared black and the picture drawn at 4:3 in its middle, with I_Blit's
 // integer rectangle, so the bars match the GDI path pixel for pixel.
-void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent)
+void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, const Image &source)
 {
 	VkRenderingAttachmentInfo color = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
 	color.imageView = target;
@@ -190,10 +198,11 @@ void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D exten
 		vkCmdSetViewport(cmd, 0, 1, &viewport);
 		vkCmdSetScissor(cmd, 0, 1, &scissor);
 		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.presentPipeline);
+		const int sw = (int)source.extent.width, sh = (int)source.extent.height;
 		PresentPush push = {};
-		push.srcSize = { (float)RT_SCREEN_WIDTH, (float)RT_SCREEN_HEIGHT };
-		push.prescale = { (float)std::max(1, w / RT_SCREEN_WIDTH), (float)std::max(1, h / RT_SCREEN_HEIGHT) };
-		push.srcTexture = s.screen.textureSlot;
+		push.srcSize = { (float)sw, (float)sh };
+		push.prescale = { (float)std::max(1, w / sw), (float)std::max(1, h / sh) };
+		push.srcTexture = source.textureSlot;
 		Push(cmd, push);
 		vkCmdDraw(cmd, 3, 1, 0, 0);
 	}
@@ -265,6 +274,12 @@ int RT_Init(void *hwnd, int flags)
 	s.resize = !swap.swapchain;
 	s.check = (flags & RT_INIT_CHECK) != 0;
 	s.ready = true;
+	NrdAllow(!(flags & RT_INIT_NONRD));
+	if (flags & RT_INIT_NRDTEST)
+	{
+		s.nrdTest = NrdTestInit();
+		s.testFailed = !s.nrdTest;
+	}
 
 	const uint32_t api = ctx.properties.apiVersion;
 	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s\n", ctx.properties.deviceName,
@@ -323,13 +338,16 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 	vkBeginCommandBuffer(f.cmd, &begin);
 	BindGlobals(f.cmd);
 	RecordPalettePass(f.cmd, screenAddress, paletteAddress);
+	s.shown = &s.screen;
+	if (s.nrdTest)
+		NrdTestRecord(f.cmd, s.frame, s.shown);
 
 	const VkImage target = swap.images[index];
 	ImageBarrier(f.cmd, target,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-	RecordPresentPass(f.cmd, swap.views[index], swap.extent);
+	RecordPresentPass(f.cmd, swap.views[index], swap.extent, *s.shown);
 	ImageBarrier(f.cmd, target,
 		VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 		VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -371,6 +389,13 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 	s.frame = (s.frame + 1) % kFramesInFlight;
 	if (++s.presented == kCheckFrame && s.check)
 		RunCheck(screen, palette);
+	if (s.nrdTest)
+		NrdTestAfterFrame();
+}
+
+int RT_TestResult(void)
+{
+	return s.testFailed ? -1 : s.nrdTest ? NrdTestResult() : 0;
 }
 
 int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
@@ -396,17 +421,18 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 		&& CreateBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
 		cmd = BeginOneShot();
 	bool ok = false;
+	const Image &source = s.shown ? *s.shown : s.screen;
 	if (cmd)
 	{
 		BindGlobals(cmd);
-		ImageBarrier(cmd, s.screen.image,
+		ImageBarrier(cmd, source.image,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 		ImageBarrier(cmd, target.image,
 			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-		RecordPresentPass(cmd, target.view, extent);
+		RecordPresentPass(cmd, target.view, extent, source);
 		ImageBarrier(cmd, target.image,
 			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
 			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

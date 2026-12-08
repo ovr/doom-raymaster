@@ -47,8 +47,8 @@ file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.h
 )
 
-# rt_shader(<name> <cs|vs|ps>): shaders/<name>.hlsl becomes the SPIR-V array g_<name>
-# in rt_shaders/<name>.h, which the C++ includes. Any .hlsli or .h edit rebuilds every shader.
+# rt_shader(<name> <cs|vs|ps> [dxc arguments]): shaders/<name>.hlsl becomes the SPIR-V array
+# g_<name> in rt_shaders/<name>.h, which the C++ includes. Any .hlsli or .h edit rebuilds every shader.
 function(rt_shader name stage)
 	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
 	set(out ${RT_SHADER_OUT}/${name}.h)
@@ -56,7 +56,7 @@ function(rt_shader name stage)
 		OUTPUT ${out}
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}
 		COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.3 -fvk-use-scalar-layout
-			-O3 -T ${stage}_6_6 -E main -Fh ${out} -Vn g_${name} ${src}
+			-O3 -T ${stage}_6_6 -E main -Fh ${out} -Vn g_${name} ${ARGN} ${src}
 		DEPENDS ${src} ${RT_SHADER_INCLUDES}
 		COMMENT "dxc ${name}.hlsl"
 		VERBATIM
@@ -69,3 +69,17 @@ endfunction()
 rt_shader(palette_cs cs)
 rt_shader(present_vs vs)
 rt_shader(present_ps ps)
+
+# The denoiser (rt_nrd.h): without it the rt_nrd.h stubs say no and the build stays GPL-clean.
+target_sources(doom_rt PRIVATE rt_nrd.h)
+if(DOOM_NRD)
+	add_subdirectory(${THIRD_PARTY} ${CMAKE_BINARY_DIR}/third_party)
+	message(STATUS "DOOM_NRD ON: doom.exe links NVIDIA NRD (NVIDIA RTX SDKs License) and can't be passed on as GPL software; -DDOOM_NRD=OFF builds without it")
+	target_sources(doom_rt PRIVATE rt_nrd.cpp rt_nrd_test.cpp)
+	target_link_libraries(doom_rt PRIVATE NRD)
+	target_compile_definitions(doom_rt PRIVATE DOOM_NRD)
+	list(APPEND RT_SHADER_INCLUDES ${NRD_HLSL_DIR}/NRD.hlsli ${NRD_HLSL_DIR}/NRDConfig.hlsli)
+	rt_shader(nrd_test_cs cs -I ${NRD_HLSL_DIR})
+else()
+	message(STATUS "DOOM_NRD OFF: no denoiser, doom.exe stays GPL")
+endif()
