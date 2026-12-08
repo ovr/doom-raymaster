@@ -233,6 +233,7 @@ void D_Display (void)
     static  boolean		fullscreen = false;
     static  gamestate_t		oldgamestate = -1;
     static  int			borderdrawcount;
+    static  int			markedtic = -1;
     int				nowtime;
     int				tics;
     int				wipestart;
@@ -303,7 +304,14 @@ void D_Display (void)
     if (d_view3d)
     {
 	if (d_splitview)
+	{
 	    V_SplitView (viewwindowx, viewwindowy, scaledviewwidth, viewheight);
+	    if (gametic != markedtic)
+	    {
+		R_MarkVisibleLines (&players[displayplayer]);
+		markedtic = gametic;
+	    }
+	}
 	R_RenderPlayerView (&players[displayplayer]);
     }
 

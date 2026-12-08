@@ -513,6 +513,14 @@ void R_Subsector (int num)
     count = sub->numlines;
     line = &segs[sub->firstline];
 
+    // R_MarkVisibleLines: the lines alone.
+    if (r_markonly)
+    {
+	while (count--)
+	    R_AddLine (line++);
+	return;
+    }
+
     if (frontsector->floorheight < viewz)
     {
 	floorplane = R_FindPlane (frontsector->floorheight,

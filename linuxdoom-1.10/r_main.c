@@ -82,6 +82,7 @@ fixed_t			viewcos;
 fixed_t			viewsin;
 
 fixed_t			r_frac = FRACUNIT;
+boolean			r_markonly;
 
 player_t*		viewplayer;
 
@@ -861,6 +862,25 @@ void R_SetupFrame (player_t* player)
     validcount++;
 }
 
+
+
+void R_MarkVisibleLines (player_t* player)
+{
+    // The game's view, not interpolated: what the software view sees capped.
+    viewplayer = player;
+    viewx = player->mo->x;
+    viewy = player->mo->y;
+    viewz = player->viewz;
+    viewangle = player->mo->angle + viewangleoffset;
+    viewsin = finesine[viewangle>>ANGLETOFINESHIFT];
+    viewcos = finecosine[viewangle>>ANGLETOFINESHIFT];
+
+    R_ClearClipSegs ();
+    R_ClearDrawSegs ();
+    r_markonly = true;
+    R_RenderBSPNode (numnodes-1);
+    r_markonly = false;
+}
 
 
 //

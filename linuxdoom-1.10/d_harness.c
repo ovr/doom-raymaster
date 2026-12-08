@@ -569,8 +569,25 @@ void D_HarnessFrame (void)
 
 void D_HarnessQuit (void)
 {
-    if (harness_fixedfps)
-	printf ("D_Harness: %d frames, gametic %d\n", framecount, gametic);
+    uint32_t	sum;
+    int		count;
+    int		i;
+
+    if (!harness_fixedfps)
+	return;
+    printf ("D_Harness: %d frames, gametic %d\n", framecount, gametic);
+
+    // The automap's lines, to compare the renderers' ML_MAPPED.
+    if (gamestate != GS_LEVEL)
+	return;
+    sum = count = 0;
+    for (i = 0 ; i < numlines ; i++)
+	if (lines[i].flags & ML_MAPPED)
+	{
+	    count++;
+	    sum = sum*31 + i;
+	}
+    printf ("D_Harness: %d of %d lines mapped (%08x)\n", count, numlines, sum);
 }
 
 void D_HarnessLevelLoaded (void)

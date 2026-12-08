@@ -162,6 +162,12 @@ R_AddPointToBox
 // Called by G_Drawer.
 void R_RenderPlayerView (player_t *player);
 
+// ML_MAPPED for the automap where the 3D view is not the software one (d_splitview):
+// a BSP walk from the game's view of the last tic that stores no planes, sprites
+// or columns. D_Display calls it once a tic before the split view is drawn.
+void R_MarkVisibleLines (player_t *player);
+extern boolean		r_markonly;	// set during that walk
+
 // Called by startup code.
 void R_Init (void);
 

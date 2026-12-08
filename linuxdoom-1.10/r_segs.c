@@ -38,6 +38,7 @@ rcsid[] = "$Id: r_segs.c,v 1.3 1997/01/29 20:10:19 b1 Exp $";
 
 #include "r_local.h"
 #include "r_sky.h"
+#include "d_main.h"
 
 
 // OPTIMIZE: closed two sided lines as single sided
@@ -395,7 +396,14 @@ R_StoreWallRange
     linedef = curline->linedef;
 
     // mark the segment as visible for auto map
-    linedef->flags |= ML_MAPPED;
+    // (a split view leaves it to R_MarkVisibleLines, which stops here)
+    if (!d_splitview || r_markonly)
+	linedef->flags |= ML_MAPPED;
+    if (r_markonly)
+    {
+	ds_p++;
+	return;
+    }
     
     // calculate rw_distance for scale calculation
     rw_normalangle = curline->angle + ANG90;
