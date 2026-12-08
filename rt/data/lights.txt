@@ -26,7 +26,7 @@
 # tools/wad/lights.py checks the names against the IWADs and draws review sheets.
 #
 # Scale: white lamps 6, blue and red ones 8 (their colours carry less luminance), fire walls 3-4,
-# lava 2.5, nukage 1.5, signs 2, screens 1, flames 5, projectiles 8, bursts 6. Strength is per
+# lava 2.5, nukage 3, signs 2, screens 1, flames 5, projectiles 8, bursts 6. Strength is per
 # texel: a small lamp has the strength of a big one and gives less light through its area.
 
 # --- wall lamps and light strips ----------------------------------------------------------------
@@ -44,6 +44,8 @@ wall   SPCDOOR2   6    idx=224-231
 wall   TEKBRON2   6    idx=224-231
 wall   BRICKLIT   5    lum>=190           # wall sconce: the flame, not the glow painted round it
 wall   BSTONE3    5    lum>=190
+# REDWALL1 stays out: red paint, not a lamp. Emitting, its walls wash to pink and flood E3M5
+# and E3M7, where it trims a hundred steps.
 
 # --- signs and screens ----------------------------------------------------------------------------
 wall   EXITSIGN   2    idx=168-191        # red EXIT letters
@@ -61,18 +63,18 @@ wall   FIREMAG*   3    idx=32-47,168-191  # the reds, not the rock above them
 wall   DBRAIN*    2.5  all                # lava wall (animated)
 wall   CRACKLE2   3    idx=160-165,224-231  # yellow lava cracks
 wall   CRACKLE4   3    idx=160-165,224-231
-wall   SFALL*     1.5  idx=112-127        # nukage fall (animated)
-wall   SLADRIP*   1.5  idx=112-124        # nukage drip (animated)
-wall   NUKE24     1.5  idx=112-124        # nukage at the foot of a wall
-wall   NUKEDGE1   1.5  idx=112-124
-wall   NUKEPOIS   1.5  idx=112-124
-wall   NUKESLAD   1.5  idx=112-124
+wall   SFALL*     3    idx=112-127        # nukage fall (animated)
+wall   SLADRIP*   3    idx=112-124        # nukage drip (animated)
+wall   NUKE24     3    idx=112-124        # nukage at the foot of a wall
+wall   NUKEDGE1   3    idx=112-124
+wall   NUKEPOIS   3    idx=112-124
+wall   NUKESLAD   3    idx=112-124
 
 # --- ceiling lights and glowing floors ------------------------------------------------------------
 flat   TLITE6_*   6    idx=48-75,168-191  # diamonds, red and orange dots
 flat   FLAT2      6    lum>=170           # white panels
 flat   FLAT17     6    lum>=170
-flat   CEIL1_2    6    idx=80-84          # light behind bars
+flat   CEIL1_2    6    idx=80-84          # light behind bars; DOOM 2 lays both as floors too
 flat   CEIL1_3    6    idx=80-84
 flat   CEIL3_4    6    idx=128-131        # beige panel
 flat   CEIL3_6    6    lum>=110           # tube
@@ -80,7 +82,7 @@ flat   GRNLITE1   6    idx=80-95          # row of round lamps
 flat   FLAT22     8    idx=192-207        # blue disc
 flat   FLOOR1_7   8    idx=80-82,168-183  # red panel, not its dark rim
 flat   LAVA*      2.5  all
-flat   NUKAGE*    1.5  all
+flat   NUKAGE*    3    all
 flat   RROCK02    2.5  idx=160-164        # yellow lava veins
 flat   RROCK05    2.5  idx=40-47,168-191  # red cracks that dim and glow again (RROCK05-08)
 flat   RROCK06    2.5  idx=40-47,168-191
