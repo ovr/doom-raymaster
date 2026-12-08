@@ -59,6 +59,15 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
 - `-camera <x> <y> <angle> [<z> [<pitch>]]`: on every level load the console player is put there, without telefrag and with no momentum. Map units, the angle in degrees (0 = east, counter-clockwise), z the feet (default: the floor there; higher falls). The pitch is kept in `harness_camerapitch` for freelook; nothing reads it yet.
 - `-notarget`: monsters neither see nor hear the console player (`CF_NOTARGET`, checked in `P_LookForPlayers` and `A_Look`). Without it nothing changes, demos included.
 - `-screenblocks <3..11>`: the view size for this run; `default.cfg` keeps its own.
+- `-hud 0`: no HU messages ("Picked up ...") drawn; the game state is the same. `-hud 1` is the default.
+- `-script <file>`: input played back, one command per line, `#` starts a comment. A line is `start <command>`, `tic <N> <command>` (the first frame with `gametic >= N`) or `frame <N> <command>` (the first frame with N or more frames presented before it); due commands run in file order at the start of the frame, before its tics, so a key is in the next ticcmd built. Errors are reported at load with the line number. Commands:
+  - `key down|up <name>`: a key event, posted even under `-fixedfps` (window input is still dropped). Names: `escape`, `enter`, `tab`, `space`, `backspace`, `pause`, `minus`, `equals`, `up`, `down`, `left`, `right`, `ctrl`, `shift`, `alt`, `f1`..`f12`, or one character (`a`, `1`, `,`).
+  - `use`: the use key down until one ticcmd has been built with it.
+  - `camera <x> <y> <angle> [<z> [<pitch>]]`: puts the console player there now, as `-camera` does.
+  - `capture <name>`: writes this frame to `<capture dir>/<name>.png`.
+  - `quit`: quits after this frame is presented and captured.
+
+  Pause works only outside a demo (a demo's ticcmds replace the pause button), so a pause test warps: `-warp 1 1 -skill 3 -fixedfps 35 -script pause.txt`.
 
 ## Tools and test scenes
 

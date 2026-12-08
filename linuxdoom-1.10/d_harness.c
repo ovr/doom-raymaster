@@ -4,16 +4,18 @@
 
 // The test harness. Rendering work is judged on frames that repeat byte for
 // byte: -fixedfps replaces the clock, -captureat names the frames to write,
-// -statehash proves the game itself did not change.
+// -statehash proves the game itself did not change, -script plays input.
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <math.h>
 #include <direct.h>	// not i_port.h: io.h's open and close clash with p_spec.h
 
 #include "doomdef.h"
 #include "doomstat.h"
+#include "d_main.h"
 #include "m_argv.h"
 #include "i_system.h"
 #include "i_video.h"
@@ -23,8 +25,11 @@
 
 extern int	prndindex;
 extern int	screenblocks;
+extern int	key_use;
 
 boolean		harness_fixedfps;
+boolean		harness_scriptinput;
+boolean		harness_hudmessages = true;
 double		harness_camerapitch;
 
 static int		fixedfps;
@@ -48,17 +53,51 @@ static int		framecount;
 static FILE*		statehash;
 static uint32_t		crctable[256];
 
+typedef struct
+{
+    fixed_t	x;
+    fixed_t	y;
+    fixed_t	z;
+    angle_t	angle;
+    boolean	zgiven;
+    boolean	pitchgiven;
+    double	pitch;
+} camera_t;
+
 static boolean		camera;
-static boolean		cameraz_given;
-static fixed_t		camerax;
-static fixed_t		cameray;
-static fixed_t		cameraz;
-static angle_t		cameraangle;
+static camera_t		cameraarg;
 
 static boolean		notarget;
 
 static int		screenblocks_cfg;
 static int		screenblocks_arg;
+
+// -script: one command per line, run at the start of the frame it falls due on.
+#define MAXSCRIPT	1024
+#define MAXARGS		8
+#define MAXPENDING	16
+
+typedef enum { when_start, when_tic, when_frame } when_t;
+
+typedef struct
+{
+    when_t	when;
+    int		n;
+    int		argc;
+    char*	argv[MAXARGS];
+    int		line;
+    boolean	done;
+} scriptcmd_t;
+
+static scriptcmd_t	script[MAXSCRIPT];
+static int		scriptlength;
+static char*		scriptname;
+
+static char*		pendingcaptures[MAXPENDING];
+static int		numpendingcaptures;
+static boolean		pendingquit;
+static boolean		usekeyheld;
+static int		usemaketic;
 
 
 // A number on its own, so that "-1024" is a coordinate and not an option.
@@ -136,28 +175,223 @@ static void ParseCaptures (char* list)
     capturesleft = numcaptures;
 }
 
-static void ParseCamera (int p)
+// <x> <y> <angle> [<z> [<pitch>]]; returns the count of numbers taken, 0 if too few.
+static int ParseCamera (char** argv, int argc, camera_t* cam)
 {
     double	v[5];
     int		n;
 
-    for (n = 0 ; n < 5 && p + 1 + n < myargc ; n++)
-	if (!ParseNumber (myargv[p + 1 + n], &v[n]))
+    for (n = 0 ; n < 5 && n < argc ; n++)
+	if (!ParseNumber (argv[n], &v[n]))
 	    break;
     if (n < 3)
-	I_Error ("-camera needs <x> <y> <angle> [<z> [<pitch>]]");
+	return 0;
 
-    camera = true;
-    camerax = ToFixed (v[0]);
-    cameray = ToFixed (v[1]);
-    cameraangle = ToAngle (v[2]);
+    memset (cam, 0, sizeof(*cam));
+    cam->x = ToFixed (v[0]);
+    cam->y = ToFixed (v[1]);
+    cam->angle = ToAngle (v[2]);
     if (n > 3)
     {
-	cameraz_given = true;
-	cameraz = ToFixed (v[3]);
+	cam->zgiven = true;
+	cam->z = ToFixed (v[3]);
     }
     if (n > 4)
-	harness_camerapitch = v[4];
+    {
+	cam->pitchgiven = true;
+	cam->pitch = v[4];
+    }
+    return n;
+}
+
+// Puts the console player there: not P_TeleportMove, so no telefrag, and any spot will do.
+static void PlaceCamera (camera_t* cam)
+{
+    player_t*	player;
+    mobj_t*	mo;
+
+    player = &players[consoleplayer];
+    mo = player->mo;
+    if (gamestate != GS_LEVEL || !mo)
+    {
+	printf ("D_Harness: camera ignored, no level\n");
+	return;
+    }
+
+    P_UnsetThingPosition (mo);
+    mo->x = cam->x;
+    mo->y = cam->y;
+    P_SetThingPosition (mo);
+    mo->floorz = mo->subsector->sector->floorheight;
+    mo->ceilingz = mo->subsector->sector->ceilingheight;
+    mo->z = cam->zgiven ? cam->z : mo->floorz;
+    mo->angle = cam->angle;
+    mo->momx = mo->momy = mo->momz = 0;
+
+    player->viewheight = VIEWHEIGHT;
+    player->deltaviewheight = 0;
+    player->viewz = mo->z + VIEWHEIGHT;
+}
+
+
+static const struct
+{
+    char*	name;
+    int		key;
+} keynames[] =
+{
+    {"escape", KEY_ESCAPE}, {"esc", KEY_ESCAPE}, {"enter", KEY_ENTER},
+    {"tab", KEY_TAB}, {"space", ' '}, {"backspace", KEY_BACKSPACE},
+    {"pause", KEY_PAUSE}, {"minus", KEY_MINUS}, {"equals", KEY_EQUALS},
+    {"up", KEY_UPARROW}, {"down", KEY_DOWNARROW},
+    {"left", KEY_LEFTARROW}, {"right", KEY_RIGHTARROW},
+    {"ctrl", KEY_RCTRL}, {"shift", KEY_RSHIFT}, {"alt", KEY_RALT},
+    {"f1", KEY_F1}, {"f2", KEY_F2}, {"f3", KEY_F3}, {"f4", KEY_F4},
+    {"f5", KEY_F5}, {"f6", KEY_F6}, {"f7", KEY_F7}, {"f8", KEY_F8},
+    {"f9", KEY_F9}, {"f10", KEY_F10}, {"f11", KEY_F11}, {"f12", KEY_F12},
+};
+
+// A name from the table or a single character: the DOOM key, 0 for none.
+static int KeyByName (char* name)
+{
+    int		i;
+
+    for (i = 0 ; i < sizeof(keynames)/sizeof(keynames[0]) ; i++)
+	if (!_stricmp (name, keynames[i].name))
+	    return keynames[i].key;
+    if (strlen (name) == 1 && isprint ((unsigned char) name[0]))
+	return tolower ((unsigned char) name[0]);
+    return 0;
+}
+
+// Script lines are checked at load, so that a typo fails before the run, not in it.
+static void CheckCommand (scriptcmd_t* c)
+{
+    camera_t	cam;
+    char*	cmd;
+
+    cmd = c->argv[0];
+    if (!strcmp (cmd, "key"))
+    {
+	if (c->argc != 3 || (strcmp (c->argv[1], "down") && strcmp (c->argv[1], "up"))
+	    || !KeyByName (c->argv[2]))
+	    I_Error ("%s:%d: key down|up <name>", scriptname, c->line);
+    }
+    else if (!strcmp (cmd, "use") || !strcmp (cmd, "quit"))
+    {
+	if (c->argc != 1)
+	    I_Error ("%s:%d: %s takes no arguments", scriptname, c->line, cmd);
+    }
+    else if (!strcmp (cmd, "camera"))
+    {
+	if (ParseCamera (c->argv + 1, c->argc - 1, &cam) != c->argc - 1)
+	    I_Error ("%s:%d: camera <x> <y> <angle> [<z> [<pitch>]]", scriptname, c->line);
+    }
+    else if (!strcmp (cmd, "capture"))
+    {
+	if (c->argc != 2)
+	    I_Error ("%s:%d: capture <name>", scriptname, c->line);
+    }
+    else
+	I_Error ("%s:%d: unknown command \"%s\"", scriptname, c->line, cmd);
+}
+
+static void LoadScript (char* name)
+{
+    FILE*	f;
+    char	line[512];
+    char*	tok[MAXARGS + 2];
+    char*	end;
+    int		ntok;
+    int		lineno;
+    int		first;
+    scriptcmd_t*	c;
+
+    scriptname = name;
+    f = fopen (name, "r");
+    if (!f)
+	I_Error ("-script: can't open %s", name);
+
+    for (lineno = 1 ; fgets (line, sizeof(line), f) ; lineno++)
+    {
+	if (strchr (line, '#'))
+	    *strchr (line, '#') = 0;
+	ntok = 0;
+	for (tok[ntok] = strtok (line, " \t\r\n") ; tok[ntok] ; tok[ntok] = strtok (NULL, " \t\r\n"))
+	    if (++ntok == MAXARGS + 2)
+		I_Error ("%s:%d: too many words", name, lineno);
+	if (!ntok)
+	    continue;
+	if (scriptlength == MAXSCRIPT)
+	    I_Error ("%s: more than %d commands", name, MAXSCRIPT);
+
+	c = &script[scriptlength];
+	c->line = lineno;
+	if (!strcmp (tok[0], "start"))
+	{
+	    c->when = when_start;
+	    first = 1;
+	}
+	else if (!strcmp (tok[0], "tic") || !strcmp (tok[0], "frame"))
+	{
+	    c->when = tok[0][0] == 't' ? when_tic : when_frame;
+	    if (ntok < 2 || (c->n = strtol (tok[1], &end, 10), *end) || c->n < 0)
+		I_Error ("%s:%d: %s <N> <command>", name, lineno, tok[0]);
+	    first = 2;
+	}
+	else
+	    I_Error ("%s:%d: a line starts with start, tic <N> or frame <N>", name, lineno);
+
+	if (ntok <= first)
+	    I_Error ("%s:%d: no command", name, lineno);
+	for (c->argc = 0 ; first + c->argc < ntok ; c->argc++)
+	    c->argv[c->argc] = _strdup (tok[first + c->argc]);
+	CheckCommand (c);
+	scriptlength++;
+    }
+    fclose (f);
+}
+
+// Under -fixedfps window input is dropped; the script's goes through.
+static void PostKey (evtype_t type, int key)
+{
+    event_t	event;
+
+    event.type = type;
+    event.data1 = key;
+    event.data2 = event.data3 = 0;
+    harness_scriptinput = true;
+    D_PostEvent (&event);
+    harness_scriptinput = false;
+}
+
+static void RunCommand (scriptcmd_t* c)
+{
+    camera_t	cam;
+    char*	cmd;
+
+    cmd = c->argv[0];
+    if (!strcmp (cmd, "key"))
+	PostKey (c->argv[1][0] == 'd' ? ev_keydown : ev_keyup, KeyByName (c->argv[2]));
+    else if (!strcmp (cmd, "use"))
+    {
+	PostKey (ev_keydown, key_use);
+	usekeyheld = true;
+	usemaketic = maketic;
+    }
+    else if (!strcmp (cmd, "camera"))
+    {
+	ParseCamera (c->argv + 1, c->argc - 1, &cam);
+	PlaceCamera (&cam);
+    }
+    else if (!strcmp (cmd, "capture"))
+    {
+	if (numpendingcaptures == MAXPENDING)
+	    I_Error ("%s:%d: more than %d captures in a frame", scriptname, c->line, MAXPENDING);
+	pendingcaptures[numpendingcaptures++] = c->argv[1];
+    }
+    else if (!strcmp (cmd, "quit"))
+	pendingquit = true;
 }
 
 void D_HarnessInit (void)
@@ -206,7 +440,12 @@ void D_HarnessInit (void)
 
     p = M_CheckParm ("-camera");
     if (p)
-	ParseCamera (p);
+    {
+	if (!ParseCamera (myargv + p + 1, myargc - p - 1, &cameraarg))
+	    I_Error ("-camera needs <x> <y> <angle> [<z> [<pitch>]]");
+	camera = true;
+	harness_camerapitch = cameraarg.pitch;
+    }
 
     notarget = M_CheckParm ("-notarget") != 0;
 
@@ -219,10 +458,22 @@ void D_HarnessInit (void)
 	screenblocks = screenblocks_arg = atoi (myargv[p + 1]);
     }
 
-    if (fixedfps || numcaptures || statehash || camera)
-	printf ("D_HarnessInit: fixedfps %d, %d captures in %s%s%s\n",
+    p = M_CheckParm ("-hud");
+    if (p && p < myargc - 1)
+	harness_hudmessages = atoi (myargv[p + 1]) != 0;
+
+    p = M_CheckParm ("-script");
+    if (p)
+    {
+	if (p >= myargc - 1)
+	    I_Error ("-script needs a file");
+	LoadScript (myargv[p + 1]);
+    }
+
+    if (fixedfps || numcaptures || statehash || camera || scriptlength)
+	printf ("D_HarnessInit: fixedfps %d, %d captures in %s%s%s, %d script commands\n",
 		fixedfps, numcaptures, capturedir,
-		statehash ? ", state hash" : "", camera ? ", camera" : "");
+		statehash ? ", state hash" : "", camera ? ", camera" : "", scriptlength);
 }
 
 void D_HarnessRestoreDefaults (void)
@@ -231,11 +482,45 @@ void D_HarnessRestoreDefaults (void)
 	screenblocks = screenblocks_cfg;
 }
 
+void D_HarnessFrameStart (void)
+{
+    scriptcmd_t*	c;
+    int		i;
+
+    // The use key goes up once a ticcmd has been built with it down.
+    if (usekeyheld && maketic > usemaketic)
+    {
+	PostKey (ev_keyup, key_use);
+	usekeyheld = false;
+    }
+
+    for (i = 0 ; i < scriptlength ; i++)
+    {
+	c = &script[i];
+	if (c->done)
+	    continue;
+	if (c->when == when_tic && gametic < c->n)
+	    continue;
+	if (c->when == when_frame && framecount < c->n)
+	    continue;
+	c->done = true;
+	RunCommand (c);
+    }
+}
+
 void D_HarnessFrame (void)
 {
     char	path[1100];
     capture_t*	c;
     int		i;
+
+    for (i = 0 ; i < numpendingcaptures ; i++)
+    {
+	sprintf (path, "%s/%s.png", capturedir, pendingcaptures[i]);
+	if (!I_CaptureFrame (path))
+	    I_Error ("D_HarnessFrame: can't write %s", path);
+    }
+    numpendingcaptures = 0;
 
     for (i = 0 ; i < numcaptures && capturesleft ; i++)
     {
@@ -251,35 +536,20 @@ void D_HarnessFrame (void)
 	    I_Quit ();
     }
     framecount++;
+
+    if (pendingquit)
+	I_Quit ();
 }
 
 void D_HarnessLevelLoaded (void)
 {
     player_t*	player;
-    mobj_t*	mo;
 
     player = &players[consoleplayer];
     if (notarget)
 	player->cheats |= CF_NOTARGET;
-
-    mo = player->mo;
-    if (!camera || !mo)
-	return;
-
-    // Not P_TeleportMove: no telefrag, and any spot will do.
-    P_UnsetThingPosition (mo);
-    mo->x = camerax;
-    mo->y = cameray;
-    P_SetThingPosition (mo);
-    mo->floorz = mo->subsector->sector->floorheight;
-    mo->ceilingz = mo->subsector->sector->ceilingheight;
-    mo->z = cameraz_given ? cameraz : mo->floorz;
-    mo->angle = cameraangle;
-    mo->momx = mo->momy = mo->momz = 0;
-
-    player->viewheight = VIEWHEIGHT;
-    player->deltaviewheight = 0;
-    player->viewz = mo->z + VIEWHEIGHT;
+    if (camera && player->mo)
+	PlaceCamera (&cameraarg);
 }
 
 // CRC-32 (zlib's) over the value's 4 bytes, little-endian.

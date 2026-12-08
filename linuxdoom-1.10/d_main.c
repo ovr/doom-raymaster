@@ -148,7 +148,7 @@ int 		eventtail;
 void D_PostEvent (event_t* ev)
 {
     // A -fixedfps run must repeat: a stray key or mouse move would change it.
-    if (harness_fixedfps)
+    if (harness_fixedfps && !harness_scriptinput)
 	return;
     events[eventhead] = *ev;
     eventhead = (++eventhead)&(MAXEVENTS-1);
@@ -383,8 +383,9 @@ void D_DoomLoop (void)
     while (1)
     {
 	// frame syncronous IO operations
-	I_StartFrame ();                
-	
+	I_StartFrame ();
+	D_HarnessFrameStart ();
+
 	// process one or more tics
 	if (singletics)
 	{

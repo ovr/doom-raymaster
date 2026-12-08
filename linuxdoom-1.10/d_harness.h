@@ -4,7 +4,8 @@
 
 // The test harness: repeatable runs (-fixedfps), frame captures (-capture,
 // -captureat, -captureexit), a hash of the game state per tic (-statehash),
-// a placed player (-camera), -notarget and -screenblocks. AGENTS.md lists them.
+// a placed player (-camera), -notarget, -screenblocks, -hud and scripted input
+// (-script). AGENTS.md lists them.
 
 #ifndef __D_HARNESS__
 #define __D_HARNESS__
@@ -14,13 +15,22 @@
 // -fixedfps is on: the virtual clock runs and window input is dropped.
 extern boolean	harness_fixedfps;
 
+// Set while the script posts an event: D_PostEvent keeps it under -fixedfps.
+extern boolean	harness_scriptinput;
+
+// -hud 0 clears it: no HU messages drawn.
+extern boolean	harness_hudmessages;
+
 // -camera's pitch in degrees as given, kept for freelook; nothing reads it yet.
 extern double	harness_camerapitch;
 
 // Once the config is loaded, before R_Init and M_Init.
 void D_HarnessInit (void);
 
-// After each presented frame: the captures that fall due on it.
+// At the start of every frame of D_DoomLoop: the script commands due.
+void D_HarnessFrameStart (void);
+
+// After each presented frame: the captures that fall due on it, the script's quit.
 void D_HarnessFrame (void);
 
 // After P_SetupLevel: -camera and -notarget.
