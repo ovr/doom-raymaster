@@ -22,6 +22,10 @@ add_library(doom_rt STATIC
 	rt_things.cpp
 	rt_view.h
 	rt_view.cpp
+	rt_light.h
+	rt_light.cpp
+	rt_path.h
+	rt_path.cpp
 	rt_stats.h
 	rt_stats.cpp
 	rt_device.cpp
@@ -85,6 +89,23 @@ rt_shader(shade_cs cs)
 rt_shader(things_cs cs)
 rt_shader(view_cs cs)
 rt_shader(composite_cs cs)
+rt_shader(pt_gbuffer_cs cs)
+rt_shader(pt_light_cs cs)
+rt_shader(pt_accum_cs cs)
+rt_shader(pt_resolve_cs cs)
+
+# rt/data/lights.txt built in as the string g_lights_txt; -rtlights reads another.
+set(RT_LIGHTS_TXT ${CMAKE_CURRENT_SOURCE_DIR}/data/lights.txt)
+add_custom_command(
+	OUTPUT ${RT_SHADER_OUT}/lights_txt.h
+	COMMAND ${CMAKE_COMMAND} -DIN=${RT_LIGHTS_TXT} -DOUT=${RT_SHADER_OUT}/lights_txt.h -DNAME=g_lights_txt
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	DEPENDS ${RT_LIGHTS_TXT} ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	COMMENT "lights.txt"
+	VERBATIM
+)
+target_sources(doom_rt PRIVATE ${RT_SHADER_OUT}/lights_txt.h data/lights.txt)
+set_source_files_properties(data/lights.txt PROPERTIES HEADER_FILE_ONLY ON)
 
 # The denoiser (rt_nrd.h): without it the rt_nrd.h stubs say no and the build stays GPL-clean.
 target_sources(doom_rt PRIVATE rt_nrd.h)
@@ -96,6 +117,7 @@ if(DOOM_NRD)
 	target_compile_definitions(doom_rt PRIVATE DOOM_NRD)
 	list(APPEND RT_SHADER_INCLUDES ${NRD_HLSL_DIR}/NRD.hlsli ${NRD_HLSL_DIR}/NRDConfig.hlsli)
 	rt_shader(nrd_test_cs cs -I ${NRD_HLSL_DIR})
+	rt_shader(pt_nrd_cs cs -I ${NRD_HLSL_DIR})
 else()
 	message(STATUS "DOOM_NRD OFF: no denoiser, doom.exe stays GPL")
 endif()

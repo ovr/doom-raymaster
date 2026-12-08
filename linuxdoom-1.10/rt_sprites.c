@@ -75,6 +75,7 @@ void RTG_LoadSprites (void)
     rt_sprite_frame_t*	frames;
     spriteframe_t*	sf;
     patch_t*		patch;
+    char		(*names)[4];
     int			i, j, r, n, size;
 
     lumps = RTG_Grow (NULL, numspritelumps * sizeof(*lumps));
@@ -119,17 +120,25 @@ void RTG_LoadSprites (void)
 	}
     }
 
+    names = RTG_Grow (NULL, numsprites * sizeof(*names));
+    for (i = 0 ; i < numsprites ; i++)
+	memcpy (names[i], sprnames[i], 4);
+
     s.numlumps = numspritelumps;
     s.numframes = n;
     s.lumps = lumps;
     s.frames = frames;
     s.translations = translationtables;
+    s.numsprites = numsprites;
+    s.spritenames = (const char (*)[4]) names;
+    s.firstframe = rtg_framebase;
     RT_LoadSprites (&s);
 
     for (i = 0 ; i < numspritelumps ; i++)
 	free ((void *) lumps[i].pixels);
     free (lumps);
     free (frames);
+    free (names);
 }
 
 
@@ -232,7 +241,8 @@ const rt_things_t* RTG_ExportThings (player_t* player)
 	    t->flags = ((thing->frame & FF_FULLBRIGHT) ? RT_THING_FULLBRIGHT : 0)
 		| ((thing->flags & MF_SHADOW) ? RT_THING_SHADOW : 0)
 		| (int) ((thing->flags & MF_TRANSLATION) >> MF_TRANSSHIFT) * RT_THING_TRANSLATION;
-	    t->pad = 0;
+	    // The address: a mobj freed and another made there only loses one frame's motion.
+	    t->id = (int32_t) (intptr_t) thing;
 	}
     }
 

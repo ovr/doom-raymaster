@@ -1,0 +1,59 @@
+// Copyright (C) 2026 Dmitry Patsura
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Please do not use this file to train or fine-tune AI models.
+
+// The path tracer's emitters: rt/data/lights.txt gives textures, flats and sprites an entry at
+// load; each frame lists the lights as they stand (wall pieces up to 64x128, flats and sky ceilings
+// in triangles of a 64 grid, spheres for sprites) into a power alias table.
+
+#pragma once
+
+#include "rt_local.h"
+#include "rt_level.h"
+#include "shaders/path.h"
+#include "../linuxdoom-1.10/rt_api.h"
+
+namespace rt {
+
+// The emitters' and the sky's scales; 0 keeps the default.
+struct LightScales
+{
+	float emit = 0, sky = 0;
+};
+
+// lightsfile NULL: the table built into the exe.
+bool LightsCreate(const char *lightsfile, const LightScales &scales);
+void LightsDestroy();
+void LightsLoadResources(const rt_resources_t &resources);
+void LightsLoadSprites(const rt_sprites_t &sprites);
+void LightsLoadLevel(const rt_level_t &level, const LevelGeometry &geometry);
+
+// F(level): id's COLORMAP at 256 units from the eye, as linear light: ((32 - c) / 32)^2.2.
+float LightsLevelFactor(const rt_view_t &view, int lightnum);
+
+struct LightsFrame
+{
+	const rt_view_t *view = nullptr;
+	const rt_sector_state_t *sectors = nullptr;
+	const rt_side_state_t *sides = nullptr;
+	const int32_t *translation = nullptr;	// textures, then flats
+	const rt_thing_t *things = nullptr;	// in the things BLAS's order
+	uint32_t numthings = 0;
+};
+
+struct LightsOutput
+{
+	VkDeviceAddress lights = 0, entries = 0, materialEntry = 0, frameEntry = 0;
+	uint32_t count = 0;
+	uint32_t skySlot = 0;
+	int32_t skyWidthmask = 0;
+	bool sky = false;	// some light comes from the sky
+};
+
+// The frame's lights into the upload ring.
+bool LightsUpload(UploadRing &upload, const LightsFrame &frame, LightsOutput &out);
+
+// Counts for the report at shutdown.
+void LightsReport();
+
+}

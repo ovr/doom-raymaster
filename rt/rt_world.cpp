@@ -13,6 +13,7 @@
 // palette_cs then puts the last of them into the view window; -rtcompare reads it back.
 
 #include "rt_world.h"
+#include "rt_light.h"
 #include "rt_level.h"
 #include "rt_things.h"
 
@@ -84,6 +85,7 @@ struct World
 	bool resources = false;
 	uint32_t numtextures = 0, numflats = 0;
 	std::vector<Image> images;
+	std::vector<GpuTexture> textureTable;
 	Buffer textures, colormaps, tables;
 
 	bool level = false;
@@ -110,6 +112,7 @@ struct World
 	uint64_t key = 0;
 	rt_view_t frame = {};
 	std::vector<rt_sector_state_t> sectors;
+	std::vector<rt_sector_state_t> recordedSectors;	// as the frame recorded last had them
 	std::vector<rt_side_state_t> sides;
 	std::vector<int32_t> translation;
 	std::vector<uint8_t> software;	// the software's 3D view, for -rtcompare
@@ -496,6 +499,7 @@ void WorldLoadResources(const rt_resources_t &r)
 		const GpuTexture t = { w.images[i * 2].textureSlot, w.images[i * 2 + 1].textureSlot,
 			r.textures[i].widthmask, r.textures[i].heightfixed };
 		memcpy(&table[(size_t)i * 4], &t, sizeof(t));
+		w.textureTable.push_back(t);
 	}
 	for (int32_t i = 0; i < r.numflats; i++)
 		table[(size_t)r.numtextures * 4 + i] = w.images[(size_t)r.numtextures * 2 + i].textureSlot;
@@ -524,6 +528,7 @@ void WorldLoadLevel(const rt_level_t &level)
 
 	LevelGeometry g;
 	BuildLevelGeometry(level, g);
+	LightsLoadLevel(level, g);
 	w.vertexCount = (uint32_t)g.rules.size();
 	w.triangleCount = (uint32_t)g.triSurface.size();
 	if (!UploadBuffer(w.xy, g.xy.data(), g.xy.size() * 4, 0)
@@ -615,6 +620,13 @@ void WorldSkipCompare()
 	w.fresh = false;
 }
 
+GpuTexture WorldTexture(int32_t texture)
+{
+	if (texture < 0 || (size_t)texture >= w.textureTable.size())
+		return GpuTexture{};
+	return w.textureTable[texture];
+}
+
 uint32_t WorldFlatTexture(int32_t flat)
 {
 	if (!w.resources || flat < 0 || (uint32_t)flat >= w.numflats)
@@ -639,7 +651,12 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	const VkDeviceAddress sides = upload.Push(w.sides.data(), w.sides.size() * sizeof(rt_side_state_t));
 	const VkDeviceAddress translation = upload.Push(w.translation.data(), w.translation.size() * 4);
 	const VkDeviceAddress mask = classic ? upload.Push(w.mask.data(), kScreenPixels) : 0;
-	if (!view || !sectors || !sides || !translation || (classic && !mask))
+	if (w.recordedSectors.size() != w.sectors.size())
+		w.recordedSectors = w.sectors;
+	const VkDeviceAddress prevSectors = classic ? 0
+		: upload.Push(w.recordedSectors.data(), w.recordedSectors.size() * sizeof(rt_sector_state_t));
+	w.recordedSectors = w.sectors;
+	if (!view || !sectors || !sides || !translation || (classic && !mask) || (!classic && !prevSectors))
 		return out;
 
 	// The things' AABBs first: growing their BLAS moves it, and the instances name it.
@@ -727,6 +744,10 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	out.numtextures = w.numtextures;
 	out.numflats = w.numflats;
 	out.view = &w.frame;
+	out.prevSectors = prevSectors;
+	out.sectorState = w.sectors.data();
+	out.sideState = w.sides.data();
+	out.translationState = w.translation.data();
 	if (!classic)
 		return out;
 

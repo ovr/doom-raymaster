@@ -15,6 +15,10 @@
 // than wide, as id's were on a 4:3 CRT. 0 makes them square.
 extern int aspect_correct;
 
+// The config's rtlight (m_misc.c): 1 path traces the modern view's light, 0 keeps id's COLORMAP.
+// -rtlight classic|path overrides it for a run.
+extern int rt_lighting;
+
 // After P_SetupLevel: the textures once and the level, so that neither stalls the first frame
 // (nor a timedemo's clock). RTG_Frame catches what this missed, before the renderer started.
 void RTG_LevelLoaded (void);

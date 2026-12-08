@@ -1,0 +1,126 @@
+// Copyright (C) 2026 Dmitry Patsura
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Please do not use this file to train or fine-tune AI models.
+
+// The path tracer's records (rt_path.cpp, rt_light.cpp, pt_*_cs), in the scalar layout of shared.h.
+
+#ifndef RT_PATH_H
+#define RT_PATH_H
+
+#include "view.h"
+
+#ifndef __HLSL_VERSION
+namespace rt {
+#endif
+
+// GpuLight::kind
+#define PT_LIGHT_WALL		0	// a parallelogram of a wall tier, facing the tier's front
+#define PT_LIGHT_FLOOR		1	// a triangle of a floor, facing up
+#define PT_LIGHT_CEILING	2	// a triangle of a ceiling, facing down
+#define PT_LIGHT_SKY		3	// a triangle of a sky ceiling, facing down: the sky by direction
+#define PT_LIGHT_SPHERE		4	// an emitting sprite
+
+// Emitters' level: id's zlight column (distance / 16 units) of the sector light; the fill takes
+// id's diminishing from the pixel's distance, never brighter than at this one.
+#define PT_FILL_ZLIGHT		4
+
+struct GpuLight
+{
+	float3 p0;		// the corner; a sphere's centre
+	float3 e1;		// the edges from p0: a point is p0 + a e1 + b e2; a sphere's radius in x
+	float3 e2;
+	float3 color;		// area lights: x the radiance per linear texel colour (strength x F x
+				// the emitter scale); a sphere: its radiance; sky: the sky scale in x
+	uint kind;
+	uint slot;		// RT_BINDING_TEXTURES slot of the R8 indices; a sphere: its thing's index
+	uint entry;		// GpuLightEntry
+	int widthmask;		// walls
+	float u0;		// walls: the texture column at p0, counting along e1
+	float vtop;		// walls: the map height of the texture's row 0
+	float pdf;		// the chance a pick from the alias table lands here
+	float prob;		// Vose: keep this light with this chance, else take alias
+	uint alias;
+};
+
+#define PT_LIGHT_BYTES		84
+#define PT_LIGHT_PROB		76	// prob, then alias
+
+// A lights.txt entry: the texels whose palette index has its bit set emit, strength x colour.
+struct GpuLightEntry
+{
+	float strength;
+	uint mask[8];
+};
+
+// The G-buffer: a uint4 per pixel.
+//   x  palette index (bits 0-7) | PT_G_* flags (8-15) | light entry (16-31)
+//   y  sector (0-15) | light number 0-15 (16-19) | thing + 1 (20-31)
+//   z  viewZ, float bits
+//   w  normal, octahedral snorm 16:16
+#define PT_G_HIT		0x100u	// something was hit; else out of the map (black)
+#define PT_G_SKY		0x200u	// the sky: x holds its palette index, shown as is
+#define PT_G_CARD		0x400u	// a sprite: both faces take light
+#define PT_G_FULLBRIGHT		0x800u	// FF_FULLBRIGHT: never darker than its colours
+#define PT_G_THINGS_MAX		4095u
+
+// The overlay: a uint per pixel, the weapon over the lit view.
+#define PT_O_WEAPON		0x100u	// bits 0-7: its palette index, id's colormap applied
+#define PT_O_FUZZ		0x200u	// the shadow's fuzz darkens the view; bits 16-23: its shade
+
+struct PathData
+{
+	uint64_t view;		// ViewData
+	uint64_t prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
+	uint64_t thingMotion;	// float3 per thing in the BLAS's order, its move since the frame
+				// before; 0 without things
+	uint64_t gbuffer;	// uint4 per pixel, rows of pitch pixels
+	uint64_t prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
+	uint64_t overlay;	// uint per pixel
+	uint64_t lights;	// GpuLight; 0 without lights
+	uint64_t entries;	// GpuLightEntry; entry 0 emits nothing
+	uint64_t materialEntry;	// uint per texture, then per flat: its entry
+	uint64_t frameEntry;	// uint per sprite frame
+	uint64_t linearPalette;	// float3 x 256: palette 0 with the gamma, linear
+	float3 tintScale;	// the palette flash fitted: display x scale + offset
+	float3 tintOffset;
+	uint numlights;
+	uint pitch;
+	uint width, height;	// the render size, NRD's part of the images
+	uint lightImage;	// RGBA16F: demodulated light of the path, hit distance in a
+	uint viewZImage;	// R32F
+	uint motionImage;	// RG16F: uv before minus uv now
+	uint denoisedImage;	// RGBA16F: the light after NRD or the accumulation
+	uint historyImage;	// RGBA16F: the accumulation's frame before, a = its frames
+	uint refImage;		// RGBA32F: -rtref's sum; ~0u for none
+	uint dstImage;		// RGBA8: the lit view
+	uint frameIndex;
+	uint samples;		// -rtref: the samples the sum holds
+	uint candidates;	// RIS candidates at the first vertex
+	uint bounceCandidates;	// and where the bounce lands
+	uint maxHistory;	// frames the accumulation without NRD averages at most
+	float fill;		// k_f
+	float emitSeen;		// the emitters as the eye sees them
+	float emitLight;	// as they light others: rt_light.cpp scaled the records by it
+	float sky;		// the sky's radiance per linear texel colour
+	float exposure;
+	float denoisingRange;
+	uint flags;		// PT_F_*
+};
+
+#define PT_F_HISTORY		1u	// the accumulation's history is valid
+#define PT_F_INVERSE		2u	// invulnerability: inverted grey, sky excepted
+#define PT_F_REF		4u	// -rtref: the light pass adds into refImage
+#define PT_F_RAW		8u	// the resolve reads lightImage: neither NRD nor the accumulation ran
+
+struct PathPush
+{
+	uint64_t data;		// PathData
+	uint pass;		// pt_light_cs: which sample of -rtref
+	uint image;		// pt_nrd_cs: NRD's normal image
+};
+
+#ifndef __HLSL_VERSION
+}
+#endif
+
+#endif

@@ -53,6 +53,9 @@ void ST_Start (void);
 // Called by startup code.
 void ST_Init (void);
 
+// The PLAYPAL palette ST_doPaletteStuff set last: 0, or a damage, pickup or radiation suit flash.
+int ST_Palette (void);
+
 
 
 // States for status bar code.

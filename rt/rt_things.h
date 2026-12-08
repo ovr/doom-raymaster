@@ -29,6 +29,8 @@ struct ThingsFrustum
 	float planes[4][3];
 };
 void ThingsSetFrustum(const ThingsFrustum *frustum);
+// The path tracer: every thing goes into the BLAS, so things out of sight still cast shadows.
+void ThingsKeepAll(bool all);
 
 // After the frame's fence: fills the slot's AABBs with the things in front of the view.
 // The things BLAS address for the TLAS, 0 when there are none.
@@ -40,7 +42,9 @@ uint32_t ThingsInBlas();
 struct ThingsInputs
 {
 	VkDeviceAddress things = 0, frames = 0, lumps = 0, translations = 0, psprites = 0;
+	VkDeviceAddress motion = 0;	// float3 per thing: its move since the frame recorded before
 	uint32_t numthings = 0;
+	const rt_thing_t *list = nullptr;	// the things on the CPU, in the BLAS's order
 };
 bool ThingsUpload(UploadRing &upload, ThingsInputs &out);
 // things_cs: trace is this frame's TracePush in the upload ring; out gets the finished view.

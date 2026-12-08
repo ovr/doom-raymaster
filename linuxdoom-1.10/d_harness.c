@@ -582,6 +582,22 @@ void D_HarnessFrame (void)
 	I_Quit ();
 }
 
+boolean D_HarnessCaptureDue (void)
+{
+    capture_t*	c;
+    int		i;
+
+    if (numpendingcaptures)
+	return true;
+    for (i = 0 ; i < numcaptures && capturesleft ; i++)
+    {
+	c = &captures[i];
+	if (!c->done && (c->tic ? gametic >= c->n : framecount == c->n))
+	    return true;
+    }
+    return false;
+}
+
 void D_HarnessQuit (void)
 {
     uint32_t	sum;

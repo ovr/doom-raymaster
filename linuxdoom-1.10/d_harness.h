@@ -33,6 +33,9 @@ void D_HarnessFrameStart (void);
 // After each presented frame: the captures that fall due on it, the script's quit.
 void D_HarnessFrame (void);
 
+// Before the frame is drawn: D_HarnessFrame will capture it.
+boolean D_HarnessCaptureDue (void);
+
 // After P_SetupLevel: -camera and -notarget.
 void D_HarnessLevelLoaded (void);
 

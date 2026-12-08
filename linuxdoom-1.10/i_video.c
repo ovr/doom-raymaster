@@ -46,6 +46,7 @@
 
 #ifdef DOOM_RT
 #include "rt_api.h"
+#include "rt_game.h"
 #else
 // Without the Vulkan renderer win_rt stays false and these are never reached.
 #define RT_Resize(w, h)
@@ -667,6 +668,47 @@ static void I_InitRenderSize (void)
     RT_SetRenderSize (w, h, monitor.rcMonitor.right - monitor.rcMonitor.left,
 		      monitor.rcMonitor.bottom - monitor.rcMonitor.top);
 }
+
+static float I_FloatParm (char* name)
+{
+    int		p;
+
+    p = M_CheckParm (name);
+    if (p && (p == myargc-1 || atof (myargv[p+1]) <= 0))
+	I_Error ("I_InitGraphics: %s <a number above 0>", name);
+    return p ? (float) atof (myargv[p+1]) : 0.0f;
+}
+
+// -rtlight classic|path (else the config's rtlight), -rtref N, -rtlights <file> and the scales.
+static void I_InitPathOptions (void)
+{
+    rt_path_options_t	o;
+    int			p;
+
+    memset (&o, 0, sizeof(o));
+    o.lighting = rt_lighting ? RT_LIGHT_PATH : RT_LIGHT_CLASSIC;
+    p = M_CheckParm ("-rtlight");
+    if (p && p < myargc-1 && !strcmp (myargv[p+1], "classic"))
+	o.lighting = RT_LIGHT_CLASSIC;
+    else if (p && p < myargc-1 && !strcmp (myargv[p+1], "path"))
+	o.lighting = RT_LIGHT_PATH;
+    else if (p)
+	I_Error ("I_InitGraphics: -rtlight classic|path");
+    p = M_CheckParm ("-rtref");
+    if (p && (p == myargc-1 || atoi (myargv[p+1]) < 1 || atoi (myargv[p+1]) > 65536))
+	I_Error ("I_InitGraphics: -rtref <samples, 1 to 65536>");
+    o.refsamples = p ? atoi (myargv[p+1]) : 0;
+    if (!o.refsamples && M_CheckParm ("-rtcalib"))
+	o.refsamples = 32;
+    p = M_CheckParm ("-rtlights");
+    if (p && p == myargc-1)
+	I_Error ("I_InitGraphics: -rtlights <file>");
+    o.lightsfile = p ? myargv[p+1] : NULL;
+    o.fill = I_FloatParm ("-rtfill");
+    o.emit = I_FloatParm ("-rtemit");
+    o.sky = I_FloatParm ("-rtsky");
+    RT_SetPathOptions (&o);
+}
 #endif
 
 
@@ -733,6 +775,7 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NONRD;
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
+    I_InitPathOptions ();
     win_rt = RT_Init (win_hwnd, flags) != 0;
     // The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
     // software view draw into screens[0] under it, to compare with.

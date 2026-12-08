@@ -11,6 +11,8 @@
 #include "things_cs.h"
 
 #include <algorithm>
+#include <array>
+#include <unordered_map>
 #include <cmath>
 #include <cstring>
 
@@ -43,8 +45,10 @@ struct Things
 
 	bool given = false;
 	std::vector<rt_thing_t> all, visible;	// visible: in front of the view, in the BLAS
-	bool frustumSet = false;
+	bool frustumSet = false, keepAll = false;
 	ThingsFrustum frustum = {};
+	std::unordered_map<int32_t, std::array<float, 3>> last;	// by mobj, as the frame recorded before had it
+	std::vector<std::array<float, 3>> motion;
 	rt_psprite_t psprites[2] = {};
 
 	uint32_t capacity = 0;
@@ -324,6 +328,11 @@ bool ThingsShown()
 	return th.sprites && th.given;
 }
 
+void ThingsKeepAll(bool all)
+{
+	th.keepAll = all;
+}
+
 void ThingsSetFrustum(const ThingsFrustum *frustum)
 {
 	th.frustumSet = frustum != nullptr;
@@ -363,7 +372,7 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 			continue;
 		if (th.frustumSet)
 		{
-			if (InFrustum(t))
+			if (th.keepAll || InFrustum(t))
 				th.visible.push_back(t);
 			continue;
 		}
@@ -431,6 +440,28 @@ bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 	out.translations = th.translations.address;
 	out.psprites = psprites;
 	out.numthings = (uint32_t)th.visible.size();
+	out.list = th.visible.data();
+
+	// A teleport or a new level jumps: no motion rather than a streak.
+	th.motion.assign(th.visible.size(), { 0, 0, 0 });
+	for (size_t i = 0; i < th.visible.size(); i++)
+	{
+		const rt_thing_t &t = th.visible[i];
+		const auto it = th.last.find(t.id);
+		const std::array<float, 3> now = { (float)(t.x / 65536.0), (float)(t.y / 65536.0), (float)(t.z / 65536.0) };
+		if (it != th.last.end() && std::abs(now[0] - it->second[0]) + std::abs(now[1] - it->second[1])
+				+ std::abs(now[2] - it->second[2]) < 64)
+			th.motion[i] = { now[0] - it->second[0], now[1] - it->second[1], now[2] - it->second[2] };
+	}
+	th.last.clear();
+	for (const rt_thing_t &t : th.all)
+		th.last[t.id] = { (float)(t.x / 65536.0), (float)(t.y / 65536.0), (float)(t.z / 65536.0) };
+	if (!th.motion.empty())
+	{
+		out.motion = upload.Push(th.motion.data(), th.motion.size() * sizeof(th.motion[0]));
+		if (!out.motion)
+			return false;
+	}
 	return true;
 }
 

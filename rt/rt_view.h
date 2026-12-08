@@ -31,9 +31,10 @@ const rt_screen_t &ViewScreen();
 
 // Before the world records: this frame's camera and the things' frustum from it.
 void ViewPrepare(const Layout &layout);
-// view_cs into the view image when the world recorded this frame: false when it did not.
+// view_cs, or the path tracer (rt_path.h), into the view image when the world recorded this
+// frame: false when it did not. frame: the slot in flight; serial counts the frames recorded.
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
-	const Layout &layout);
+	const Layout &layout, uint32_t frame, uint64_t serial);
 
 struct CompositeInput
 {

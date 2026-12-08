@@ -22,11 +22,15 @@
 #include "w_wad.h"
 #include "z_zone.h"
 
+#include "d_harness.h"
 #include "g_game.h"
+#include "st_stuff.h"
 #include "rt_game.h"
 
 // The config's aspect_correct: id's pixels 1.2 times taller than wide, as a 4:3 CRT showed them.
 int		aspect_correct = 1;
+// The config's rtlight: the modern view path traced (1) or lit by id's COLORMAP (0).
+int		rt_lighting = 1;
 
 #ifdef DOOM_RT
 
@@ -131,7 +135,16 @@ static void RTG_LoadResources (void)
     rt_texture_t*	tex;
     byte*		flats;
     byte*		pixels;
+    char		(*texturenames)[8];
+    char		(*flatnames)[8];
     int			i, col, lump, len, mask;
+
+    texturenames = RTG_Alloc (NULL, numtextures * sizeof(*texturenames));
+    flatnames = RTG_Alloc (NULL, numflats * sizeof(*flatnames));
+    for (i = 0 ; i < numtextures ; i++)
+	strncpy (texturenames[i], textures[i]->name, 8);
+    for (i = 0 ; i < numflats ; i++)
+	strncpy (flatnames[i], lumpinfo[firstflat + i].name, 8);
 
     tex = RTG_Alloc (NULL, numtextures * sizeof(*tex));
     for (i = 0 ; i < numtextures ; i++)
@@ -170,6 +183,11 @@ static void RTG_LoadResources (void)
     r.finesine = finesine;
     r.finetangent = finetangent;
     r.tantoangle = tantoangle;
+    r.texturenames = (const char (*)[8]) texturenames;
+    r.flatnames = (const char (*)[8]) flatnames;
+    lump = W_GetNumForName ("PLAYPAL");
+    r.playpal = W_CacheLumpNum (lump, PU_CACHE);
+    r.numpalettes = W_LumpLength (lump) / 768;
     RT_LoadResources (&r);
 
     for (i = 0 ; i < numtextures ; i++)
@@ -179,6 +197,8 @@ static void RTG_LoadResources (void)
     }
     free (tex);
     free (flats);
+    free (texturenames);
+    free (flatnames);
 }
 
 
@@ -312,6 +332,76 @@ static void RTG_Coverage (int p)
 }
 
 
+// -rtcalib: a probe per sector at eye height, in the middle of its largest subsector; then quit.
+static void RTG_Calibrate (void)
+{
+    rt_probe_t*	probes;
+    fixed_t*	best;
+    int*	pick;
+    fixed_t	x0, y0, x1, y1, area;
+    int64_t	sx, sy;
+    sector_t*	sec;
+    seg_t*	seg;
+    int		i, j, s, n;
+
+    best = RTG_Alloc (NULL, numsectors * sizeof(*best));
+    pick = RTG_Alloc (NULL, numsectors * sizeof(*pick));
+    for (i = 0 ; i < numsectors ; i++)
+    {
+	best[i] = -1;
+	pick[i] = -1;
+    }
+    for (i = 0 ; i < numsubsectors ; i++)
+    {
+	x0 = y0 = MAXINT;
+	x1 = y1 = MININT;
+	for (j = 0 ; j < subsectors[i].numlines ; j++)
+	{
+	    seg = &segs[subsectors[i].firstline + j];
+	    x0 = seg->v1->x < x0 ? seg->v1->x : x0;
+	    y0 = seg->v1->y < y0 ? seg->v1->y : y0;
+	    x1 = seg->v1->x > x1 ? seg->v1->x : x1;
+	    y1 = seg->v1->y > y1 ? seg->v1->y : y1;
+	}
+	area = ((x1 - x0) >> FRACBITS) * ((y1 - y0) >> FRACBITS);
+	s = (int) (subsectors[i].sector - sectors);
+	if (subsectors[i].numlines >= 3 && area > best[s])
+	{
+	    best[s] = area;
+	    pick[s] = i;
+	}
+    }
+
+    probes = RTG_Alloc (NULL, numsectors * sizeof(*probes));
+    for (i = n = 0 ; i < numsectors ; i++)
+    {
+	sec = &sectors[i];
+	if (pick[i] < 0 || sec->ceilingheight - sec->floorheight < 24*FRACUNIT)
+	    continue;
+	sx = sy = 0;
+	for (j = 0 ; j < subsectors[pick[i]].numlines ; j++)
+	{
+	    seg = &segs[subsectors[pick[i]].firstline + j];
+	    sx += seg->v1->x;
+	    sy += seg->v1->y;
+	}
+	probes[n].x = (int32_t) (sx / subsectors[pick[i]].numlines);
+	probes[n].y = (int32_t) (sy / subsectors[pick[i]].numlines);
+	if (R_PointInSubsector (probes[n].x, probes[n].y)->sector != sec)
+	    continue;
+	probes[n].z = sec->floorheight + 41*FRACUNIT;
+	if (probes[n].z > sec->ceilingheight - 4*FRACUNIT)
+	    probes[n].z = (sec->floorheight + sec->ceilingheight) / 2;
+	probes[n].sector = i;
+	n++;
+    }
+    RT_Calibrate (&rtg_frame, probes, n);
+    free (probes);
+    free (best);
+    free (pick);
+    I_Quit ();
+}
+
 // A new P_SetupLevel gives new arrays or another map; the same map again needs nothing.
 static void RTG_CheckLevel (void)
 {
@@ -376,8 +466,12 @@ static void RTG_ExportView (rt_view_t* view, player_t* player)
 static void RTG_ExportScreen (void)
 {
     static int		borderflat = -2;
+    static uint32_t	basepalette[256];
+    static int64_t	lasttime;
     rt_screen_t		screen;
-    int			lump;
+    byte*		playpal;
+    int64_t		now;
+    int			lump, i;
 
     if (borderflat == -2)
     {
@@ -385,11 +479,22 @@ static void RTG_ExportScreen (void)
 	lump = W_CheckNumForName (gamemode == commercial ? "GRNROCK" : "FLOOR7_2");
 	borderflat = lump >= firstflat && lump < firstflat + numflats ? lump - firstflat : -1;
     }
+    // Palette 0 through the gamma, as I_SetPalette gives it: the path tracer's albedo.
+    playpal = W_CacheLumpName ("PLAYPAL", PU_CACHE);
+    for (i = 0 ; i < 256 ; i++)
+	basepalette[i] = (uint32_t) gammatable[usegamma][playpal[i*3]] << 16
+	    | (uint32_t) gammatable[usegamma][playpal[i*3+1]] << 8 | gammatable[usegamma][playpal[i*3+2]];
+    now = I_GetTimeFixed ();
     screen.pitch = lookpitch;
     screen.aspectcorrect = aspect_correct != 0;
     screen.statusbar = gamestate == GS_LEVEL && (viewheight != SCREENHEIGHT || automapactive);
     screen.bordered = gamestate == GS_LEVEL && !automapactive && scaledviewwidth != SCREENWIDTH;
     screen.borderflat = borderflat;
+    screen.palette = gamestate == GS_LEVEL ? ST_Palette () : 0;
+    screen.basepalette = basepalette;
+    screen.frametics = lasttime && now > lasttime ? (int32_t) (now - lasttime < 8*FRACUNIT ? now - lasttime : 8*FRACUNIT) : 0;
+    screen.capture = D_HarnessCaptureDue ();
+    lasttime = now;
     RT_SetScreen (&screen);
 }
 
@@ -465,6 +570,10 @@ void RTG_Frame (boolean viewdrawn)
     rtg_frame.screen = screens[0];
     rtg_frame.things = RTG_WorldOnly () ? NULL : RTG_ExportThings (&players[displayplayer]);
     RT_SetFrame (&rtg_frame);
+
+    // A second into the level: doors and lights have settled into their first state.
+    if (gamestate == GS_LEVEL && leveltime >= TICRATE && M_CheckParm ("-rtcalib"))
+	RTG_Calibrate ();
 }
 
 boolean RTG_WorldOnly (void)

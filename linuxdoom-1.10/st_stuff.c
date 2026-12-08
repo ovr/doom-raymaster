@@ -997,6 +997,11 @@ void ST_Ticker (void)
 
 static int st_palette = 0;
 
+int ST_Palette (void)
+{
+    return st_palette > 0 ? st_palette : 0;
+}
+
 void ST_doPaletteStuff(void)
 {
 

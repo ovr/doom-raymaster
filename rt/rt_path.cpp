@@ -1,0 +1,437 @@
+// Copyright (C) 2026 Dmitry Patsura
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Please do not use this file to train or fine-tune AI models.
+
+// The path tracer's passes (rt_path.h).
+
+#include "rt_path.h"
+#include "rt_light.h"
+#include "rt_nrd.h"
+#include "rt_stats.h"
+
+#include "pt_gbuffer_cs.h"
+#include "pt_light_cs.h"
+#include "pt_accum_cs.h"
+#include "pt_resolve_cs.h"
+#ifdef DOOM_NRD
+#include "pt_nrd_cs.h"
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+namespace rt {
+
+static_assert(sizeof(GpuLight) == PT_LIGHT_BYTES && offsetof(GpuLight, prob) == PT_LIGHT_PROB);
+static_assert(sizeof(GpuLightEntry) == 36);
+
+namespace {
+
+// Tuned on E1M1, E1M3, E3M6, E4M7 and MAP01 against the classic look (-rtcalib).
+constexpr float kDefaultFill = 0.75f;
+constexpr float kDefaultEmitSeen = 0.35f;
+constexpr float kExposure = 1.0f;
+constexpr uint32_t kCandidates = 8, kBounceCandidates = 4;
+constexpr uint32_t kMaxHistory = 16;
+constexpr float kCut = 128.0f;		// a camera jump this far restarts the history
+constexpr float kNear = 1.0f, kFar = 65536.0f;
+
+struct Path
+{
+	rt_path_options_t options = { RT_LIGHT_PATH, 0, nullptr, 0, 0, 0 };
+	bool created = false, nrd = false;
+	PathCalibration calibration = PathCalibration::Off;
+	VkExtent2D maxSize = {};
+	VkPipeline gbuffer = VK_NULL_HANDLE, light = VK_NULL_HANDLE, accum = VK_NULL_HANDLE;
+	VkPipeline resolve = VK_NULL_HANDLE, nrdPack = VK_NULL_HANDLE;
+	Image lightImage, viewZ, motion, normal, denoised, history[2], ref;
+	Buffer gbuffers[2], overlay;
+	uint32_t current = 0;
+	uint64_t lastSerial = ~0ull;
+	bool restart = true;
+	ViewCamera last = {};
+	uint32_t frameIndex = 0;
+
+	int32_t numpalettes = 0;
+	float tint[32][6] = {};		// per PLAYPAL palette: scale rgb, offset rgb
+	float linear0[256 * 3] = {};	// palette 0 without the gamma, when the game gave none
+
+	uint64_t frames = 0, refFrames = 0, restarts = 0;
+};
+
+Path p;
+
+bool CreateStorage(Image &img, VkFormat format, VkExtent2D size)
+{
+	VkFormatProperties properties = {};
+	vkGetPhysicalDeviceFormatProperties(ctx.physical, format, &properties);
+	if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+	{
+		printf("RT path: the GPU can't store format %d\n", (int)format);
+		return false;
+	}
+	return CreateImage(img, format, size, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT
+		| VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) && BindImage(img);
+}
+
+float Dot(float3 a, float3 b)
+{
+	return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// LH view space (+x right, +y up, +z ahead), column-major.
+void ViewMatrix(const ViewCamera &c, float m[16])
+{
+	memset(m, 0, 16 * sizeof(float));
+	const float3 rows[3] = { c.right, c.up, c.forward };
+	for (int row = 0; row < 3; row++)
+	{
+		m[0 * 4 + row] = rows[row].x;
+		m[1 * 4 + row] = rows[row].y;
+		m[2 * 4 + row] = rows[row].z;
+		m[3 * 4 + row] = -Dot(rows[row], c.origin);
+	}
+	m[15] = 1.0f;
+}
+
+// D3D's projection for the camera's off-centre pinhole, z in [0, 1].
+void ClipMatrix(const ViewCamera &c, VkExtent2D size, float m[16])
+{
+	memset(m, 0, 16 * sizeof(float));
+	const float w = (float)size.width, h = (float)size.height;
+	m[0] = 2.0f * c.focal.x / w;
+	m[5] = 2.0f * c.focal.y / h;
+	m[8] = 2.0f * c.center.x / w - 1.0f;
+	m[9] = 1.0f - 2.0f * c.center.y / h;
+	m[10] = kFar / (kFar - kNear);
+	m[11] = 1.0f;
+	m[14] = -kNear * kFar / (kFar - kNear);
+}
+
+void Dispatch(VkCommandBuffer cmd, VkPipeline pipeline, VkDeviceAddress data, uint32_t w, uint32_t h,
+	uint32_t pass = 0, uint32_t image = 0)
+{
+	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+	Push(cmd, PathPush{ data, pass, image });
+	vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+}
+
+void ComputeBarrier(VkCommandBuffer cmd)
+{
+	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
+}
+
+}
+
+void PathSetOptions(const rt_path_options_t &options)
+{
+	p.options = options;
+}
+
+bool PathOn()
+{
+	return p.created && p.calibration != PathCalibration::Classic;
+}
+
+bool PathCreate(VkExtent2D maxSize)
+{
+	if (p.options.lighting != RT_LIGHT_PATH)
+		return false;
+	LightScales scales;
+	scales.emit = p.options.emit;
+	scales.sky = p.options.sky;
+	if (!LightsCreate(p.options.lightsfile, scales))
+		return false;
+	p.maxSize = maxSize;
+	const bool ref = p.options.refsamples > 0;
+	p.nrd = !ref && NrdInit(maxSize.width, maxSize.height);
+
+	const VkDeviceSize pixels = (VkDeviceSize)maxSize.width * maxSize.height;
+	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
+		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize)
+		&& CreateStorage(p.motion, VK_FORMAT_R16G16_SFLOAT, maxSize)
+		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
+		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu)
+		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu);
+	if (ok && p.nrd)
+		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize);
+	if (ok && !p.nrd && !ref)
+		ok = CreateStorage(p.history[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
+			&& CreateStorage(p.history[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
+			&& CreateBuffer(p.gbuffers[1], pixels * 16, usage, Memory::Gpu);
+	if (ok && ref)
+		ok = CreateStorage(p.ref, VK_FORMAT_R32G32B32A32_SFLOAT, maxSize);
+
+	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
+	if (cmd)
+	{
+		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.denoised, &p.normal, &p.history[0], &p.history[1], &p.ref })
+			if (img->image)
+				ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+					VK_IMAGE_LAYOUT_GENERAL);
+		ok = EndOneShot(cmd);
+	}
+	if (ok)
+	{
+		p.gbuffer = CreateComputePipeline(RT_SPIRV(pt_gbuffer_cs));
+		p.light = CreateComputePipeline(RT_SPIRV(pt_light_cs));
+		p.accum = CreateComputePipeline(RT_SPIRV(pt_accum_cs));
+		p.resolve = CreateComputePipeline(RT_SPIRV(pt_resolve_cs));
+#ifdef DOOM_NRD
+		if (p.nrd)
+			p.nrdPack = CreateComputePipeline(RT_SPIRV(pt_nrd_cs));
+#endif
+		ok = p.gbuffer && p.light && p.accum && p.resolve && (!p.nrd || p.nrdPack);
+	}
+	if (!ok)
+	{
+		printf("RT path: setting up failed; the modern view keeps id's lighting\n");
+		PathDestroy();
+		return false;
+	}
+	p.created = true;
+	printf("RT path: %s, %ux%u at most%s\n", p.nrd ? "NRD ReLAX" : ref ? "no denoiser (-rtref)" : "own accumulation",
+		maxSize.width, maxSize.height, ref ? "" : "");
+	fflush(stdout);
+	return true;
+}
+
+void PathDestroy()
+{
+	if (ctx.device)
+	{
+		for (VkPipeline pipeline : { p.gbuffer, p.light, p.accum, p.resolve, p.nrdPack })
+			if (pipeline)
+				vkDestroyPipeline(ctx.device, pipeline, nullptr);
+		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.normal, &p.denoised, &p.history[0], &p.history[1], &p.ref })
+			DestroyImage(*img);
+		for (Buffer *b : { &p.gbuffers[0], &p.gbuffers[1], &p.overlay })
+			DestroyBuffer(*b);
+	}
+	LightsDestroy();
+	const rt_path_options_t options = p.options;
+	p = Path();
+	p.options = options;
+}
+
+void PathLoadResources(const rt_resources_t &r)
+{
+	if (!p.created || !r.playpal)
+		return;
+	LightsLoadResources(r);
+	for (int i = 0; i < 768; i++)
+		p.linear0[i] = std::pow(r.playpal[i] / 255.0f, 2.2f);
+	// A flash palette is palette 0 blended toward a colour: per channel, k = a x p0 + b.
+	p.numpalettes = std::min(r.numpalettes, 32);
+	for (int k = 0; k < p.numpalettes; k++)
+		for (int c = 0; c < 3; c++)
+		{
+			double sx = 0, sy = 0, sxx = 0, sxy = 0;
+			for (int i = 0; i < 256; i++)
+			{
+				const double x = r.playpal[i * 3 + c] / 255.0, y = r.playpal[k * 768 + i * 3 + c] / 255.0;
+				sx += x;
+				sy += y;
+				sxx += x * x;
+				sxy += x * y;
+			}
+			const double a = (256 * sxy - sx * sy) / std::max(256 * sxx - sx * sx, 1e-9);
+			p.tint[k][c] = (float)a;
+			p.tint[k][3 + c] = (float)((sy - a * sx) / 256);
+		}
+}
+
+void PathLoadSprites(const rt_sprites_t &sprites)
+{
+	if (p.created)
+		LightsLoadSprites(sprites);
+}
+
+void PathLevelLoaded()
+{
+	p.restart = true;
+}
+
+bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
+{
+	if (!p.created || !f.view || !f.world || !f.screen || !f.things || !f.dst)
+		return false;
+	const ViewData &vd = *f.view;
+	const rt_screen_t &screen = *f.screen;
+	const uint32_t w = std::min(f.size.width, p.maxSize.width), h = std::min(f.size.height, p.maxSize.height);
+
+	LightsFrame lf;
+	lf.view = f.world->view;
+	lf.sectors = f.world->sectorState;
+	lf.sides = f.world->sideState;
+	lf.translation = f.world->translationState;
+	lf.things = f.things->list;
+	lf.numthings = f.things->numthings;
+	LightsOutput lights;
+	if (!LightsUpload(upload, lf, lights))
+		return false;
+
+	float linear[256 * 3];
+	if (screen.basepalette)
+		for (int i = 0; i < 256; i++)
+			for (int c = 0; c < 3; c++)
+				linear[i * 3 + c] = std::pow(((screen.basepalette[i] >> (16 - 8 * c)) & 0xff) / 255.0f, 2.2f);
+	else
+		memcpy(linear, p.linear0, sizeof(linear));
+	const VkDeviceAddress linearAddress = upload.Push(linear, sizeof(linear));
+
+	const float dx = vd.camera.origin.x - p.last.origin.x, dy = vd.camera.origin.y - p.last.origin.y,
+		dz = vd.camera.origin.z - p.last.origin.z;
+	const bool restart = p.restart || f.serial != p.lastSerial + 1 || dx * dx + dy * dy + dz * dz > kCut * kCut;
+	p.restart = false;
+	p.lastSerial = f.serial;
+	p.last = vd.camera;
+	p.restarts += restart;
+
+	const bool refRun = p.options.refsamples > 0;
+	const bool ref = refRun && (screen.capture || p.calibration == PathCalibration::Path);
+	const bool accumulate = !refRun && !p.nrd;
+	if (accumulate)
+		p.current ^= 1;
+	const uint32_t cur = p.current, prev = cur ^ 1;
+
+	PathData pd = {};
+	pd.view = f.viewData;
+	pd.prevSectors = f.world->prevSectors;
+	pd.thingMotion = f.things->motion;
+	pd.gbuffer = p.gbuffers[accumulate ? cur : 0].address;
+	pd.prevGbuffer = accumulate ? p.gbuffers[prev].address : 0;
+	pd.overlay = p.overlay.address;
+	pd.lights = lights.lights;
+	pd.entries = lights.entries;
+	pd.materialEntry = lights.materialEntry;
+	pd.frameEntry = lights.frameEntry;
+	pd.linearPalette = linearAddress;
+	const int palette = screen.palette > 0 && screen.palette < p.numpalettes ? screen.palette : 0;
+	pd.tintScale = { 1, 1, 1 };
+	pd.tintOffset = { 0, 0, 0 };
+	if (palette)
+	{
+		pd.tintScale = { p.tint[palette][0], p.tint[palette][1], p.tint[palette][2] };
+		pd.tintOffset = { p.tint[palette][3], p.tint[palette][4], p.tint[palette][5] };
+	}
+	pd.numlights = lights.lights ? lights.count : 0;
+	pd.pitch = p.maxSize.width;
+	pd.width = w;
+	pd.height = h;
+	pd.lightImage = p.lightImage.imageSlot;
+	pd.viewZImage = p.viewZ.imageSlot;
+	pd.motionImage = p.motion.imageSlot;
+	pd.denoisedImage = accumulate ? p.history[cur].imageSlot : p.denoised.imageSlot;
+	pd.historyImage = accumulate ? p.history[prev].imageSlot : ~0u;
+	pd.refImage = p.ref.image ? p.ref.imageSlot : ~0u;
+	pd.dstImage = f.dst->imageSlot;
+	pd.frameIndex = p.frameIndex++;
+	pd.samples = ref ? (uint32_t)p.options.refsamples : 1;
+	pd.candidates = kCandidates;
+	pd.bounceCandidates = kBounceCandidates;
+	pd.maxHistory = kMaxHistory;
+	pd.fill = p.options.fill > 0 ? p.options.fill : kDefaultFill;
+	pd.emitSeen = kDefaultEmitSeen;
+	pd.emitLight = p.options.emit > 0 ? p.options.emit : 1.0f;
+	pd.sky = p.options.sky > 0 ? p.options.sky : 2.0f;
+	pd.exposure = kExposure;
+	pd.denoisingRange = 100000.0f;
+	pd.flags = (!restart && accumulate ? PT_F_HISTORY : 0u)
+		| (f.world->view && f.world->view->fixedcolormap == 32 ? PT_F_INVERSE : 0u)
+		| (ref ? PT_F_REF : 0u) | (refRun && !ref ? PT_F_RAW : 0u);
+	const VkDeviceAddress data = upload.Push(&pd, sizeof(pd));
+	if (!data)
+		return false;
+
+	Dispatch(cmd, p.gbuffer, data, w, h);
+	ComputeBarrier(cmd);
+	StatsMark(cmd, f.frame, "pt gbuffer");
+	if (ref)
+	{
+		// A dispatch a sample: each one short, so the GPU can be preempted between them.
+		for (int32_t i = 0; i < p.options.refsamples; i++)
+		{
+			Dispatch(cmd, p.light, data, w, h, (uint32_t)i);
+			ComputeBarrier(cmd);
+		}
+		p.refFrames++;
+	}
+	else
+	{
+		Dispatch(cmd, p.light, data, w, h);
+		ComputeBarrier(cmd);
+	}
+	StatsMark(cmd, f.frame, "pt light");
+
+	if (accumulate)
+	{
+		Dispatch(cmd, p.accum, data, w, h);
+		ComputeBarrier(cmd);
+		StatsMark(cmd, f.frame, "pt denoise");
+	}
+	else if (p.nrd && !refRun)
+	{
+		Dispatch(cmd, p.nrdPack, data, w, h, 0, p.normal.imageSlot);
+		ComputeBarrier(cmd);
+		NrdInputs in;
+		in.motion = p.motion.view;
+		in.normalRoughness = p.normal.view;
+		in.viewZ = p.viewZ.view;
+		in.diffuse = p.lightImage.view;
+		in.output = p.denoised.view;
+		NrdSettings settings;
+		ViewMatrix(vd.camera, settings.worldToView);
+		ViewMatrix(vd.previous, settings.worldToViewPrev);
+		ClipMatrix(vd.camera, { w, h }, settings.viewToClip);
+		ClipMatrix(vd.previous, { w, h }, settings.viewToClipPrev);
+		settings.width = w;
+		settings.height = h;
+		settings.frameMs = screen.frametics > 0 ? screen.frametics / 65536.0f * 1000.0f / 35.0f : 1000.0f / 35.0f;
+		settings.denoisingRange = pd.denoisingRange;
+		settings.restart = restart;
+		if (!NrdDenoise(cmd, f.frame, in, settings))
+			return false;
+		StatsMark(cmd, f.frame, "pt denoise");
+	}
+
+	// The frame before's composite may still read dst.
+	ImageBarrier(cmd, f.dst->image,
+		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
+	Dispatch(cmd, p.resolve, data, (uint32_t)(vd.rect.z - vd.rect.x), (uint32_t)(vd.rect.w - vd.rect.y));
+	ImageBarrier(cmd, f.dst->image,
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
+		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
+	StatsMark(cmd, f.frame, "pt resolve");
+	p.frames++;
+	return true;
+}
+
+void PathCalibrating(PathCalibration mode)
+{
+	p.calibration = mode;
+}
+
+void PathReport()
+{
+	if (!p.frames)
+		return;
+	printf("RT path: %llu frames, %llu history restarts, %llu -rtref frames\n", (unsigned long long)p.frames,
+		(unsigned long long)p.restarts, (unsigned long long)p.refFrames);
+	LightsReport();
+}
+
+}
+
+using namespace rt;
+
+void RT_SetPathOptions(const rt_path_options_t *options)
+{
+	if (options)
+		PathSetOptions(*options);
+}

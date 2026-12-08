@@ -30,6 +30,24 @@ enum
     RT_INIT_STATS	= 128	// GPU time per pass, summed up at RT_Shutdown
 };
 
+// How the modern view lights the world (-rtlight, the config's rtlight).
+enum
+{
+    RT_LIGHT_CLASSIC	= 0,	// id's COLORMAP by sector light and distance
+    RT_LIGHT_PATH	= 1	// path traced: emitters, sky, shadows, a bounce, over a fill from the sector light
+};
+
+typedef struct
+{
+    int32_t	lighting;	// RT_LIGHT_*
+    int32_t	refsamples;	// -rtref N: no denoiser; frames the harness captures take N samples a pixel
+    const char	*lightsfile;	// -rtlights: a table read instead of the built-in rt/data/lights.txt; NULL
+    float	fill, emit, sky;	// -rtfill, -rtemit, -rtsky: k_f, the emitters' and the sky's scale; 0 default
+} rt_path_options_t;
+
+// Before RT_Init.
+void RT_SetPathOptions (const rt_path_options_t *options);
+
 // The modern view's render size: width x height, or 0x0 to follow the window. Its targets are made
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.
 void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
@@ -147,6 +165,10 @@ typedef struct
     const int32_t	*finesine;	// 10240
     const int32_t	*finetangent;	// 4096
     const uint32_t	*tantoangle;	// 2049
+    const char		(*texturenames)[8];	// numtextures, NUL-padded
+    const char		(*flatnames)[8];	// numflats, NUL-padded
+    const uint8_t	*playpal;		// numpalettes x 768, PLAYPAL as in the WAD
+    int32_t		numpalettes;
 } rt_resources_t;
 
 // Once, before the first level: the renderer keeps its own copies.
@@ -175,6 +197,9 @@ typedef struct
     const rt_sprite_lump_t	*lumps;
     const rt_sprite_frame_t	*frames;	// the frames of every sprite, sprite after sprite
     const uint8_t		*translations;	// 3 x 256: the green ramp to gray, brown, red
+    int32_t			numsprites;
+    const char			(*spritenames)[4];	// TROO, BAL1, ...
+    const int32_t		*firstframe;	// per sprite: its frame A in frames
 } rt_sprites_t;
 
 // Once, with RT_LoadResources.
@@ -196,7 +221,7 @@ typedef struct
     int32_t	frame;		// into rt_sprites_t::frames
     int32_t	sector;		// whose thing list holds it: its light
     int32_t	flags;		// RT_THING_*
-    int32_t	pad;
+    int32_t	id;		// the same mobj in the frames before, for motion vectors
 } rt_thing_t;
 
 // A weapon sprite as R_DrawPSprite projects it; lump -1 for none.
@@ -278,9 +303,24 @@ typedef struct
     int32_t	statusbar;	// the status bar shows: beside it the border flat tiles the sides
     int32_t	bordered;	// a 3D view in id's border (screenblocks 3..9): the flat tiles the whole sides
     int32_t	borderflat;	// R_FillBackScreen's flat, a flat number; -1 for none
+    int32_t	palette;	// the PLAYPAL palette set (ST_doPaletteStuff): 0, or a red, gold or green flash
+    const uint32_t *basepalette;	// palette 0 with the gamma, 256 x 0x00RRGGBB
+    int32_t	frametics;	// game time since the last frame, tics in 16.16
+    int32_t	capture;	// the harness captures this frame
 } rt_screen_t;
 
 void RT_SetScreen (const rt_screen_t *screen);
+
+// -rtcalib: a point in each sector, at eye height.
+typedef struct
+{
+    int32_t	x, y, z;
+    int32_t	sector;
+} rt_probe_t;
+
+// -rtcalib: from every probe in 8 directions, the path traced view's brightness (-rtref samples)
+// against the classic lighting's, per sector; printed. frame: the one just given to RT_SetFrame.
+void RT_Calibrate (const rt_frame_t *frame, const rt_probe_t *probes, int count);
 
 #ifdef __cplusplus
 }

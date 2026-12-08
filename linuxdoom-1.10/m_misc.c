@@ -298,6 +298,7 @@ default_t	defaults[] =
     {"uncapped",&uncapped, 1},
     {"fps_limit",&fps_limit, 0},
     {"aspect_correct",&aspect_correct, 1},
+    {"rtlight",&rt_lighting, 1},
 
     {"chatmacro0", &chat_macros[0], (intptr_t) HUSTR_CHATMACRO0 },
     {"chatmacro1", &chat_macros[1], (intptr_t) HUSTR_CHATMACRO1 },

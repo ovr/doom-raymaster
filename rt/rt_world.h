@@ -25,6 +25,12 @@ struct WorldOutput
 	VkDeviceAddress maskedTriSurface = 0;	// surface per triangle of the masked middles' BLAS
 	uint32_t numtextures = 0, numflats = 0;
 	const rt_view_t *view = nullptr;
+	// The modern view: the sectors as the frame recorded before had them, for moving planes'
+	// motion; the frame's state on the CPU, for the lights.
+	VkDeviceAddress prevSectors = 0;
+	const rt_sector_state_t *sectorState = nullptr;
+	const rt_side_state_t *sideState = nullptr;
+	const int32_t *translationState = nullptr;
 };
 
 // refit: the modern view refits the BLAS when heights move, the classic one rebuilds it.
@@ -38,6 +44,8 @@ void WorldSetScreenMask(const uint8_t *mask);
 void WorldSkipCompare();
 // A flat's RT_BINDING_TEXTURES slot (R8 indices), UINT32_MAX before the textures load.
 uint32_t WorldFlatTexture(int32_t flat);
+// A wall texture's slots and size; zeros before the textures load.
+GpuTexture WorldTexture(int32_t texture);
 
 // The view of the frame set last when it shows a 3D view, else NULL.
 const rt_view_t *WorldView();

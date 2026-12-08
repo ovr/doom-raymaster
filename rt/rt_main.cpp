@@ -18,6 +18,8 @@
 #include "rt_world.h"
 #include "rt_things.h"
 #include "rt_view.h"
+#include "rt_path.h"
+#include "rt_light.h"
 #include "rt_stats.h"
 #include "rt_nrd.h"
 
@@ -29,15 +31,18 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 using namespace rt;
 
 namespace {
 
 constexpr uint64_t kCheckFrame = 100;
-constexpr VkDeviceSize kUploadBytesPerFrame = 4 << 20;
+// The path tracer's lights take up to 5.5 MB of it.
+constexpr VkDeviceSize kUploadBytesPerFrame = 16 << 20;
 constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
 // The modern canvas: 320-space x from -352 to 672, as wide as a 4.27:1 window needs.
 constexpr uint32_t kCanvasWidth = 1024;
@@ -73,6 +78,7 @@ struct State
 	Frame frames[kFramesInFlight];
 	uint32_t frame = 0;
 	uint64_t presented = 0;
+	uint64_t recorded = 0;	// frames recorded with a 3D view: the path tracer's history needs them in a row
 	VkExtent2D lastExtent = {};
 	VkExtent2D fixedSize = {}, maxSize = {}, renderSize = {};
 
@@ -80,6 +86,8 @@ struct State
 	Image screen;	// classic: the frame; modern: unused
 	Image canvas;	// modern: the 2D layer, kCanvasWidth x 200
 	Shown shown;	// what present drew last
+	const uint8_t *lastScreen = nullptr;	// the game's, for -rtcalib's frames
+	const uint32_t *lastPalette = nullptr;
 	VkPipeline palettePipeline = VK_NULL_HANDLE;
 	VkPipeline presentPipeline = VK_NULL_HANDLE;
 
@@ -163,6 +171,7 @@ void DestroyResources()
 		return;
 	vkDeviceWaitIdle(ctx.device);
 	StatsDestroy();
+	PathDestroy();
 	ViewDestroy();
 	WorldDestroy();
 	if (s.palettePipeline)
@@ -292,7 +301,7 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 	ViewPrepare(layout);
 	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
 	StatsMark(cmd, s.frame, "world");
-	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout);
+	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout, s.frame, ++s.recorded);
 	StatsMark(cmd, s.frame, "view");
 
 	// Beside the 4:3 area: id's border where it frames the view, else beside the status bar.
@@ -594,6 +603,8 @@ int RT_Init(void *hwnd, int flags)
 	s.check = (flags & RT_INIT_CHECK) != 0;
 	s.ready = true;
 	NrdAllow(!(flags & RT_INIT_NONRD));
+	if (s.modern)
+		PathCreate(ViewMaxSize());
 	if (flags & RT_INIT_NRDTEST)
 	{
 		s.nrdTest = NrdTestInit();
@@ -604,7 +615,7 @@ int RT_Init(void *hwnd, int flags)
 	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s, %s view\n", ctx.properties.deviceName,
 		ctx.driver.driverName, ctx.driver.driverInfo,
 		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api),
-		PresentModeName(swap.presentMode), s.modern ? "modern" : "classic");
+		PresentModeName(swap.presentMode), !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
 	fflush(stdout);
 	return 1;
 }
@@ -617,6 +628,8 @@ void RT_Resize(int width, int height)
 
 void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 {
+	s.lastScreen = screen;
+	s.lastPalette = palette;
 	RunFrame(screen, palette, false);
 }
 
@@ -726,6 +739,109 @@ int RT_ReadFrame(void *rgba, int maxbytes, int *width, int *height)
 	return ReadImage(*s.shown.image, { 0, 0 }, size, (uint8_t *)rgba) ? (int)bytes : 0;
 }
 
+namespace
+{
+
+// Mean linear luminance of the last frame recorded; the frame's palette is display-referred.
+double FrameLuminance(std::vector<uint8_t> &rgba)
+{
+	vkQueueWaitIdle(ctx.queue);
+	const VkExtent2D size = s.shown.size;
+	rgba.resize((size_t)size.width * size.height * 4);
+	if (!s.shown.image || !ReadImage(*s.shown.image, { 0, 0 }, size, rgba.data()))
+		return -1.0;
+	static float linear[256];
+	if (linear[255] == 0.0f)
+		for (int i = 0; i < 256; i++)
+			linear[i] = powf(i / 255.0f, 2.2f);
+	double sum = 0.0;
+	for (size_t i = 0; i < rgba.size(); i += 4)
+		sum += 0.2126 * linear[rgba[i]] + 0.7152 * linear[rgba[i + 1]] + 0.0722 * linear[rgba[i + 2]];
+	return sum / ((double)size.width * size.height);
+}
+
+}
+
+void RT_Calibrate(const rt_frame_t *frame, const rt_probe_t *probes, int count)
+{
+	if (!s.ready || s.failed || !s.modern || !PathOn() || !frame || !s.lastScreen)
+	{
+		printf("RT calib: needs the modern view with -rtlight path\n");
+		return;
+	}
+	// The weapon is the same in both lightings: left out, it would only pull the ratio to 1.
+	rt_frame_t f = *frame;
+	rt_things_t things = {};
+	if (frame->things)
+	{
+		things = *frame->things;
+		things.psprites[0].lump = things.psprites[1].lump = -1;
+		f.things = &things;
+	}
+	struct Result { double ratio; int sector, light; };
+	std::vector<Result> results;
+	std::vector<uint8_t> rgba;
+	int dark = 0;
+	const auto start = std::chrono::steady_clock::now();
+	for (int i = 0; i < count; i++)
+	{
+		double sum[2] = {};
+		for (int k = 0; k < 8; k++)
+		{
+			f.view.x = probes[i].x;
+			f.view.y = probes[i].y;
+			f.view.z = probes[i].z;
+			f.view.angle = (uint32_t)k << 29;
+			for (int m = 0; m < 2; m++)
+			{
+				WorldSetFrame(&f);
+				PathCalibrating(m ? PathCalibration::Path : PathCalibration::Classic);
+				RunFrame(s.lastScreen, s.lastPalette, true);
+				sum[m] += std::max(FrameLuminance(rgba), 0.0);
+			}
+		}
+		const int light = frame->sectors[probes[i].sector].lightlevel;
+		if (sum[0] < 8 * 1e-4)
+			dark++;
+		else
+			results.push_back({ sum[1] / sum[0], probes[i].sector, light });
+	}
+	PathCalibrating(PathCalibration::Off);
+	WorldSetFrame(frame);
+	if (results.empty())
+	{
+		printf("RT calib: no probe to compare (%d of %d are black in classic)\n", dark, count);
+		return;
+	}
+	std::vector<Result> sorted = results;
+	std::sort(sorted.begin(), sorted.end(), [](const Result &a, const Result &b) { return a.ratio < b.ratio; });
+	auto at = [&](double q) { return sorted[std::min(sorted.size() - 1, (size_t)(q * (sorted.size() - 1) + 0.5))].ratio; };
+	printf("RT calib: %zu sectors, path / classic brightness: median %.2f, p10 %.2f, p90 %.2f "
+		"(%d black in classic; %.1f s)\n", sorted.size(), at(0.5), at(0.1), at(0.9), dark, Ms(start) / 1000.0);
+	// The outliers: a factor of 2 from the median, the darkest and brightest few.
+	const double median = at(0.5);
+	int shown = 0;
+	for (const Result &r : sorted)
+		if (r.ratio < median / 2 && shown++ < 8)
+			printf("RT calib:   dark   sector %d (light %d): %.2f\n", r.sector, r.light, r.ratio);
+	shown = 0;
+	for (auto it = sorted.rbegin(); it != sorted.rend(); ++it)
+		if (it->ratio > median * 2 && shown++ < 8)
+			printf("RT calib:   bright sector %d (light %d): %.2f\n", it->sector, it->light, it->ratio);
+	// Per light level, the sectors' median: where the fill curve leans.
+	for (int light = 0; light < 256; light += 16)
+	{
+		std::vector<double> band;
+		for (const Result &r : results)
+			if (r.light >= light && r.light < light + 16)
+				band.push_back(r.ratio);
+		if (band.empty())
+			continue;
+		std::sort(band.begin(), band.end());
+		printf("RT calib:   light %3d-%3d: %2zu sectors, median %.2f\n", light, light + 15, band.size(), band[band.size() / 2]);
+	}
+}
+
 int RT_Active(void)
 {
 	return s.ready && !s.failed;
@@ -734,19 +850,28 @@ int RT_Active(void)
 void RT_LoadResources(const rt_resources_t *resources)
 {
 	if (s.ready && !s.failed)
+	{
 		WorldLoadResources(*resources);
+		PathLoadResources(*resources);
+	}
 }
 
 void RT_LoadSprites(const rt_sprites_t *sprites)
 {
 	if (s.ready && !s.failed)
+	{
 		ThingsLoadSprites(*sprites);
+		PathLoadSprites(*sprites);
+	}
 }
 
 void RT_LoadLevel(const rt_level_t *level)
 {
 	if (s.ready && !s.failed)
+	{
 		WorldLoadLevel(*level);
+		PathLevelLoaded();
+	}
 }
 
 void RT_SetFrame(const rt_frame_t *frame)
@@ -779,6 +904,7 @@ void RT_Shutdown(void)
 	if (s.ready)
 	{
 		WorldReport();
+		PathReport();
 		StatsReport();
 	}
 	Destroy();

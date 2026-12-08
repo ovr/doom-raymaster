@@ -17,6 +17,7 @@
 
 #include "rt_view.h"
 #include "rt_things.h"
+#include "rt_path.h"
 
 #include "view_cs.h"
 #include "composite_cs.h"
@@ -215,10 +216,11 @@ void ViewPrepare(const Layout &layout)
 	MakeCamera(*view, layout, vw.camera, vw.rect);
 	const ThingsFrustum frustum = MakeFrustum(vw.camera, vw.rect);
 	ThingsSetFrustum(&frustum);
+	ThingsKeepAll(PathOn());
 }
 
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
-	const Layout &layout)
+	const Layout &layout, uint32_t frame, uint64_t serial)
 {
 	if (!vw.modern || !vw.prepared || !world.frame || !world.view)
 		return false;
@@ -239,12 +241,17 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	d.textures = world.textures;
 	d.colormaps = world.colormaps;
 	d.palette = palette;
+	// The path tracer lights palette 0 and tints for the flashes itself.
+	const bool path = PathOn();
+	if (path && vw.screen.basepalette)
+		d.palette = upload.Push(vw.screen.basepalette, 256 * sizeof(uint32_t));
 	d.numtextures = world.numtextures;
 	d.numflats = world.numflats;
 	d.dstImage = vw.image.imageSlot;
 	d.projection = (float)(world.view->centerx << world.view->detailshift);
 	ThingsInputs things;
-	if (ThingsUpload(upload, things))
+	const bool thingsShown = ThingsUpload(upload, things);
+	if (thingsShown)
 	{
 		d.things = things.things;
 		d.spriteFrames = things.frames;
@@ -257,8 +264,23 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };
 	d.seed = vw.seed++;
 	const VkDeviceAddress data = upload.Push(&d, sizeof(d));
-	if (!data || vw.rect.z <= vw.rect.x || vw.rect.w <= vw.rect.y)
+	if (!data || !d.palette || vw.rect.z <= vw.rect.x || vw.rect.w <= vw.rect.y)
 		return false;
+
+	if (path)
+	{
+		PathFrame f;
+		f.viewData = data;
+		f.view = &d;
+		f.things = &things;
+		f.world = &world;
+		f.screen = &vw.screen;
+		f.size = layout.size;
+		f.dst = &vw.image;
+		f.frame = frame;
+		f.serial = serial;
+		return PathRecord(cmd, upload, f);
+	}
 
 	// The frame before's composite may still read the image.
 	ImageBarrier(cmd, vw.image.image,
