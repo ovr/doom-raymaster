@@ -284,6 +284,7 @@ static void CheckCommand (scriptcmd_t* c)
     camera_t	cam;
     double	pitch;
     char*	cmd;
+    int		w, h;
 
     cmd = c->argv[0];
     if (!strcmp (cmd, "key"))
@@ -311,6 +312,12 @@ static void CheckCommand (scriptcmd_t* c)
     {
 	if (c->argc != 2 || !ParseNumber (c->argv[1], &pitch))
 	    I_Error ("%s:%d: pitch <degrees>", scriptname, c->line);
+    }
+    else if (!strcmp (cmd, "window"))
+    {
+	if (c->argc != 2 || (strcmp (c->argv[1], "fullscreen")
+			     && (sscanf (c->argv[1], "%dx%d", &w, &h) != 2 || w < 64 || h < 64)))
+	    I_Error ("%s:%d: window fullscreen|<width>x<height>", scriptname, c->line);
     }
     else
 	I_Error ("%s:%d: unknown command \"%s\"", scriptname, c->line, cmd);
@@ -390,6 +397,7 @@ static void RunCommand (scriptcmd_t* c)
     camera_t	cam;
     double	pitch;
     char*	cmd;
+    int		w, h;
 
     cmd = c->argv[0];
     if (!strcmp (cmd, "key"))
@@ -415,6 +423,13 @@ static void RunCommand (scriptcmd_t* c)
     {
 	ParseNumber (c->argv[1], &pitch);
 	SetPitch (pitch);
+    }
+    else if (!strcmp (cmd, "window"))
+    {
+	if (!strcmp (c->argv[1], "fullscreen"))
+	    I_SetWindow (true, 0, 0);
+	else if (sscanf (c->argv[1], "%dx%d", &w, &h) == 2)
+	    I_SetWindow (false, w, h);
     }
     else if (!strcmp (cmd, "quit"))
 	pendingquit = true;

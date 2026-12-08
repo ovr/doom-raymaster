@@ -72,6 +72,7 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
   - `camera <x> <y> <angle> [<z> [<pitch>]]`: puts the console player there now, as `-camera` does.
   - `capture <name>`: writes this frame to `<capture dir>/<name>.png`.
   - `pitch <degrees>`: freelook's pitch, up positive, within 60. A level load resets it, so give it a tic after the level has loaded.
+  - `window fullscreen|<W>x<H>`: borderless fullscreen, or a window with that client size (leaving fullscreen); for resize tests.
   - `quit`: quits after this frame is presented and captured.
 
   Pause works only outside a demo (a demo's ticcmds replace the pause button), so a pause test warps: `-warp 1 1 -skill 3 -fixedfps 35 -script pause.txt`.
