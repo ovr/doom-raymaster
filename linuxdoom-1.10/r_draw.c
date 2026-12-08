@@ -213,6 +213,7 @@ void R_DrawColumnLow (void)
     int			count; 
     byte*		dest; 
     byte*		dest2;
+    int			x;
     fixed_t		frac;
     fixed_t		fracstep;	 
  
@@ -223,7 +224,7 @@ void R_DrawColumnLow (void)
 	return; 
 				 
 #ifdef RANGECHECK 
-    if ((unsigned)dc_x >= SCREENWIDTH
+    if ((unsigned)dc_x >= SCREENWIDTH/2
 	|| dc_yl < 0
 	|| dc_yh >= SCREENHEIGHT)
     {
@@ -232,11 +233,12 @@ void R_DrawColumnLow (void)
     }
     //	dccount++; 
 #endif 
-    // Blocky mode, need to multiply by 2.
-    dc_x <<= 1;
+    // Blocky mode, need to multiply by 2. Not in dc_x: the sprite and masked
+    // loops count with it, and id's next post or column landed twice as far.
+    x = dc_x << 1;
     
-    dest = ylookup[dc_yl] + columnofs[dc_x];
-    dest2 = ylookup[dc_yl] + columnofs[dc_x+1];
+    dest = ylookup[dc_yl] + columnofs[x];
+    dest2 = ylookup[dc_yl] + columnofs[x+1];
     
     fracstep = dc_iscale; 
     frac = dc_texturemid + (dc_yl-centery)*fracstep;
@@ -370,6 +372,43 @@ void R_DrawFuzzColumn (void)
   
  
 
+// As DOS low detail did, writing both planes of a pair from the left one:
+// one fuzz step per row. id's Linux code drew fuzz at half x.
+void R_DrawFuzzColumnLow (void)
+{
+    int			count;
+    byte*		dest;
+
+    if (!dc_yl)
+	dc_yl = 1;
+    if (dc_yh == viewheight-1)
+	dc_yh = viewheight - 2;
+
+    count = dc_yh - dc_yl;
+    if (count < 0)
+	return;
+
+#ifdef RANGECHECK
+    if ((unsigned)dc_x >= SCREENWIDTH/2
+	|| dc_yl < 0 || dc_yh >= SCREENHEIGHT)
+    {
+	I_Error ("R_DrawFuzzColumn: %i to %i at %i",
+		 dc_yl, dc_yh, dc_x);
+    }
+#endif
+
+    dest = ylookup[dc_yl] + columnofs[dc_x<<1];
+
+    do
+    {
+	dest[1] = dest[0] = colormaps[6*256+dest[fuzzoffset[fuzzpos]]];
+	if (++fuzzpos == FUZZTABLE)
+	    fuzzpos = 0;
+	dest += SCREENWIDTH;
+    } while (count--);
+}
+
+
 //
 // R_DrawTranslatedColumn
 // Used to draw player sprites
@@ -447,6 +486,40 @@ void R_DrawTranslatedColumn (void)
 } 
 
 
+
+
+void R_DrawTranslatedColumnLow (void)
+{
+    int			count;
+    byte*		dest;
+    fixed_t		frac;
+    fixed_t		fracstep;
+
+    count = dc_yh - dc_yl;
+    if (count < 0)
+	return;
+
+#ifdef RANGECHECK
+    if ((unsigned)dc_x >= SCREENWIDTH/2
+	|| dc_yl < 0
+	|| dc_yh >= SCREENHEIGHT)
+    {
+	I_Error ( "R_DrawColumn: %i to %i at %i",
+		  dc_yl, dc_yh, dc_x);
+    }
+#endif
+
+    dest = ylookup[dc_yl] + columnofs[dc_x<<1];
+    fracstep = dc_iscale;
+    frac = dc_texturemid + (dc_yl-centery)*fracstep;
+
+    do
+    {
+	dest[1] = dest[0] = dc_colormap[dc_translation[dc_source[frac>>FRACBITS]]];
+	dest += SCREENWIDTH;
+	frac += fracstep;
+    } while (count--);
+}
 
 
 //
@@ -651,7 +724,7 @@ void R_DrawSpanLow (void)
 #ifdef RANGECHECK 
     if (ds_x2 < ds_x1
 	|| ds_x1<0
-	|| ds_x2>=SCREENWIDTH  
+	|| ds_x2>=SCREENWIDTH/2
 	|| (unsigned)ds_y>SCREENHEIGHT)
     {
 	I_Error( "R_DrawSpan: %i to %i at %i",
@@ -663,14 +736,10 @@ void R_DrawSpanLow (void)
     xfrac = ds_xfrac; 
     yfrac = ds_yfrac; 
 
-    // Blocky mode, need to multiply by 2.
-    ds_x1 <<= 1;
-    ds_x2 <<= 1;
-    
-    dest = ylookup[ds_y] + columnofs[ds_x1];
-  
-    
+    // Blocky mode, need to multiply by 2. id counted after doubling, so each
+    // span ran twice as long: over the walls to its right, past the last row.
     count = ds_x2 - ds_x1; 
+    dest = ylookup[ds_y] + columnofs[ds_x1<<1];
     do 
     { 
 	spot = ((yfrac>>(16-6))&(63*64)) + ((xfrac>>16)&63);
