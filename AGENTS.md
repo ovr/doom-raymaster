@@ -16,15 +16,18 @@ Keep this file current: a change of what it describes changes its text in the sa
 ## Layout
 
 - `linuxdoom-1.10/`: the game (C). The `i_*.c` files are the platform layer, now Win32 (see Architecture). `d_harness.c` is the test harness (see Test harness).
-- `CMakeLists.txt`: the Windows build. `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
+- `rt/`: the Vulkan renderer (C++20, built with `DOOM_RT`). The game reaches it only through `linuxdoom-1.10/rt_api.h`, plain fixed-width C types: the C++ never includes the game's headers (`boolean` is an enum in C). `rt/shaders/`: HLSL compiled to SPIR-V at build time; `shared.h` is included by both the HLSL and the C++ (bindless slots, push constant blocks).
+- `CMakeLists.txt`: the Windows build (`rt/CMakeLists.txt` for the renderer). `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
 - `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG). After cloning run `git submodule update --init`; a new worktree needs it too.
 
 ## Build and run
 
-- Build (Visual Studio 2022 Build Tools, x64; no other dependencies):
+- Build (Visual Studio 2022 Build Tools, x64; the Vulkan SDK and the submodules for `DOOM_RT`):
   `cmake -S . -B build -G "Visual Studio 17 2022" -A x64`, then `cmake --build build --config Release`, giving `build/Release/doom.exe`. Write the build output to a log file and grep it afterwards; never pipe it into `head`.
+- `DOOM_RT` (on by default) builds the Vulkan renderer. It takes the headers and `Bin/dxc.exe` from the Vulkan SDK (`VULKAN_SDK`, here `C:\VulkanSDK\1.4.363.0`, cached as `VULKAN_SDK_DIR`); volk loads `vulkan-1.dll` at run time, nothing links `vulkan-1.lib`. `-DDOOM_RT=OFF` builds the game as before, GDI only.
+- A shader is one line in `rt/CMakeLists.txt`: `rt_shader(<name> <cs|vs|ps>)` compiles `rt/shaders/<name>.hlsl` with dxc (`-spirv`, Vulkan 1.3, scalar layout, SM 6.6, `-O3`) into `build/rt_shaders/<name>.h`, the byte array `g_<name>` embedded in the exe. The C++ includes that header and passes `RT_SPIRV(<name>)` to `CreateComputePipeline` or `CreateGraphicsPipeline`. Editing any `.hlsli` or `.h` in `rt/shaders/` rebuilds every shader.
 - The game data is not in the repository. Pass the IWAD by path with `-iwad <file>`: on this machine DOOM 3 BFG Edition on Steam has `DOOM.WAD` (The Ultimate DOOM) and `DOOM2.WAD` in `C:\Program Files (x86)\Steam\steamapps\common\DOOM 3 BFG Edition\base\wads\`. Its WADs carry a PWAD header, so the game mode is read from the maps a WAD holds, not from its name or header.
 - Run from a directory of its own (`build/run`): `default.cfg` and the savegames `doomsav<N>.dsg` go to the current directory, as on DOS.
 - Command line, besides id's (`-warp`, `-skill`, `-timedemo`, `-playdemo`, `-record`, `-devparm`, ...):
@@ -32,8 +35,12 @@ Keep this file current: a change of what it describes changes its text in the sa
   - `-nosound`: no audio device (sound effects still load).
   - `-nomouse`: the mouse stays with the desktop; `-noactivate`: the window opens without taking the focus. Use both for runs beside other work.
   - `-fullscreen`: start borderless fullscreen; Alt+Enter toggles it.
+  - `-renderer sw|rt`: `sw` (the default) blits with GDI; `rt` presents with Vulkan, and falls back to GDI with the reason printed when Vulkan can't start.
+  - `-novsync`: with `rt`, MAILBOX or IMMEDIATE (this AMD driver offers IMMEDIATE) instead of FIFO. `-timedemo` implies it.
+  - `-rtdebug`: with `rt`, the Khronos validation layer with synchronization validation. Every message is printed; `RT_Shutdown: N validation messages` counts the layer's, not the loader's (this machine has a duplicate AMD layer manifest the loader warns about).
+  - `-rtcheck`: with `rt`, at frame 100 the GPU's 320x200 palette image is compared with the same lookup on the CPU (`RT check: 64000/64000 pixels match`) and the presented frame is written to `rtcheck.png`.
   - The test harness options: see Test harness.
-- Benchmark: `doom.exe -iwad <DOOM.WAD> -timedemo demo1 -nosound -nomouse -noactivate` prints `timed <gametics> in <realtics>` (realtics are 1/35 s and include the opening screen melt) and exits through `I_Error`.
+- Benchmark: `doom.exe -iwad <DOOM.WAD> -timedemo demo1 -nosound -nomouse -noactivate` prints `timed <gametics> in <realtics>` (realtics are 1/35 s and include the opening screen melt) and exits through `I_Error`. Add `-renderer rt` for the Vulkan path; it shares the GPU with whatever else runs, so check that nothing else renders while measuring.
 - Screenshots: F1 with `-devparm` (id's key) writes `DOOM<nn>.png` to the current directory, the frame as `-captureat` writes it.
 
 ## Test harness
@@ -52,10 +59,12 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
 ## Architecture
 
 - The game is id's single-threaded loop (`D_DoomLoop`): 35 tics a second, one frame drawn after the tics are run. While the next tic is not due, `TryRunTics` sleeps 1 ms (`I_Sleep`, with `timeBeginPeriod(1)`).
-- `i_video.c`: a Win32 window. Each frame the 8-bit `screens[0]` goes through the palette (gamma applied) into a 32-bit DIB that `StretchDIBits` scales to the window at 4:3, as on a CRT. Keys come from `WM_KEYDOWN`/`WM_SYSKEYDOWN` (`,` and `.` by key position under any layout), the mouse from raw input while the window has focus (the cursor is clipped and hidden); losing the focus releases every held key.
+- `i_video.c`: a Win32 window. Each frame the 8-bit `screens[0]` goes through the palette (gamma applied, `win_palette`, kept in both modes) into a 32-bit DIB that `StretchDIBits` scales to the window at 4:3, as on a CRT. With `-renderer rt` the frame goes to `RT_PresentScreen` instead; `WM_SIZE` calls `RT_Resize` and `WM_PAINT` presents again while the game loop waits in a move or a resize. Keys come from `WM_KEYDOWN`/`WM_SYSKEYDOWN` (`,` and `.` by key position under any layout), the mouse from raw input while the window has focus (the cursor is clipped and hidden); losing the focus releases every held key.
 - `i_sound.c`: id's mixer (8 channels, 11025 Hz, 16-bit stereo) runs in an audio thread that refills a queue of 4 waveOut buffers of 256 frames (about 93 ms); one lock guards the channels the game thread starts, moves and stops. There is no music yet: the music API is still id's dummy.
 - `i_system.c`: the time, the 32 MB zone, quit and errors. `I_GetTimeFixed` gives the time in tics as 16.16 in 64 bits (the fraction is for interpolation), from `QueryPerformanceCounter` or, under `-fixedfps`, from the virtual clock; `I_GetTime` is its whole part. The virtual clock moves only in `I_Sleep` and `D_EndFrame`, so code that waits for time must sleep, not spin on `I_GetTime` (the screen melt loop sleeps 1 ms). `i_net.c`: id's UDP code on Winsock. `i_port.h`: the POSIX file and string calls under their Windows names.
 - `D_EndFrame` (d_main.c) runs after every `I_FinishUpdate` in `D_Display`, normal frames and each melt frame: it takes the captures that are due and moves the virtual clock on. A new presenter keeps this call after each presented frame. Captures go through `I_CaptureFrame` (i_video.c, `screens[0]` through `win_palette`) and `I_WritePNG` (i_png.c, stb_image_write). The harness hooks the game in `D_PostEvent` (input dropped), after `P_SetupLevel` in `G_DoLoadLevel` (camera, notarget) and at the end of `G_Ticker` (state hash).
+- `rt/` (the Vulkan presenter, `-renderer rt`): one Vulkan 1.3 device, a discrete GPU first, made once with everything the ray-traced steps need (ray query, acceleration structures, buffer device address, descriptor indexing, scalar layout, synchronization2, dynamic rendering, 64-bit integers). Two frames in flight. A frame uploads `screens[0]` and the palette through a host-visible ring (one slice per frame in flight); `palette_cs` turns them into a 320x200 RGBA8 image, and `present_vs`/`present_ps` draw it into the swapchain image at 4:3 with black bars, in sharp bilinear: nearest up to the whole scale, bilinear only at texel edges, because 200 rows to 1440 is 7.2x. The swapchain is B8G8R8A8_UNORM (the palette is display-referred), rebuilt on resize and on OUT_OF_DATE/SUBOPTIMAL, and skipped while minimised. `RT_ReadLastFrame` runs the present pass again into an offscreen image and reads it back. Passes still to come record between the palette pass and present (`rt_main.cpp`).
+- `rt/` resources: every pipeline shares one layout. Set 0 is bindless: immutable samplers, storage images of any format, sampled images, partially bound and update-after-bind. A 128-byte push constant block for all stages carries buffer device addresses and slot numbers; buffers have no descriptors, shaders read them with `vk::RawBufferLoad`. Synchronization validation does not see shader accesses through set 0's arrays: barriers around them get no check from `-rtdebug`.
 - 64-bit: id's code assumed 4-byte pointers in several places (texture tables, `maptexture_t`, the sector line lists, aligned colormaps, the config's string defaults, the `sprnames` terminator, the savegame buffer); they are fixed. Keep `sizeof` in new allocations, and remember that WAD structures must keep their on-disk layout.
 
 ## Code conventions

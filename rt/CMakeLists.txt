@@ -1,0 +1,71 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+
+# Only the headers and dxc come from the SDK: volk loads vulkan-1.dll at run time.
+set(VULKAN_SDK_DIR "$ENV{VULKAN_SDK}" CACHE PATH "Vulkan SDK (headers, dxc, validation layers)")
+if(NOT EXISTS "${VULKAN_SDK_DIR}/Include/vulkan/vulkan_core.h")
+	message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
+endif()
+find_program(DXC_EXECUTABLE dxc PATHS "${VULKAN_SDK_DIR}/Bin" NO_DEFAULT_PATH REQUIRED)
+
+set(THIRD_PARTY ${PROJECT_SOURCE_DIR}/third_party)
+set(RT_SHADER_OUT ${CMAKE_BINARY_DIR}/rt_shaders)
+
+add_library(doom_rt STATIC
+	rt_local.h
+	rt_device.cpp
+	rt_swapchain.cpp
+	rt_main.cpp
+	rt_third_party.cpp
+	shaders/shared.h
+	${PROJECT_SOURCE_DIR}/linuxdoom-1.10/rt_api.h
+	${THIRD_PARTY}/volk/volk.c
+)
+
+target_compile_features(doom_rt PRIVATE cxx_std_20)
+target_include_directories(doom_rt PRIVATE
+	${VULKAN_SDK_DIR}/Include
+	${THIRD_PARTY}/volk
+	${THIRD_PARTY}/VulkanMemoryAllocator/include
+	${THIRD_PARTY}/stb
+	${RT_SHADER_OUT}
+)
+target_compile_definitions(doom_rt PRIVATE
+	VK_NO_PROTOTYPES
+	VK_USE_PLATFORM_WIN32_KHR
+	WIN32_LEAN_AND_MEAN
+	NOMINMAX
+	_CRT_SECURE_NO_WARNINGS
+)
+if(MSVC)
+	target_compile_options(doom_rt PRIVATE /W3 /MP)
+endif()
+
+file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.hlsli
+	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.h
+)
+
+# rt_shader(<name> <cs|vs|ps>): shaders/<name>.hlsl becomes the SPIR-V array g_<name>
+# in rt_shaders/<name>.h, which the C++ includes. Any .hlsli or .h edit rebuilds every shader.
+function(rt_shader name stage)
+	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
+	set(out ${RT_SHADER_OUT}/${name}.h)
+	add_custom_command(
+		OUTPUT ${out}
+		COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}
+		COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.3 -fvk-use-scalar-layout
+			-O3 -T ${stage}_6_6 -E main -Fh ${out} -Vn g_${name} ${src}
+		DEPENDS ${src} ${RT_SHADER_INCLUDES}
+		COMMENT "dxc ${name}.hlsl"
+		VERBATIM
+	)
+	# Listed for the IDE only: Visual Studio would compile an .hlsl source with fxc.
+	set_source_files_properties(${src} PROPERTIES HEADER_FILE_ONLY ON)
+	target_sources(doom_rt PRIVATE ${src} ${out})
+endfunction()
+
+rt_shader(palette_cs cs)
+rt_shader(present_vs vs)
+rt_shader(present_ps ps)

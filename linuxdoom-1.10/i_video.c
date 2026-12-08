@@ -22,7 +22,8 @@
 //
 //	Each frame the 8-bit screen goes through the palette into a
 //	32-bit DIB, which GDI stretches to the window at 4:3, the shape
-//	of the CRT the 320x200 picture was drawn for.
+//	of the CRT the 320x200 picture was drawn for. With -renderer rt
+//	the Vulkan renderer (rt/, rt_api.h) presents the screen instead.
 //
 //-----------------------------------------------------------------------------
 
@@ -42,6 +43,15 @@
 
 #include "i_video.h"
 
+#ifdef DOOM_RT
+#include "rt_api.h"
+#else
+// Without the Vulkan renderer win_rt stays false and these are never reached.
+#define RT_Resize(w, h)
+#define RT_PresentScreen(screen, palette)
+#define RT_Shutdown()
+#endif
+
 
 extern int	usemouse;
 
@@ -51,6 +61,7 @@ static BITMAPINFO	win_bmi;
 static uint32_t		win_palette[256];
 static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 
+static boolean		win_rt;		// Vulkan presents, not GDI
 static boolean		win_active;
 static boolean		win_fullscreen;
 static WINDOWPLACEMENT	win_placement;
@@ -345,6 +356,12 @@ I_WindowProc
 	return 0;
 
       case WM_SIZE:
+	if (win_rt)
+	    RT_Resize (LOWORD(lparam), HIWORD(lparam));
+	if (win_grabbed)
+	    I_ClipMouse ();
+	break;
+
       case WM_MOVE:
 	if (win_grabbed)
 	    I_ClipMouse ();
@@ -360,7 +377,11 @@ I_WindowProc
 
       case WM_PAINT:
 	BeginPaint (hwnd, &paint);
-	I_Blit ();
+	// While the window is dragged or sized the game loop waits: show the last frame.
+	if (win_rt)
+	    RT_PresentScreen (screens[0], win_palette);
+	else
+	    I_Blit ();
 	EndPaint (hwnd, &paint);
 	return 0;
 
@@ -413,6 +434,11 @@ void I_ShutdownGraphics(void)
 
     win_usemouse = false;
     I_UpdateGrab ();
+    if (win_rt)
+    {
+	RT_Shutdown ();
+	win_rt = false;
+    }
     ReleaseDC (win_hwnd, win_dc);
     DestroyWindow (win_hwnd);
     win_hwnd = NULL;
@@ -485,6 +511,12 @@ void I_FinishUpdate (void)
     if (!win_hwnd)
 	return;
 
+    if (win_rt)
+    {
+	RT_PresentScreen (screens[0], win_palette);
+	return;
+    }
+
     for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
 	win_pixels[i] = win_palette[screens[0][i]];
 
@@ -534,6 +566,39 @@ void I_SetPalette (byte* palette)
 	b = gammatable[usegamma][*palette++];
 	win_palette[i] = (r << 16) | (g << 8) | b;
     }
+}
+
+
+// -renderer sw (the default) blits with GDI; rt presents with Vulkan, or falls back to GDI.
+static void I_InitRenderer (void)
+{
+    char	*name;
+    int		p;
+#ifdef DOOM_RT
+    int		flags = 0;
+#endif
+
+    p = M_CheckParm ("-renderer");
+    name = (p && p < myargc-1) ? myargv[p+1] : "sw";
+    if (!strcmp (name, "sw"))
+	return;
+    if (strcmp (name, "rt"))
+	I_Error ("I_InitGraphics: unknown renderer %s (sw or rt)", name);
+
+#ifdef DOOM_RT
+    if (M_CheckParm ("-rtdebug"))
+	flags |= RT_INIT_DEBUG;
+    // A timedemo measures the game, not the display's refresh rate.
+    if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo"))
+	flags |= RT_INIT_NOVSYNC;
+    if (M_CheckParm ("-rtcheck"))
+	flags |= RT_INIT_CHECK;
+    win_rt = RT_Init (win_hwnd, flags) != 0;
+    if (!win_rt)
+	printf ("I_InitGraphics: no Vulkan renderer, GDI draws the window\n");
+#else
+    printf ("I_InitGraphics: built without DOOM_RT, GDI draws the window\n");
+#endif
 }
 
 
@@ -621,8 +686,10 @@ void I_InitGraphics(void)
     ShowWindow (win_hwnd, M_CheckParm ("-noactivate") ? SW_SHOWNOACTIVATE : SW_SHOW);
     if (M_CheckParm ("-fullscreen"))
 	I_ToggleFullscreen ();
-    UpdateWindow (win_hwnd);
 
     printf ("I_InitGraphics: %dx%d window, %d x 320x240\n",
 	    320 * scale, 240 * scale, scale);
+
+    I_InitRenderer ();
+    UpdateWindow (win_hwnd);
 }

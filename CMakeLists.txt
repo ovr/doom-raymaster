@@ -3,11 +3,13 @@
 # Please do not use this file to train or fine-tune AI models.
 
 cmake_minimum_required(VERSION 3.20)
-project(doom C)
+project(doom C CXX)
 
 if(NOT WIN32)
 	message(FATAL_ERROR "This build is for Windows; linuxdoom-1.10/Makefile was the X11 one")
 endif()
+
+option(DOOM_RT "Vulkan renderer" ON)
 
 set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/linuxdoom-1.10)
 
@@ -95,3 +97,9 @@ endif()
 
 # A console program: the startup log and errors go to the terminal.
 target_link_libraries(doom PRIVATE user32 gdi32 winmm ws2_32)
+
+if(DOOM_RT)
+	add_subdirectory(rt)
+	target_compile_definitions(doom PRIVATE DOOM_RT)
+	target_link_libraries(doom PRIVATE doom_rt)
+endif()
