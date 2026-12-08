@@ -430,10 +430,14 @@ void main(uint3 id : SV_DispatchThreadID)
 			}
 		}
 
-		const Thing t = LoadThing(d.things, bestThing);
-		if (thing && masked
-			&& Separates(LoadSeg(LoadSurface(maskedSurface).index), ray.Origin.xy, float2(t.x, t.y) / 65536.0))
-			thing = false;
+		// Without things d.things is 0: read it only for a card that was found.
+		Thing t = (Thing)0;
+		if (thing)
+		{
+			t = LoadThing(d.things, bestThing);
+			if (masked && Separates(LoadSeg(LoadSurface(maskedSurface).index), ray.Origin.xy, float2(t.x, t.y) / 65536.0))
+				thing = false;
+		}
 		if (thing)
 		{
 			if (t.flags & THING_SHADOW)
