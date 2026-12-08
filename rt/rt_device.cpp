@@ -379,13 +379,15 @@ bool CreateBindless()
 	const VkDescriptorSetLayoutBinding bindings[] = {
 		{ RT_BINDING_SAMPLERS, VK_DESCRIPTOR_TYPE_SAMPLER, RT_SAMPLER_COUNT, VK_SHADER_STAGE_ALL, ctx.samplers },
 		{ RT_BINDING_IMAGES, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxImages, VK_SHADER_STAGE_ALL, nullptr },
+		{ RT_BINDING_TLAS, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_ALL, nullptr },
 		{ RT_BINDING_TEXTURES, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextures, VK_SHADER_STAGE_ALL, nullptr },
 	};
 	// A slot can be written while frames in flight use the others; unwritten slots are never read.
+	// The TLAS is written once, before the first frame (rt_world.cpp), so it needs no update-after-bind.
 	const VkDescriptorBindingFlags updatable = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
 		| VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
 	const VkDescriptorBindingFlags flags[] = {
-		0, updatable, updatable | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
+		0, updatable, 0, updatable | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
 	VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlags = {
 		VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
 	bindingFlags.bindingCount = (uint32_t)std::size(flags);
@@ -400,6 +402,7 @@ bool CreateBindless()
 	const VkDescriptorPoolSize sizes[] = {
 		{ VK_DESCRIPTOR_TYPE_SAMPLER, RT_SAMPLER_COUNT },
 		{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, kMaxImages },
+		{ VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1 },
 		{ VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, kMaxTextures },
 	};
 	VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };

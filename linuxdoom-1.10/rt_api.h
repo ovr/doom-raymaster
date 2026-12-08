@@ -185,6 +185,10 @@ typedef struct
 // The view for the next RT_PresentScreen and the repaints after it; NULL for none.
 void RT_SetFrame (const rt_frame_t *frame);
 
+// Before each RT_PresentScreen: screenmask (v_video.h) when the frame has a 3D view, else
+// NULL. The traced view shows in the view window where the mask is 0.
+void RT_SetScreenMask (const uint8_t *mask);
+
 #ifdef __cplusplus
 }
 #endif

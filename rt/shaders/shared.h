@@ -22,8 +22,8 @@ struct float2 { float x, y; };
 // Set 0, the same in every pipeline.
 #define RT_BINDING_SAMPLERS	0	// immutable, RT_SAMPLER_*
 #define RT_BINDING_IMAGES	1	// storage images, any format
-#define RT_BINDING_TEXTURES	2	// sampled images
-#define RT_BINDING_TLAS		3	// the world's top-level acceleration structure
+#define RT_BINDING_TLAS		2	// the world's top-level acceleration structure
+#define RT_BINDING_TEXTURES	3	// sampled images; last, as its count is variable
 
 #define RT_SAMPLER_POINT_CLAMP	0
 #define RT_SAMPLER_LINEAR_CLAMP	1
@@ -36,6 +36,7 @@ struct PalettePush
 	uint64_t screen;	// device address of 320x200 palette indices
 	uint64_t palette;	// device address of 256 x 0x00RRGGBB
 	uint64_t view;		// 320x200 uints from the trace pass, 0 when there is no 3D view
+	uint64_t mask;		// 320x200 bytes, screenmask: 0 where the traced view shows
 	uint dstImage;		// RT_BINDING_IMAGES slot
 	uint viewX, viewY, viewW, viewH;	// the view window the traced indices fill
 };
@@ -128,6 +129,12 @@ struct HeightsPush
 	uint skyflatnum;
 };
 
+// What the trace pass hit, in bits 8-9 of each pixel of TracePush::dst.
+#define RT_HIT_MISS	0
+#define RT_HIT_SKY	1
+#define RT_HIT_FLAT	2
+#define RT_HIT_WALL	3
+
 struct TracePush
 {
 	uint64_t view;		// rt_view_t
@@ -140,7 +147,9 @@ struct TracePush
 	uint64_t textures;	// GpuTexture per texture, then a slot per flat
 	uint64_t colormaps;	// 34 x 256 bytes
 	uint64_t tables;	// RT_TABLE_*
-	uint64_t dst;		// 320x200 uints: a palette index per pixel
+	uint64_t dst;		// 320x200 uints: a palette index per pixel, RT_HIT_* << 8
+	uint64_t hits;		// 320x200 uints by view pixel: surface + 1, 0 for none
+	uint64_t segColumns;	// 320 uints per seg: nonzero where the seg shows in that column
 	uint numtextures;
 	uint numflats;
 };

@@ -14,6 +14,7 @@
 #include "m_argv.h"
 #include "m_swap.h"
 #include "p_setup.h"
+#include "r_interp.h"
 #include "r_local.h"
 #include "r_sky.h"
 #include "tables.h"
@@ -323,14 +324,18 @@ static void RTG_CheckLevel (void)
     RT_LoadLevel (&level);
 }
 
+// The software view's eye (R_SetupFrame), at r_frac.
 static void RTG_ExportView (rt_view_t* view, player_t* player)
 {
+    fixed_t	x, y, z;
+    angle_t	angle;
     int		i, j;
 
-    view->x = player->mo->x;
-    view->y = player->mo->y;
-    view->z = player->viewz;
-    view->angle = player->mo->angle + viewangleoffset;
+    R_InterpView (player, &x, &y, &z, &angle);
+    view->x = x;
+    view->y = y;
+    view->z = z;
+    view->angle = angle + viewangleoffset;
     view->extralight = player->extralight;
     view->fixedcolormap = player->fixedcolormap;
     view->skytexture = skytexture;
@@ -387,8 +392,8 @@ void RTG_Frame (boolean viewdrawn)
     rtg_sectors = RTG_Alloc (rtg_sectors, numsectors * sizeof(*rtg_sectors));
     for (i = 0 ; i < numsectors ; i++)
     {
-	rtg_sectors[i].floorheight = sectors[i].floorheight;
-	rtg_sectors[i].ceilingheight = sectors[i].ceilingheight;
+	rtg_sectors[i].floorheight = R_InterpFloor (&sectors[i]);
+	rtg_sectors[i].ceilingheight = R_InterpCeiling (&sectors[i]);
 	rtg_sectors[i].floorpic = sectors[i].floorpic;
 	rtg_sectors[i].ceilingpic = sectors[i].ceilingpic;
 	rtg_sectors[i].lightlevel = sectors[i].lightlevel;

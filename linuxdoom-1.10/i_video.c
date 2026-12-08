@@ -51,6 +51,7 @@
 #define RT_PresentScreen(screen, palette)
 #define RT_TestResult() 0
 #define RT_ReadScreen(rgba) 0
+#define RT_SetScreenMask(mask)
 #define RT_Shutdown()
 #endif
 
@@ -532,6 +533,7 @@ void I_FinishUpdate (void)
 
     if (win_rt)
     {
+	RT_SetScreenMask (d_view3d ? screenmask : NULL);
 	RT_PresentScreen (screens[0], win_palette);
 	// -rtnrdtest ends the program once it has its numbers.
 	if (RT_TestResult () > 0)
@@ -647,6 +649,9 @@ static void I_InitRenderer (void)
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
     win_rt = RT_Init (win_hwnd, flags) != 0;
+    // The GPU draws the 3D view where screenmask leaves it; the software view still
+    // draws into screens[0] under it, which -rtcompare compares with.
+    d_splitview = win_rt;
     if (!win_rt && (flags & RT_INIT_NRDTEST))
 	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");
     if (!win_rt)

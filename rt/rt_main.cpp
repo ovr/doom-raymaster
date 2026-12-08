@@ -4,17 +4,16 @@
 
 // The C API (rt_api.h) and the frame. A frame is one command buffer:
 //
-//   upload ring: screen (64000 bytes), palette (1 KB)
-//   palette_cs:  screen through the palette -> s.screen, 320x200 RGBA8 (GENERAL)
+//   upload ring: screen (64000 bytes), palette (1 KB), the world's frame state
+//   world:       with a view, the traced view's palette indices (rt_world.cpp)
+//   palette_cs:  screen through the palette -> s.screen, 320x200 RGBA8 (GENERAL), with the
+//                traced indices in the view window
 //   present:     s.screen at 4:3 with black bars -> swapchain image, then vkQueuePresentKHR
 //
-// Passes that come later record between the two and leave their result where present reads it.
-// -rtnrdtest does so: its NRD frame (rt_nrd_test.cpp) gives present another image.
+// -rtnrdtest gives present another image: its NRD frame (rt_nrd_test.cpp).
 
-#include "rt_local.h"
+#include "rt_world.h"
 #include "rt_nrd.h"
-#include "rt_level.h"
-#include "../linuxdoom-1.10/rt_api.h"
 
 #include "palette_cs.h"
 #include "present_vs.h"
@@ -47,6 +46,7 @@ struct State
 	bool ready = false;
 	bool failed = false;
 	bool check = false;
+	bool compare = false;
 	bool resize = false;
 	bool minimized = false;
 
@@ -109,7 +109,7 @@ bool CreateResources()
 
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
 	s.presentPipeline = CreateGraphicsPipeline(RT_SPIRV(present_vs), RT_SPIRV(present_ps), swap.format.format);
-	return s.palettePipeline && s.presentPipeline;
+	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare);
 }
 
 void DestroyResources()
@@ -117,6 +117,7 @@ void DestroyResources()
 	if (!ctx.device)
 		return;
 	vkDeviceWaitIdle(ctx.device);
+	WorldDestroy();
 	if (s.palettePipeline)
 		vkDestroyPipeline(ctx.device, s.palettePipeline, nullptr);
 	if (s.presentPipeline)
@@ -153,14 +154,15 @@ void Fail()
 	fflush(stdout);
 }
 
-void RecordPalettePass(VkCommandBuffer cmd, VkDeviceAddress screen, VkDeviceAddress palette)
+void RecordPalettePass(VkCommandBuffer cmd, VkDeviceAddress screen, VkDeviceAddress palette, const WorldOutput &view)
 {
 	// The previous frame's present, or a readback, may still read the image.
 	ImageBarrier(cmd, s.screen.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.palettePipeline);
-	Push(cmd, PalettePush{ screen, palette, s.screen.imageSlot });
+	Push(cmd, PalettePush{ screen, palette, view.indices, view.mask, s.screen.imageSlot,
+		view.x, view.y, view.width, view.height });
 	vkCmdDispatch(cmd, RT_SCREEN_WIDTH / 8, RT_SCREEN_HEIGHT / 8, 1);
 	ImageBarrier(cmd, s.screen.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
@@ -210,12 +212,12 @@ void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D exten
 	vkCmdEndRendering(cmd);
 }
 
-// -rtcheck: the GPU's palette pass against the same lookup on the CPU, then the whole
-// presented frame through RT_ReadLastFrame into rtcheck.png.
-void RunCheck(const uint8_t *screen, const uint32_t *palette)
+// The 320x200 RGBA8 image the last frame's palette pass made.
+bool ReadScreenImage(uint8_t *rgba)
 {
 	Buffer readback;
 	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	bool ok = false;
 	if (CreateBuffer(readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback))
 		cmd = BeginOneShot();
 	if (cmd)
@@ -229,21 +231,34 @@ void RunCheck(const uint8_t *screen, const uint32_t *palette)
 		vkCmdCopyImageToBuffer(cmd, s.screen.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &region);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-		if (EndOneShot(cmd))
-		{
-			vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
-			uint32_t match = 0;
-			for (uint32_t i = 0; i < kScreenPixels; i++)
-			{
-				const uint32_t rgb = palette[screen[i]];
-				const uint8_t *p = readback.mapped + i * 4;
-				match += p[0] == ((rgb >> 16) & 0xff) && p[1] == ((rgb >> 8) & 0xff)
-					&& p[2] == (rgb & 0xff) && p[3] == 0xff;
-			}
-			printf("RT check: %u/%u pixels match\n", match, kScreenPixels);
-		}
+		ok = EndOneShot(cmd);
+	}
+	if (ok)
+	{
+		vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
+		memcpy(rgba, readback.mapped, kScreenPixels * 4);
 	}
 	DestroyBuffer(readback);
+	return ok;
+}
+
+// -rtcheck: the GPU's palette pass against the same lookup on the CPU (with the traced view as
+// palette_cs composes it), then the presented frame through RT_ReadLastFrame into rtcheck.png.
+void RunCheck(const uint8_t *screen, const uint32_t *palette)
+{
+	std::vector<uint8_t> image(kScreenPixels * 4), indices(kScreenPixels);
+	if (ReadScreenImage(image.data()) && WorldComposite(screen, indices.data()))
+	{
+		uint32_t match = 0;
+		for (uint32_t i = 0; i < kScreenPixels; i++)
+		{
+			const uint32_t rgb = palette[indices[i]];
+			const uint8_t *p = &image[i * 4];
+			match += p[0] == ((rgb >> 16) & 0xff) && p[1] == ((rgb >> 8) & 0xff)
+				&& p[2] == (rgb & 0xff) && p[3] == 0xff;
+		}
+		printf("RT check: %u/%u pixels match\n", match, kScreenPixels);
+	}
 
 	int w = 0, h = 0;
 	RT_ReadLastFrame(nullptr, 0, &w, &h);
@@ -261,6 +276,7 @@ int RT_Init(void *hwnd, int flags)
 	if (s.ready)
 		return 1;
 
+	s.compare = (flags & RT_INIT_COMPARE) != 0;
 	if (!CreateInstance(flags & RT_INIT_DEBUG)
 		|| !CreateSurface((HWND)hwnd)
 		|| !CreateDevice(swap.surface)
@@ -327,18 +343,19 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 	else if (!Check(r, "vkAcquireNextImageKHR"))
 		return Fail();
 	vkResetFences(ctx.device, 1, &f.fence);
+	WorldBeginFrame(s.frame);
 
 	s.upload.BeginFrame(s.frame);
 	const VkDeviceAddress screenAddress = s.upload.Push(screen, kScreenPixels);
 	const VkDeviceAddress paletteAddress = s.upload.Push(palette, 256 * sizeof(uint32_t));
-	s.upload.Flush();
 
 	vkResetCommandPool(ctx.device, f.pool, 0);
 	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
 	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 	vkBeginCommandBuffer(f.cmd, &begin);
 	BindGlobals(f.cmd);
-	RecordPalettePass(f.cmd, screenAddress, paletteAddress);
+	const WorldOutput view = WorldRecord(f.cmd, s.upload, s.frame);
+	RecordPalettePass(f.cmd, screenAddress, paletteAddress, view);
 	s.shown = &s.screen;
 	if (s.nrdTest)
 		NrdTestRecord(f.cmd, s.frame, s.shown);
@@ -355,6 +372,7 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 		VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 	if (!Check(vkEndCommandBuffer(f.cmd), "vkEndCommandBuffer"))
 		return Fail();
+	s.upload.Flush();
 
 	VkSemaphoreSubmitInfo wait = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
 	wait.semaphore = f.acquired;
@@ -373,6 +391,7 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 	submit.pSignalSemaphoreInfos = &signal;
 	if (!Check(vkQueueSubmit2(ctx.queue, 1, &submit, f.fence), "vkQueueSubmit2"))
 		return Fail();
+	WorldAfterSubmit(f.fence, palette);
 
 	VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
 	present.waitSemaphoreCount = 1;
@@ -465,26 +484,33 @@ int RT_Active(void)
 	return s.ready && !s.failed;
 }
 
-void RT_LoadResources(const rt_resources_t *)
+void RT_LoadResources(const rt_resources_t *resources)
 {
+	if (s.ready && !s.failed)
+		WorldLoadResources(*resources);
 }
 
 void RT_LoadLevel(const rt_level_t *level)
 {
-	LevelGeometry g;
-	BuildLevelGeometry(*level, g);
-	printf("RT_LoadLevel: %s: %zu polygons, %u empty subsectors, %zu vertices, %zu triangles\n",
-		level->name, g.polygons.size(), g.emptySubsectors, g.rules.size(), g.triSurface.size());
-	fflush(stdout);
+	if (s.ready && !s.failed)
+		WorldLoadLevel(*level);
 }
 
-void RT_SetFrame(const rt_frame_t *)
+void RT_SetFrame(const rt_frame_t *frame)
 {
+	if (s.ready && !s.failed)
+		WorldSetFrame(frame);
 }
 
-int RT_ReadScreen(uint8_t *)
+void RT_SetScreenMask(const uint8_t *mask)
 {
-	return 0;
+	if (s.ready && !s.failed)
+		WorldSetScreenMask(mask);
+}
+
+int RT_ReadScreen(uint8_t *rgba)
+{
+	return s.ready && !s.failed && s.presented && ReadScreenImage(rgba);
 }
 
 void RT_Shutdown(void)
@@ -492,6 +518,8 @@ void RT_Shutdown(void)
 	if (!ctx.instance)
 		return;
 	const bool debug = ctx.debug;
+	if (s.ready)
+		WorldReport();
 	Destroy();
 	if (debug)
 		printf("RT_Shutdown: %u validation messages\n", ctx.messages);

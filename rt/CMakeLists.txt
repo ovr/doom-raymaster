@@ -16,6 +16,8 @@ add_library(doom_rt STATIC
 	rt_local.h
 	rt_level.h
 	rt_level.cpp
+	rt_world.h
+	rt_world.cpp
 	rt_device.cpp
 	rt_swapchain.cpp
 	rt_main.cpp
@@ -71,6 +73,9 @@ endfunction()
 rt_shader(palette_cs cs)
 rt_shader(present_vs vs)
 rt_shader(present_ps ps)
+rt_shader(heights_cs cs)
+rt_shader(trace_cs cs)
+rt_shader(shade_cs cs)
 
 # The denoiser (rt_nrd.h): without it the rt_nrd.h stubs say no and the build stays GPL-clean.
 target_sources(doom_rt PRIVATE rt_nrd.h)
