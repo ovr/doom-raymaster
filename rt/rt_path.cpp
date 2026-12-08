@@ -28,8 +28,9 @@ static_assert(sizeof(GpuLightEntry) == 36);
 
 namespace {
 
-// Tuned on E1M1, E1M3, E3M6, E4M7 and MAP01 against the classic look (-rtcalib).
-constexpr float kDefaultFill = 0.75f;
+// The user's choice from a sheet of 0.75/0.4/0.2/0.05: lamps, shadows and the bounce show,
+// rooms without lamps stay readable. 0.75 was the closest to classic (-rtcalib).
+constexpr float kDefaultFill = 0.4f;
 constexpr float kDefaultEmitSeen = 0.35f;
 constexpr float kExposure = 1.0f;
 constexpr uint32_t kCandidates = 8, kBounceCandidates = 4;
