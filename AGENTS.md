@@ -20,7 +20,7 @@ Keep this file current: a change of what it describes changes its text in the sa
 - `CMakeLists.txt`: the Windows build (`rt/CMakeLists.txt` for the renderer). `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
-- `tools/`: the WAD tools (see Tools and test scenes).
+- `tools/`: the WAD tools and the test scenes (see Tools and test scenes).
 - `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG). After cloning run `git submodule update --init`; a new worktree needs it too.
 
 ## Build and run
@@ -59,12 +59,19 @@ Rendering work is judged on frames that repeat byte for byte (`d_harness.c`). Ex
 
 ## Tools and test scenes
 
-Python 3; `tools/wad` needs only the standard library.
+Python 3 (`tools/wad` needs only the standard library; `analyze.py` needs numpy and Pillow, and ffmpeg for `--video`).
 
 - `tools/wad/wad.py`: reads and writes WADs and the vanilla map lumps; also a CLI (`lumps`, `maps`, `textures`, `flats`, `demos`, `show`).
 - `tools/wad/make_lab.py build/lab/lab.wad`: "the lab", a DOOM2 PWAD (MAP01, vanilla specials only) with one room per lighting case around a hub: a white room with a light panel, a sky courtyard, a dark torch hall, a door, lift and crusher, deep water, the light specials 1 2 3 8 12 13, grates, a scrolling wall and nukage. The BSP comes from guillotine cuts of the layout; `--rooms` lists the rooms and viewpoints, `--start ROOM` moves the player start, `--scenes` prints the lab lines of `scenes.txt`.
 - `tools/wad/check_map.py <wad> <map>...`: walks random points of every sector down the BSP (id's `R_PointOnSide` in fixed point) and checks the sector found, the node, seg and subsector ranges, the BLOCKMAP and the REJECT size.
-- A wall texture shorter than its wall draws memory past its columns (id's tutti-frutti), which changes from run to run: the lab keeps such walls out.
+- `tools/scenes/scenes.txt`: one scene per line, `name | doom|doom2 | game args | captures` (`{lab}` is the lab WAD): the IWAD demos, retail viewpoints (light panels and flats, nukage, lava, sky, a dark area) and one viewpoint per lab room. Viewpoints use `-camera`, `-notarget` and `-screenblocks 11`.
+- `tools/scenes/run-scenes.ps1 -Exe build\Release\doom.exe -Out build\scenes [-Renderer sw,rt] [-Scenes lab-*] [-FixedFps 35]`: runs each scene under `-fixedfps` with `-captureexit` in `<Out>\<renderer>\<scene>` (captures, `statehash.txt`, `log.txt`), builds the lab when it is missing, writes `<Out>\summary.txt` and exits 1 if a run failed, timed out or lost a capture. A software run of a scene takes about 0.1 s, a demo up to 1 s.
+- `tools/scenes/analyze.py`, on scene folders or run folders (`<Out>\<renderer>`):
+  - `sheet`: a contact sheet, 320x200 frames doubled; `--only t00070` takes one frame per scene.
+  - `pair A B --labels sw,rt [--video]`: A and B side by side per frame, and an MP4 of the pairs at 35 fps.
+  - `compare A B [--gate ssim>=0.98 ...] [--json]`: per frame the share of equal pixels, PSNR, SSIM and the linear-luminance ratio B/A; exits 1 if a gate fails or a frame is missing.
+  - `flicker <scene>`: the mean luma change from frame to frame and a heat map of where it happens.
+- Two software runs give equal frames (`compare --gate match>=100`). A wall texture shorter than its wall draws memory past its columns (id's tutti-frutti), which changes from run to run: keep such walls out of scenes.
 
 ## Architecture
 

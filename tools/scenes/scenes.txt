@@ -1,0 +1,41 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+
+# One scene per line: name | doom|doom2 (the IWAD) | game args | captures for -captureat.
+# {lab} is the lab PWAD of tools/wad/make_lab.py; run-scenes.ps1 adds -fixedfps, the capture
+# options, -captureexit and -nosound -nomouse -noactivate.
+
+# The IWAD demos, six tics spread over each demo's length.
+demo-d1-1 | doom  | -playdemo demo1 | tic:245,tic:490,tic:735,tic:975,tic:1220,tic:1465
+demo-d1-2 | doom  | -playdemo demo2 | tic:335,tic:670,tic:1005,tic:1340,tic:1675,tic:2010
+demo-d1-3 | doom  | -playdemo demo3 | tic:550,tic:1105,tic:1655,tic:2205,tic:2760,tic:3310
+demo-d1-4 | doom  | -playdemo demo4 | tic:115,tic:235,tic:350,tic:465,tic:585,tic:700
+demo-d2-1 | doom2 | -playdemo demo1 | tic:170,tic:345,tic:515,tic:690,tic:860,tic:1035
+demo-d2-2 | doom2 | -playdemo demo2 | tic:285,tic:570,tic:860,tic:1145,tic:1430,tic:1715
+demo-d2-3 | doom2 | -playdemo demo3 | tic:640,tic:1275,tic:1915,tic:2555,tic:3195,tic:3830
+
+# Retail viewpoints found from the map data: inside a sector, facing the feature, 200-600 units off.
+e1m1-nukage     | doom  | -warp 1 1 -camera 2912 -3600 97 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e1m3-outdoor    | doom  | -warp 1 3 -camera -672 -832 209 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e1m4-lightwall  | doom  | -warp 1 4 -camera -704 1008 279 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e1m5-lightflat  | doom  | -warp 1 5 -camera 1184 992 46 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e3m1-hell       | doom  | -warp 3 1 -camera -800 512 295 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e3m6-lava       | doom  | -warp 3 6 -camera -368 -288 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+e4m7-dark       | doom  | -warp 4 7 -camera 800 96 309 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+map01-lightflat | doom2 | -warp 1 -camera 448 1856 99 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+map04-lightwall | doom2 | -warp 4 -camera -800 640 263 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+map07-outdoor   | doom2 | -warp 7 -camera -1568 208 268 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+map15-outdoor   | doom2 | -warp 15 -camera 640 1248 28 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+map21-nukage    | doom2 | -warp 21 -camera 1616 4736 34 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+
+# The lab, one viewpoint per room (make_lab.py --scenes prints these lines).
+lab-hub       | doom2 | -file {lab} -warp 1 -camera 0 -160 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-white     | doom2 | -file {lab} -warp 1 -camera -192 432 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-courtyard | doom2 | -file {lab} -warp 1 -camera 96 448 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-mech      | doom2 | -file {lab} -warp 1 -camera 416 64 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-lights    | doom2 | -file {lab} -warp 1 -camera 704 -288 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:40,tic:45,tic:50,tic:55,tic:60,tic:65,tic:70
+lab-water     | doom2 | -file {lab} -warp 1 -camera 192 -424 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-torches   | doom2 | -file {lab} -warp 1 -camera -160 -416 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-grates    | doom2 | -file {lab} -warp 1 -camera -432 -176 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-nukage    | doom2 | -file {lab} -warp 1 -camera -448 352 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
