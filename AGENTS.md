@@ -19,6 +19,7 @@ Keep this file current: a change of what it describes changes its text in the sa
 - `CMakeLists.txt`: the Windows build. `linuxdoom-1.10/Makefile` is the old X11 one and no longer builds.
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
+- `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG). After cloning run `git submodule update --init`; a new worktree needs it too.
 
 ## Build and run
 
