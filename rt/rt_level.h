@@ -6,7 +6,8 @@
 //
 // Floors and ceilings: subsectors have no polygons in the WAD, so the map's box is clipped
 // down the BSP by the exact node partitions, then by the linedef line of each of the
-// subsector's segs. Walls: a strip per seg and tier along the linedef line. Points are welded
+// subsector's segs. Walls: a strip per seg and tier along the linedef line, and one more for
+// a two-sided line's middle texture (non-opaque, in a BLAS of its own). Points are welded
 // on a 1/256 grid and every point lying on an edge is inserted into it, so neighbouring
 // triangles share their edges exactly (no T-junctions to leak rays through).
 //
@@ -39,6 +40,8 @@ struct LevelGeometry
 	std::vector<GpuRule> rules;	// per vertex
 	std::vector<uint32_t> indices;	// 3 per triangle
 	std::vector<uint32_t> triSurface;
+	std::vector<uint32_t> maskedIndices;	// the masked middles, a BLAS of their own
+	std::vector<uint32_t> maskedTriSurface;
 	std::vector<GpuSurface> surfaces;
 	std::vector<GpuSeg> segs;
 

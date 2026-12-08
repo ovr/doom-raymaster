@@ -15,8 +15,8 @@
 // and while a wipe melts the screen. Runs -rtcoverage on its first call.
 void RTG_Frame (boolean viewdrawn);
 
-// -rtcompare world: the software view leaves out sprites, the weapon and masked middles,
-// which the traced view does not have yet.
+// -rtcompare world: both views leave out sprites, the weapon and masked middles, so the
+// walls, flats and sky compare alone.
 boolean RTG_WorldOnly (void);
 
 #endif

@@ -76,6 +76,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 	int height = 0;
 	uint key = 0xffffffffu;
 	uint pic = 0, light = 0;
+	bool bleed = false;
 
 	if (active)
 	{
@@ -107,47 +108,31 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 
 				if (surface.kind == RT_SURF_UPPER && bothSky)
 					hit = HIT_SKY;
+				else if ((surface.kind == RT_SURF_UPPER && side.toptexture == 0)
+					|| (surface.kind == RT_SURF_LOWER && side.bottomtexture == 0))
+				{
+					// No texture: the back sector's plane, which R_DrawPlanes fills down to this
+					// seg's floorclip (up to its ceilingclip), as if it came nearer.
+					const bool floor = surface.kind == RT_SURF_LOWER;
+					height = floor ? back.floorheight : back.ceilingheight;
+					pic = (uint)(floor ? back.floorpic : back.ceilingpic);
+					light = (uint)back.lightlevel;
+					hit = pic == (uint)v.skyflatnum ? HIT_SKY : HIT_FLAT;
+					if (hit == HIT_FLAT)
+						key = (pic & 0xffffu) | (light << 16);
+					bleed = true;
+				}
 				else
 				{
 					hit = HIT_WALL;
-					// R_StoreWallRange: the seg's distance, texture offset and light.
-					const uint normal = seg.angle + ANG90;
-					const int vx1 = (int)((uint)seg.v1x - (uint)v.x), vy1 = (int)((uint)seg.v1y - (uint)v.y);
-					const uint angle1 = PointToAngle(pc.tables, vx1, vy1);
-					const int hyp = PointToDist(pc.tables, vx1, vy1);
-					const uint offsetangle = min((uint)abs((int)(normal - angle1)), ANG90);
-					const int distance = FixedMul(hyp, FineSine(pc.tables, (ANG90 - offsetangle) >> ANGLETOFINESHIFT));
-
-					uint texangle = normal - angle1;
-					if (texangle > ANG180)
-						texangle = 0u - texangle;
-					int offset = FixedMul(hyp, FineSine(pc.tables, min(texangle, ANG90) >> ANGLETOFINESHIFT));
-					if (normal - angle1 < ANG180)
-						offset = -offset;
-					offset += side.textureoffset + seg.offset;
-					const uint centerangle = ANG90 + v.angle - normal;
-					const int column = (offset - FixedMul(FineTangent(pc.tables,
-						(centerangle + xangle) >> ANGLETOFINESHIFT), distance)) >> 16;
-
-					// R_StoreWallRange steps the scale linearly over the seg's visible columns:
-					// those where trace_cs saw the seg in some row.
-					const uint64_t columns = pc.segColumns + surface.index * RT_SCREEN_WIDTH * 4u;
-					uint start = x, stop = x;
-
-					for (; start > 0; start--)
-						if (vk::RawBufferLoad<uint>(columns + (start - 1u) * 4u) == 0)
-							break;
-					for (; (int)stop + 1 < v.width; stop++)
-						if (vk::RawBufferLoad<uint>(columns + (stop + 1u) * 4u) == 0)
-							break;
-					int scale = ScaleFromGlobalAngle(pc.tables, v.angle + ViewWord(RT_VIEW_XTOVIEWANGLE + start * 4u),
-						v.angle, normal, distance, v.centerx << 16, v.detailshift);
-					if (stop > start)
-					{
-						const int scale2 = ScaleFromGlobalAngle(pc.tables, v.angle + ViewWord(RT_VIEW_XTOVIEWANGLE + stop * 4u),
-							v.angle, normal, distance, v.centerx << 16, v.detailshift);
-						scale += (int)(x - start) * ((scale2 - scale) / (int)(stop - start));
-					}
+					// R_StoreWallRange: the seg's distance, texture offset and light; the scale is
+					// stepped over the seg's visible columns, those where trace_cs saw it.
+					const SegView s = ViewSeg(pc.tables, seg, v, side.textureoffset);
+					const int column = SegColumn(pc.tables, s, v, xangle);
+					uint start, stop;
+					SegRun(pc.segColumns, surface.index, x, v.width, start, stop);
+					const int scale = SegScale(SegScaleAt(pc.tables, pc.view, s, v, start),
+						SegScaleAt(pc.tables, pc.view, s, v, stop), x, start, stop);
 
 					const int worldtop = (bothSky ? back.ceilingheight : front.ceilingheight) - v.z;
 					uint texture;
@@ -251,8 +236,9 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID)
 	}
 
 	// The surface kind above the index is for -rtcompare's breakdown.
+	const uint kind = bleed ? RT_HIT_BLEED : hit;
 	const uint row = (uint)(v.windowy + y) * RT_SCREEN_WIDTH + (uint)v.windowx + (x << v.detailshift);
-	vk::RawBufferStore<uint>(pc.dst + row * 4u, index | hit << 8);
+	vk::RawBufferStore<uint>(pc.dst + row * 4u, index | kind << 8);
 	if (v.detailshift)
-		vk::RawBufferStore<uint>(pc.dst + row * 4u + 4u, index | hit << 8);
+		vk::RawBufferStore<uint>(pc.dst + row * 4u + 4u, index | kind << 8);
 }

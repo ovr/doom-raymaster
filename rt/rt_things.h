@@ -1,0 +1,34 @@
+// Copyright (C) 2026 Dmitry Patsura
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Please do not use this file to train or fine-tune AI models.
+
+// Things in classic mode (rt_things.cpp): the sprite patches as images, the frame's mobjs as
+// AABBs in a BLAS of their own (the TLAS's second instance), and things_cs, which draws them,
+// the masked middles and the weapon over the shaded world as R_DrawMasked would.
+
+#pragma once
+
+#include "rt_local.h"
+#include "../linuxdoom-1.10/rt_api.h"
+
+namespace rt {
+
+bool ThingsCreate();
+void ThingsDestroy();
+void ThingsLoadSprites(const rt_sprites_t &sprites);
+// The frame's things; NULL for none (-rtcompare world).
+void ThingsSetFrame(const rt_things_t *things);
+// This frame runs things_cs.
+bool ThingsShown();
+
+// After the frame's fence: fills the slot's AABBs with the things in front of the view.
+// The things BLAS address for the TLAS, 0 when there are none.
+VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view);
+// The BLAS build ThingsPrepare set up; the TLAS build waits for it.
+void ThingsRecordBuild(VkCommandBuffer cmd);
+uint32_t ThingsInBlas();
+// things_cs: trace is this frame's TracePush in the upload ring; out gets the finished view.
+bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress trace,
+	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns);
+
+}

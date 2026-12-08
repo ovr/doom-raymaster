@@ -54,6 +54,12 @@ struct PresentPush
 #define RT_SURF_MID		2	// one-sided wall
 #define RT_SURF_UPPER		3
 #define RT_SURF_LOWER		4
+#define RT_SURF_MASKED		5	// a two-sided line's middle texture, in the masked BLAS
+
+// TLAS instance masks.
+#define RT_MASK_WORLD		1	// opaque walls, floors and ceilings
+#define RT_MASK_THINGS		2	// an AABB per thing: its sprite is a card tested in the candidate loop
+#define RT_MASK_MASKED		4	// masked middles: non-opaque, their texels tested in the candidate loop
 
 struct GpuSurface
 {
@@ -70,7 +76,9 @@ struct GpuSurface
 #define RT_RULE_MID_TOP		2	// a's ceiling with a middle texture, else a's floor
 #define RT_RULE_UPPER_BOTTOM	3	// b's ceiling within a's floor..ceiling
 #define RT_RULE_UPPER_TOP	4	// a's ceiling with a top texture or sky on both, else UPPER_BOTTOM
-#define RT_RULE_LOWER_TOP	5	// b's floor within a's floor..ceiling with a bottom texture, else a's floor
+#define RT_RULE_LOWER_TOP	5	// b's floor within a's floor..ceiling
+#define RT_RULE_MASKED_BOTTOM	6	// the opening's bottom: the higher floor, below the lower ceiling
+#define RT_RULE_MASKED_TOP	7	// the opening's top with a middle texture, else MASKED_BOTTOM
 
 struct GpuRule
 {
@@ -129,11 +137,17 @@ struct HeightsPush
 	uint skyflatnum;
 };
 
-// What the trace pass hit, in bits 8-9 of each pixel of TracePush::dst.
+// What a pixel of TracePush::dst or ThingsPush::dst shows, in bits 8-11, for -rtcompare.
 #define RT_HIT_MISS	0
 #define RT_HIT_SKY	1
 #define RT_HIT_FLAT	2
 #define RT_HIT_WALL	3
+#define RT_HIT_BLEED	4	// a missing upper or lower texture: the plane behind shows through
+#define RT_HIT_THING	5
+#define RT_HIT_MASKED	6
+#define RT_HIT_WEAPON	7
+#define RT_HIT_FUZZ	8	// the shadow's fuzz, approximated: left out of the comparison
+#define RT_HIT_KINDS	9
 
 struct TracePush
 {
@@ -150,8 +164,38 @@ struct TracePush
 	uint64_t dst;		// 320x200 uints: a palette index per pixel, RT_HIT_* << 8
 	uint64_t hits;		// 320x200 uints by view pixel: surface + 1, 0 for none
 	uint64_t segColumns;	// 320 uints per seg: nonzero where the seg shows in that column
+	uint64_t depth;		// 320x200 floats by view pixel: the hit's distance along the view axis
 	uint numtextures;
 	uint numflats;
+};
+
+// Sprites (rt_things.cpp). A frame is 9 uints: rotate, then lump | flip << 31 per rotation.
+#define RT_SPRITE_FRAME_BYTES	36
+
+struct GpuSpriteLump
+{
+	uint slot;		// R8G8 image: index, coverage
+	int width, height;
+	int leftoffset, topoffset;
+	uint mask[2];		// 8x8 cells of the patch, bit y*8+x set where a texel is covered
+	uint pad;
+};
+
+// rt_thing_t and rt_psprite_t (rt_api.h) as they are uploaded.
+#define RT_THING_BYTES		32
+#define RT_PSPRITE_BYTES	32
+
+struct ThingsPush
+{
+	uint64_t trace;		// this frame's TracePush, in the upload ring
+	uint64_t things;	// rt_thing_t
+	uint64_t frames;	// RT_SPRITE_FRAME_BYTES per sprite frame
+	uint64_t lumps;		// GpuSpriteLump per sprite lump
+	uint64_t translations;	// 3 x 256 bytes
+	uint64_t psprites;	// 2 x rt_psprite_t
+	uint64_t maskedTriSurface;	// surface per triangle of the masked BLAS
+	uint64_t dst;		// 320x200 uints as TracePush::dst, with things, masked middles and weapon
+	uint numthings;
 };
 
 #ifndef __HLSL_VERSION

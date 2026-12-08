@@ -36,6 +36,7 @@ add_executable(doom
 	${GAME_DIR}/d_main.c
 	${GAME_DIR}/d_harness.c
 	${GAME_DIR}/rt_game.c
+	${GAME_DIR}/rt_sprites.c
 	${GAME_DIR}/d_net.c
 	${GAME_DIR}/d_items.c
 	${GAME_DIR}/g_game.c

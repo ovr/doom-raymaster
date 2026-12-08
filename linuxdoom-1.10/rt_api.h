@@ -103,6 +103,7 @@ typedef struct
     const rt_seg_t	*segs;
     const rt_subsector_t *subsectors;
     const rt_node_t	*nodes;
+    const int16_t	*midtextures;	// numsides, at load: two-sided lines with one get a masked middle
 } rt_level_t;
 
 // Builds the level's geometry; frames before the next RT_LoadLevel refer to it.
@@ -136,6 +137,70 @@ typedef struct
 
 // Once, before the first level: the renderer keeps its own copies.
 void RT_LoadResources (const rt_resources_t *resources);
+
+
+// A sprite patch (S_START..S_END) as R_DrawMaskedColumn sees its posts.
+typedef struct
+{
+    int32_t	width, height;
+    int32_t	leftoffset, topoffset;	// spriteoffset, spritetopoffset in whole units
+    const uint8_t *pixels;		// width x height x 2: index, coverage 0 or 255
+} rt_sprite_lump_t;
+
+// spriteframe_t: lump[r] for rotation r, the same in all eight when it does not rotate.
+typedef struct
+{
+    int32_t	rotate;
+    int32_t	lump[8];		// into rt_sprites_t::lumps
+    uint8_t	flip[8];
+} rt_sprite_frame_t;
+
+typedef struct
+{
+    int32_t			numlumps, numframes;
+    const rt_sprite_lump_t	*lumps;
+    const rt_sprite_frame_t	*frames;	// the frames of every sprite, sprite after sprite
+    const uint8_t		*translations;	// 3 x 256: the green ramp to gray, brown, red
+} rt_sprites_t;
+
+// Once, with RT_LoadResources.
+void RT_LoadSprites (const rt_sprites_t *sprites);
+
+
+enum
+{
+    RT_THING_FULLBRIGHT	= 1,	// FF_FULLBRIGHT: colormap 0
+    RT_THING_SHADOW	= 2,	// MF_SHADOW: fuzz
+    RT_THING_TRANSLATION = 4	// times 1..3: MF_TRANSLATION's table
+};
+
+// A mobj linked into a sector, at r_frac (R_InterpMobj).
+typedef struct
+{
+    int32_t	x, y, z;
+    uint32_t	angle;
+    int32_t	frame;		// into rt_sprites_t::frames
+    int32_t	sector;		// whose thing list holds it: its light
+    int32_t	flags;		// RT_THING_*
+    int32_t	pad;
+} rt_thing_t;
+
+// A weapon sprite as R_DrawPSprite projects it; lump -1 for none.
+typedef struct
+{
+    int32_t	lump;
+    int32_t	x1, x2;		// the vissprite's columns, x1 before clipping to the view
+    int32_t	startfrac, xiscale;
+    int32_t	texturemid, scale;
+    int32_t	colormap;	// -1 for the shadow's fuzz
+} rt_psprite_t;
+
+typedef struct
+{
+    int32_t		numthings;
+    const rt_thing_t	*things;
+    rt_psprite_t	psprites[2];	// drawn in order: the weapon, its flash
+} rt_things_t;
 
 
 typedef struct
@@ -180,6 +245,7 @@ typedef struct
     const int32_t		*texturetranslation;
     const int32_t		*flattranslation;
     const uint8_t		*screen;	// 320x200 the software drew, for -rtcompare
+    const rt_things_t		*things;	// NULL: walls, flats and sky only (-rtcompare world)
 } rt_frame_t;
 
 // The view for the next RT_PresentScreen and the repaints after it; NULL for none.

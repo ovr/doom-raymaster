@@ -13,6 +13,7 @@
 // -rtnrdtest gives present another image: its NRD frame (rt_nrd_test.cpp).
 
 #include "rt_world.h"
+#include "rt_things.h"
 #include "rt_nrd.h"
 
 #include "palette_cs.h"
@@ -488,6 +489,12 @@ void RT_LoadResources(const rt_resources_t *resources)
 {
 	if (s.ready && !s.failed)
 		WorldLoadResources(*resources);
+}
+
+void RT_LoadSprites(const rt_sprites_t *sprites)
+{
+	if (s.ready && !s.failed)
+		ThingsLoadSprites(*sprites);
 }
 
 void RT_LoadLevel(const rt_level_t *level)

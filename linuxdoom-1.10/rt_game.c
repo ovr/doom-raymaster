@@ -27,6 +27,7 @@
 #ifdef DOOM_RT
 
 #include "rt_api.h"
+#include "rt_sprites.h"
 
 #define RTG_COLUMNROWS	128	// R_DrawColumn reads (frac>>FRACBITS)&127
 #define RTG_COLORMAPS	34
@@ -40,6 +41,7 @@ static rt_line_t*	rtg_lines;
 static rt_seg_t*	rtg_segs;
 static rt_subsector_t*	rtg_subsectors;
 static rt_node_t*	rtg_nodes;
+static int16_t*		rtg_midtextures;
 static rt_sector_state_t* rtg_sectors;
 static rt_side_state_t*	rtg_sides;
 static int32_t*		rtg_translation;
@@ -248,6 +250,10 @@ static void RTG_ExportLevel (rt_level_t* level)
 	rtg_nodes[i].children[1] = nodes[i].children[1];
     }
 
+    rtg_midtextures = RTG_Alloc (rtg_midtextures, numsides * sizeof(*rtg_midtextures));
+    for (i = 0 ; i < numsides ; i++)
+	rtg_midtextures[i] = sides[i].midtexture;
+
     level->name = rtg_levelname;
     level->numvertexes = numvertexes;
     level->numlines = numlines;
@@ -261,6 +267,7 @@ static void RTG_ExportLevel (rt_level_t* level)
     level->segs = rtg_segs;
     level->subsectors = rtg_subsectors;
     level->nodes = rtg_nodes;
+    level->midtextures = rtg_midtextures;
 }
 
 
@@ -385,6 +392,7 @@ void RTG_Frame (boolean viewdrawn)
     if (!rtg_resources)
     {
 	RTG_LoadResources ();
+	RTG_LoadSprites ();
 	rtg_resources = true;
     }
     RTG_CheckLevel ();
@@ -422,6 +430,7 @@ void RTG_Frame (boolean viewdrawn)
     rtg_frame.texturetranslation = rtg_translation;
     rtg_frame.flattranslation = rtg_translation + numtextures;
     rtg_frame.screen = screens[0];
+    rtg_frame.things = RTG_WorldOnly () ? NULL : RTG_ExportThings (&players[displayplayer]);
     RT_SetFrame (&rtg_frame);
 }
 

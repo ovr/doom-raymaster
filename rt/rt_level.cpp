@@ -299,8 +299,10 @@ private:
 
 	void AddTriangle(uint32_t a, uint32_t b, uint32_t c, uint32_t surface)
 	{
-		g.indices.insert(g.indices.end(), { a, b, c });
-		g.triSurface.push_back(surface);
+		const bool masked = g.surfaces[surface].kind == RT_SURF_MASKED;
+		std::vector<uint32_t> &indices = masked ? g.maskedIndices : g.indices;
+		indices.insert(indices.end(), { a, b, c });
+		(masked ? g.maskedTriSurface : g.triSurface).push_back(surface);
 	}
 
 	// A fan from a corner that turns, so collinear inserted points give no slivers at its apex.
@@ -388,6 +390,8 @@ private:
 			const uint32_t back = (uint32_t)seg.backsector;
 			EmitStrip(columns, RT_SURF_LOWER, i, front, back, side, RT_RULE_FLOOR, RT_RULE_LOWER_TOP);
 			EmitStrip(columns, RT_SURF_UPPER, i, front, back, side, RT_RULE_UPPER_BOTTOM, RT_RULE_UPPER_TOP);
+			if (level.midtextures && level.midtextures[side] != 0)
+				EmitStrip(columns, RT_SURF_MASKED, i, front, back, side, RT_RULE_MASKED_BOTTOM, RT_RULE_MASKED_TOP);
 		}
 	}
 };

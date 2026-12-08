@@ -23,17 +23,24 @@ void main(uint3 id : SV_DispatchThreadID)
 		z = a.ceilingheight;
 	else if (rule.op == RT_RULE_MID_TOP)
 		z = LoadSide(pc.sides, rule.c).midtexture != 0 ? a.ceilingheight : a.floorheight;
+	else if (rule.op >= RT_RULE_MASKED_BOTTOM)
+	{
+		// The opening between both sides' planes, where R_RenderMaskedSegRange may draw.
+		const Sector b = LoadSector(pc.sectors, rule.b);
+		const int top = min(a.ceilingheight, b.ceilingheight);
+		z = min(max(a.floorheight, b.floorheight), top);
+		if (rule.op == RT_RULE_MASKED_TOP && LoadSide(pc.sides, rule.c).midtexture != 0)
+			z = max(z, top);
+	}
 	else if (rule.op >= RT_RULE_UPPER_BOTTOM)
 	{
+		// A tier without a texture stays: shade_cs shows the plane behind it there (bleed).
 		const Sector b = LoadSector(pc.sectors, rule.b);
-		const Side side = LoadSide(pc.sides, rule.c);
-		const int upperBottom = min(max(b.ceilingheight, a.floorheight), a.ceilingheight);
-		const bool sky = a.ceilingpic == (int)pc.skyflatnum && b.ceilingpic == (int)pc.skyflatnum;
 		if (rule.op == RT_RULE_UPPER_BOTTOM)
-			z = upperBottom;
+			z = min(max(b.ceilingheight, a.floorheight), a.ceilingheight);
 		else if (rule.op == RT_RULE_UPPER_TOP)
-			z = side.toptexture != 0 || sky ? a.ceilingheight : upperBottom;
-		else if (side.bottomtexture != 0)
+			z = a.ceilingheight;
+		else
 			z = max(min(b.floorheight, a.ceilingheight), a.floorheight);
 	}
 	vk::RawBufferStore<float3>(pc.vertices + id.x * 12u, float3(xy, z / 65536.0));
