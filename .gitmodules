@@ -7,3 +7,12 @@
 [submodule "third_party/stb"]
 	path = third_party/stb
 	url = https://github.com/nothings/stb.git
+[submodule "third_party/NRD"]
+	path = third_party/NRD
+	url = https://github.com/NVIDIA-RTX/NRD.git
+[submodule "third_party/MathLib"]
+	path = third_party/MathLib
+	url = https://github.com/NVIDIA-RTX/MathLib.git
+[submodule "third_party/ShaderMake"]
+	path = third_party/ShaderMake
+	url = https://github.com/NVIDIA-RTX/ShaderMake.git

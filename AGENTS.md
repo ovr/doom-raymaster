@@ -21,7 +21,8 @@ Keep this file current: a change of what it describes changes its text in the sa
 - `sndserv/`: the Linux sound server the X11 game talked to; unused on Windows.
 - `ipx/`, `sersrc/`: the DOS IPX and serial/modem network drivers.
 - `tools/`: the WAD tools and the test scenes (see Tools and test scenes).
-- `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG). After cloning run `git submodule update --init`; a new worktree needs it too.
+- `third_party/`: git submodules for the Vulkan renderer and the tools: volk (Vulkan loader, tag `vulkan-sdk-1.4.363.0`), VulkanMemoryAllocator (v3.5.0), stb (`stb_image_write.h` for PNG), and NVIDIA NRD v4.18.0 with the MathLib (v11) and ShaderMake it pins, for the denoiser (not built yet). After cloning run `git submodule update --init`; a new worktree needs it too.
+- NRD is under the NVIDIA RTX SDKs License, not the GPL: an exe built with it can't be passed on as GPL software. It will sit behind a CMake option; a build without it stays GPL-clean.
 
 ## Build and run
 
