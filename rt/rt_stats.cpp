@@ -25,7 +25,7 @@ struct Series
 struct Stats
 {
 	bool enabled = false;
-	VkQueryPool queries = VK_NULL_HANDLE;
+	TimestampPool queries = nullptr;
 	const char *labels[kFramesInFlight][kMaxMarks] = {};
 	bool parts[kFramesInFlight][kMaxMarks] = {};
 	uint32_t marks[kFramesInFlight] = {};
@@ -51,10 +51,9 @@ void Collect(uint32_t frame)
 	if (n < 2)
 		return;
 	uint64_t t[kMaxMarks];
-	if (vkGetQueryPoolResults(ctx.device, st.queries, frame * kMaxMarks, n, sizeof(t), t, sizeof(uint64_t),
-			VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
+	if (!ReadTimestamps(st.queries, frame * kMaxMarks, n, t))
 		return;
-	const double period = ctx.properties.limits.timestampPeriod / 1e6;
+	const double period = TimestampPeriodMs();
 	// A pass runs from the pass mark before it, a part from the mark just before it.
 	for (uint32_t i = 1, pass = 0; i < n; i++)
 	{
@@ -73,39 +72,35 @@ bool StatsCreate(bool enabled)
 	st.enabled = enabled;
 	if (!enabled)
 		return true;
-	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-	qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-	qi.queryCount = kMaxMarks * kFramesInFlight;
-	return Check(vkCreateQueryPool(ctx.device, &qi, nullptr, &st.queries), "vkCreateQueryPool");
+	return CreateTimestamps(st.queries, kMaxMarks * kFramesInFlight);
 }
 
 void StatsDestroy()
 {
-	if (st.queries)
-		vkDestroyQueryPool(ctx.device, st.queries, nullptr);
+	DestroyTimestamps(st.queries);
 	st = Stats();
 }
 
-void StatsBeginFrame(VkCommandBuffer cmd, uint32_t frame)
+void StatsBeginFrame(Cmd cmd, uint32_t frame)
 {
 	if (!st.enabled)
 		return;
 	Collect(frame);
-	vkCmdResetQueryPool(cmd, st.queries, frame * kMaxMarks, kMaxMarks);
+	ResetTimestamps(cmd, st.queries, frame * kMaxMarks, kMaxMarks);
 	StatsMark(cmd, frame, "start");
 }
 
-static void Mark(VkCommandBuffer cmd, uint32_t frame, const char *label, bool part)
+static void Mark(Cmd cmd, uint32_t frame, const char *label, bool part)
 {
 	if (!st.enabled || st.marks[frame] == kMaxMarks)
 		return;
 	const uint32_t i = st.marks[frame]++;
 	st.labels[frame][i] = label;
 	st.parts[frame][i] = part;
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, st.queries, frame * kMaxMarks + i);
+	WriteTimestamp(cmd, st.queries, frame * kMaxMarks + i);
 }
 
-void StatsMark(VkCommandBuffer cmd, uint32_t frame, const char *pass)
+void StatsMark(Cmd cmd, uint32_t frame, const char *pass)
 {
 	Mark(cmd, frame, pass, false);
 }
@@ -115,7 +110,7 @@ bool StatsOn()
 	return st.enabled;
 }
 
-void StatsPart(VkCommandBuffer cmd, uint32_t frame, const std::string &part)
+void StatsPart(Cmd cmd, uint32_t frame, const std::string &part)
 {
 	if (st.enabled)
 		Mark(cmd, frame, st.partNames.insert(part).first->c_str(), true);
@@ -129,9 +124,8 @@ void StatsCpu(const char *what, double ms)
 
 void StatsReport()
 {
-	if (!st.enabled || !ctx.device)
+	if (!st.enabled || !DeviceReady() || !WaitIdle("RT stats"))
 		return;
-	vkDeviceWaitIdle(ctx.device);
 	for (uint32_t f = 0; f < kFramesInFlight; f++)
 		Collect(f);
 	printf("RT stats: %-18s %7s %9s %9s %9s %9s\n", "pass", "frames", "median", "p95", "mean", "max");

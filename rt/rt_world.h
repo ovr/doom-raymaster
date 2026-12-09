@@ -57,9 +57,9 @@ void WorldLimits(GpuLimits &limits);
 const char *WorldMapName();
 int32_t WorldTic();
 // With a view and a mask: the acceleration structures, then with classic the classic view's passes.
-WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic);
-// -rtcompare: waits for the frame, then compares its indices with the software's.
-void WorldAfterSubmit(VkFence fence, const uint32_t *palette);
+WorldOutput WorldRecord(Cmd cmd, UploadRing &upload, uint32_t frame, bool classic);
+// -rtcompare: waits for the slot's frame, then compares its indices with the software's.
+void WorldAfterSubmit(uint32_t slot, const uint32_t *palette);
 // The screen's indices as palette_cs composes them, for -rtcheck.
 bool WorldComposite(const uint8_t *screen, uint8_t *indices);
 // Timings and the -rtcompare summary, before the device goes.

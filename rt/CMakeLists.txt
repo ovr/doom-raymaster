@@ -28,16 +28,17 @@ add_library(doom_rt STATIC
 	rt_voxel.h
 	rt_voxel.cpp
 	rt_voxel_gpu.cpp
-	rt_accel.h
-	rt_accel.cpp
 	rt_path.h
 	rt_path.cpp
 	rt_stats.h
 	rt_stats.cpp
 	rt_diag.h
 	rt_diag.cpp
+	rt_vk.h
 	rt_device.cpp
 	rt_swapchain.cpp
+	rt_gpu_vk.cpp
+	rt_frame_vk.cpp
 	rt_main.cpp
 	rt_third_party.cpp
 	shaders/shared.h

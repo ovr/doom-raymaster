@@ -7,6 +7,7 @@
 // done (ALL_COMMANDS). After a crash, a pass with the first word set and not the second is where it was.
 
 #include "rt_diag.h"
+#include "rt_vk.h"
 
 #include "fault_cs.h"
 

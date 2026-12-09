@@ -62,8 +62,8 @@ void VoxelShutdown();
 // The GPU side (rt_voxel_gpu.cpp). A level's frames: their models' BLASes are built (logged as
 // "RT voxels: <level>: ..."), those of other levels freed.
 void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level);
-// The BLAS of a frame's model, built now if the level did not list the frame; 0 for none.
-VkDeviceAddress VoxelBlas(int32_t frame, int32_t &model);
+// The BLAS of a frame's model, built now if the level did not list the frame; null for none.
+const Accel *VoxelBlas(int32_t frame, int32_t &model);
 // GpuVoxelModel per sprite frame: its model's, zero where none is built.
 VkDeviceAddress VoxelModelTable();
 // The showcase's switch: things with a model drawn as voxels (1) or as cards.

@@ -15,6 +15,7 @@
 // compared with the clean pattern, and the GPU time of NRD's dispatches is kept for every frame.
 
 #include "rt_nrd.h"
+#include "rt_vk.h"
 #include "rt_diag.h"
 
 #include "nrd_test_cs.h"
@@ -106,7 +107,7 @@ bool Read(const Image &img, uint32_t w, uint32_t h, std::vector<float> &luma, co
 	if (!cmd)
 		return false;
 	PassScope pass(cmd, "nrdtest.readback");
-	ImageBarrier(cmd, img.image,
+	ImageBarrier(cmd, img,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	VkBufferImageCopy region = {};
@@ -309,7 +310,7 @@ bool NrdTestInit()
 	if (cmd)
 	{
 		for (const Image *img : { &t.motion, &t.normalRoughness, &t.viewZ, &t.diffuse, &t.clean, &t.output, &t.display })
-			ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+			ImageBarrier(cmd, *img, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 				VK_IMAGE_LAYOUT_GENERAL);
 		ok = EndOneShot(cmd);
@@ -370,11 +371,11 @@ bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown)
 	}
 
 	NrdInputs in;
-	in.motion = t.motion.view;
-	in.normalRoughness = t.normalRoughness.view;
-	in.viewZ = t.viewZ.view;
-	in.diffuse = t.diffuse.view;
-	in.output = t.output.view;
+	in.motion = &t.motion;
+	in.normalRoughness = &t.normalRoughness;
+	in.viewZ = &t.viewZ;
+	in.diffuse = &t.diffuse;
+	in.output = &t.output;
 	NrdSettings settings = t.settings;
 	settings.width = phase.width;
 	settings.height = phase.height;
@@ -397,7 +398,7 @@ bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown)
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, t.pipeline);
 	Push(cmd, push);
 	vkCmdDispatch(cmd, NRD_TEST_MAX_WIDTH / 8, NRD_TEST_DISPLAY_HEIGHT / 8, 1);
-	ImageBarrier(cmd, t.display.image,
+	ImageBarrier(cmd, t.display,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	shown = &t.display;

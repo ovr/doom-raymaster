@@ -14,6 +14,7 @@
 // is made once; the constants go to a host-visible ring, a slice per frame in flight.
 
 #include "rt_nrd.h"
+#include "rt_vk.h"
 #include "rt_diag.h"
 #include "rt_stats.h"
 
@@ -33,7 +34,7 @@ constexpr nrd::Identifier kDenoiser = 0;
 constexpr VkAccessFlags2 kShaderAccess = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT
 	| VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
 
-struct Pipeline
+struct NrdPipeline
 {
 	VkDescriptorSetLayout resources = VK_NULL_HANDLE;
 	VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -54,7 +55,7 @@ struct State
 	VkDeviceSize ringStride = 0;
 	uint32_t ringSlots = 0;		// per frame in flight: NRD's most dispatches in a frame
 
-	std::vector<Pipeline> pipelines;
+	std::vector<NrdPipeline> pipelines;
 	std::vector<Image> permanent, transient;
 	VkDescriptorPool pools[kFramesInFlight] = {};
 	VkDeviceSize bytes = 0;
@@ -206,7 +207,7 @@ bool CreateConstants(const nrd::InstanceDesc &desc)
 	return true;
 }
 
-bool CreatePipeline(Pipeline &p, const nrd::PipelineDesc &desc, const char *entry)
+bool CreatePipeline(NrdPipeline &p, const nrd::PipelineDesc &desc, const char *entry)
 {
 	std::vector<VkDescriptorSetLayoutBinding> bindings;
 	for (uint32_t r = 0; r < desc.resourceRangesNum; r++)
@@ -278,7 +279,7 @@ bool CreatePools(const nrd::InstanceDesc &desc)
 		return false;
 	for (std::vector<Image> *pool : { &n.permanent, &n.transient })
 		for (const Image &img : *pool)
-			ImageBarrier(cmd, img.image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+			ImageBarrier(cmd, img, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, kShaderAccess, VK_IMAGE_LAYOUT_GENERAL);
 	if (!EndOneShot(cmd))
 		return false;
@@ -318,11 +319,11 @@ VkImageView View(const nrd::ResourceDesc &resource, const NrdInputs &in)
 {
 	switch (resource.type)
 	{
-	case nrd::ResourceType::IN_MV:				return in.motion;
-	case nrd::ResourceType::IN_NORMAL_ROUGHNESS:		return in.normalRoughness;
-	case nrd::ResourceType::IN_VIEWZ:			return in.viewZ;
-	case nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST:	return in.diffuse;
-	case nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST:	return in.output;
+	case nrd::ResourceType::IN_MV:				return in.motion->view;
+	case nrd::ResourceType::IN_NORMAL_ROUGHNESS:		return in.normalRoughness->view;
+	case nrd::ResourceType::IN_VIEWZ:			return in.viewZ->view;
+	case nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST:	return in.diffuse->view;
+	case nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST:	return in.output->view;
 	case nrd::ResourceType::PERMANENT_POOL:
 		return resource.indexInPool < n.permanent.size() ? n.permanent[resource.indexInPool].view : VK_NULL_HANDLE;
 	case nrd::ResourceType::TRANSIENT_POOL:
@@ -521,7 +522,7 @@ bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &in, const 
 	{
 		const nrd::DispatchDesc &dispatch = dispatches[d];
 		const nrd::PipelineDesc &pipelineDesc = desc.pipelines[dispatch.pipelineIndex];
-		const Pipeline &pipeline = n.pipelines[dispatch.pipelineIndex];
+		const NrdPipeline &pipeline = n.pipelines[dispatch.pipelineIndex];
 
 		VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
 		ai.descriptorPool = n.pools[frame];
@@ -613,7 +614,7 @@ void NrdShutdown()
 	if (ctx.device)
 	{
 		vkDeviceWaitIdle(ctx.device);
-		for (Pipeline &p : n.pipelines)
+		for (NrdPipeline &p : n.pipelines)
 		{
 			if (p.pipeline)
 				vkDestroyPipeline(ctx.device, p.pipeline, nullptr);

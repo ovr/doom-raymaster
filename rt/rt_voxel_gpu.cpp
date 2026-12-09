@@ -7,7 +7,6 @@
 // uploaded; models of other levels are freed. A frame the level did not list builds on demand.
 
 #include "rt_voxel.h"
-#include "rt_accel.h"
 #include "rt_diag.h"
 
 #include <algorithm>
@@ -26,16 +25,16 @@ constexpr VkDeviceSize kBatchBytes = 256ull << 20;	// a batch's uncompacted BLAS
 
 struct GpuModel
 {
-	Buffer blasBuffer, volume;
-	VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
-	VkDeviceAddress address = 0;
+	Buffer volume;
+	Accel blas;
+	VkDeviceSize blasBytes = 0;
 	uint32_t triangles = 0;
 	bool failed = false;	// not tried again
 };
 
 struct VoxelGpu
 {
-	VkQueryPool queries = VK_NULL_HANDLE;
+	AccelSizeQueries queries = {};
 	Buffer indices;		// 0 1 2 0 2 3, 4 5 6 4 6 7, ...: every geometry's quads
 	uint32_t indexQuads = 0;
 	Buffer table;		// GpuVoxelModel per sprite frame, host-visible
@@ -54,15 +53,14 @@ void WriteEntries(int32_t id, const GpuVoxelModel &entry)
 	for (int32_t f = 0; f < VoxelFrameCount(); f++)
 		if (VoxelModelIndex(f) == id)
 			memcpy(G.table.mapped + f * sizeof(GpuVoxelModel), &entry, sizeof(entry));
-	vmaFlushAllocation(ctx.allocator, G.table.allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(G.table);
 }
 
 void FreeModel(int32_t id)
 {
 	GpuModel &m = G.models[id];
-	DestroyAccel(m.blasBuffer, m.blas);
+	DestroyAccel(m.blas);
 	DestroyBuffer(m.volume);
-	m.address = 0;
 	m.triangles = 0;
 	WriteEntries(id, GpuVoxelModel{});
 }
@@ -72,14 +70,8 @@ bool Prepare()
 	const int32_t count = VoxelModelCount();
 	if ((int32_t)G.models.size() == count && G.queries)
 		return true;
-	if (!G.queries)
-	{
-		VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-		qi.queryType = VK_QUERY_TYPE_ACCELERATION_STRUCTURE_COMPACTED_SIZE_KHR;
-		qi.queryCount = kBatchModels;
-		if (!Check(vkCreateQueryPool(ctx.device, &qi, nullptr, &G.queries), "vkCreateQueryPool"))
-			return false;
-	}
+	if (!G.queries && !CreateAccelSizeQueries(G.queries, kBatchModels))
+		return false;
 	G.models.resize(count);
 	DestroyBuffer(G.table);
 	if (!CreateBuffer(G.table, std::max<VkDeviceSize>(VoxelFrameCount(), 1) * sizeof(GpuVoxelModel),
@@ -108,7 +100,7 @@ bool EnsureIndices(uint32_t quads)
 		p[4] = v + 2;
 		p[5] = v + 3;
 	}
-	vmaFlushAllocation(ctx.allocator, G.indices.allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(G.indices);
 	G.indexQuads = n;
 	return true;
 }
@@ -117,43 +109,34 @@ struct Pending
 {
 	int32_t id = -1;
 	VoxelMesh mesh;
-	VkAccelerationStructureGeometryKHR geometries[6] = {};
-	VkAccelerationStructureBuildRangeInfoKHR ranges[6] = {};
-	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-	VkAccelerationStructureBuildSizesInfoKHR sizes = {};
+	AccelGeometry geometries[6];
+	AccelSizes sizes;
 	VkDeviceSize vertexOffset = 0, volumeOffset = 0, scratchOffset = 0;
-	Buffer tempBuffer;
-	VkAccelerationStructureKHR temp = VK_NULL_HANDLE;
+	Accel temp;
 };
 
+constexpr uint32_t kBuildFlags = kAccelFastTrace | kAccelAllowCompaction;
+
 // The geometries over the vertices at base: one per direction, quads after quads.
-void Describe(Pending &p, VkDeviceAddress base)
+void Describe(Pending &p, const Buffer *vertices, VkDeviceAddress base)
 {
 	VkDeviceSize offset = 0;
 	for (int d = 0; d < 6; d++)
 	{
-		VkAccelerationStructureGeometryKHR &g = p.geometries[d];
-		g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-		g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-		g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
-		VkAccelerationStructureGeometryTrianglesDataKHR &t = g.geometry.triangles;
-		t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-		t.vertexFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
-		t.vertexData.deviceAddress = base + offset;
-		t.vertexStride = 8;
-		t.maxVertex = p.mesh.quads[d] ? p.mesh.quads[d] * 4 - 1 : 0;
-		t.indexType = VK_INDEX_TYPE_UINT32;
-		t.indexData.deviceAddress = G.indices.address;
-		p.ranges[d] = {};
-		p.ranges[d].primitiveCount = p.mesh.quads[d] * 2;
+		AccelGeometry &g = p.geometries[d];
+		g = AccelGeometry();
+		g.kind = AccelKind::Triangles;
+		g.data = base + offset;
+		g.buffer = vertices;
+		g.vertexStride = 8;
+		g.halfVertices = true;
+		g.maxVertex = p.mesh.quads[d] ? p.mesh.quads[d] * 4 - 1 : 0;
+		g.indices = G.indices.address;
+		g.indexBuffer = &G.indices;
+		g.opaque = true;
+		g.count = p.mesh.quads[d] * 2;
 		offset += (VkDeviceSize)p.mesh.quads[d] * 4 * 8;
 	}
-	p.info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-	p.info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR
-		| VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_COMPACTION_BIT_KHR;
-	p.info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-	p.info.geometryCount = 6;
-	p.info.pGeometries = p.geometries;
 }
 
 VkDeviceSize Align(VkDeviceSize v, VkDeviceSize a)
@@ -174,7 +157,7 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		p.volumeOffset = volumeBytes;
 		volumeBytes = Align(volumeBytes + p.mesh.volume.size(), 16);
 		p.scratchOffset = scratchBytes;
-		scratchBytes = Align(scratchBytes + p.sizes.buildScratchSize, AccelScratchAlignment());
+		scratchBytes = Align(scratchBytes + p.sizes.buildScratch, AccelScratchAlignment());
 		for (uint32_t q : p.mesh.quads)
 			quads = std::max(quads, q);
 	}
@@ -183,7 +166,7 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		&& CreateBuffer(vertices, std::max<VkDeviceSize>(vertexBytes, 16), kBuildInput, Memory::Upload, "voxel.vertices")
 		&& CreateBuffer(staging, std::max<VkDeviceSize>(volumeBytes, 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload,
 			"staging")
-		&& CreateBuffer(scratch, AccelScratchBytes(scratchBytes), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu,
+		&& CreateBuffer(scratch, scratchBytes + AccelScratchAlignment(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Gpu,
 			"voxel.scratch");
 	for (uint32_t i = 0; ok && i < count; i++)
 	{
@@ -191,39 +174,34 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		GpuModel &m = G.models[p.id];
 		memcpy(vertices.mapped + p.vertexOffset, p.mesh.vertices.data(), p.mesh.vertices.size() * 2);
 		memcpy(staging.mapped + p.volumeOffset, p.mesh.volume.data(), p.mesh.volume.size());
-		Describe(p, vertices.address + p.vertexOffset);
+		Describe(p, &vertices, vertices.address + p.vertexOffset);
 		ok = CreateBuffer(m.volume, Align(p.mesh.volume.size(), 4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
 				| VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, "voxel.volume")
-			&& CreateAccel(p.tempBuffer, p.temp, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-				p.sizes.accelerationStructureSize, "voxel.blas.uncompacted");
+			&& CreateAccel(p.temp, AccelKind::Triangles, p.sizes.size, "voxel.blas.uncompacted");
 	}
 	if (ok)
 	{
-		vmaFlushAllocation(ctx.allocator, vertices.allocation, 0, VK_WHOLE_SIZE);
-		vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
+		FlushBuffer(vertices);
+		FlushBuffer(staging);
 	}
 
-	std::vector<VkAccelerationStructureKHR> temps(count);
-	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
-	ok = cmd != VK_NULL_HANDLE;
+	std::vector<const Accel *> temps(count);
+	Cmd cmd = ok ? BeginOneShot() : nullptr;
+	ok = cmd != nullptr;
 	if (ok)
 	{
 		PassScope pass(cmd, "voxel.build");
 		for (uint32_t i = 0; i < count; i++)
 		{
 			Pending &p = batch[i];
-			const VkBufferCopy copy = { p.volumeOffset, 0, p.mesh.volume.size() };
-			vkCmdCopyBuffer(cmd, staging.buffer, G.models[p.id].volume.buffer, 1, &copy);
-			p.info.dstAccelerationStructure = p.temp;
-			p.info.scratchData.deviceAddress = AccelScratchAddress(scratch, p.scratchOffset);
-			const VkAccelerationStructureBuildRangeInfoKHR *ranges = p.ranges;
-			vkCmdBuildAccelerationStructuresKHR(cmd, 1, &p.info, &ranges);
-			temps[i] = p.temp;
+			CopyBuffer(cmd, staging, p.volumeOffset, G.models[p.id].volume, 0, p.mesh.volume.size());
+			BuildAccel(cmd, p.temp, p.geometries, 6, kBuildFlags, false, scratch, p.scratchOffset);
+			temps[i] = &p.temp;
 		}
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 			VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 			VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
-		AccelWriteCompactedSizes(cmd, temps.data(), count, G.queries, 0);
+		WriteCompactedSizes(cmd, temps.data(), count, G.queries);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
 		pass.End();
@@ -231,21 +209,20 @@ bool BuildBatch(Pending *batch, uint32_t count)
 	}
 
 	std::vector<uint64_t> compacted(count, 0);
-	ok = ok && Check(vkGetQueryPoolResults(ctx.device, G.queries, 0, count, count * sizeof(uint64_t), compacted.data(),
-		sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT), "vkGetQueryPoolResults");
+	ok = ok && ReadCompactedSizes(G.queries, count, compacted.data());
 	for (uint32_t i = 0; ok && i < count; i++)
 	{
 		GpuModel &m = G.models[batch[i].id];
-		ok = compacted[i] > 0 && CreateAccel(m.blasBuffer, m.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-			compacted[i], "voxel.blas");
+		ok = compacted[i] > 0 && CreateAccel(m.blas, AccelKind::Triangles, compacted[i], "voxel.blas");
+		m.blasBytes = compacted[i];
 	}
-	cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
-	ok = cmd != VK_NULL_HANDLE;
+	cmd = ok ? BeginOneShot() : nullptr;
+	ok = cmd != nullptr;
 	if (ok)
 	{
 		PassScope pass(cmd, "voxel.compact");
 		for (uint32_t i = 0; i < count; i++)
-			AccelCopyCompact(cmd, batch[i].temp, G.models[batch[i].id].blas);
+			CopyAccelCompact(cmd, batch[i].temp, G.models[batch[i].id].blas);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 			VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
 			VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_MEMORY_READ_BIT);
@@ -256,7 +233,7 @@ bool BuildBatch(Pending *batch, uint32_t count)
 	for (uint32_t i = 0; i < count; i++)
 	{
 		Pending &p = batch[i];
-		DestroyAccel(p.tempBuffer, p.temp);
+		DestroyAccel(p.temp);
 		GpuModel &m = G.models[p.id];
 		if (!ok)
 		{
@@ -265,7 +242,6 @@ bool BuildBatch(Pending *batch, uint32_t count)
 			continue;
 		}
 		const VoxelModel &model = VoxelModelAt(p.id);
-		m.address = AccelAddress(m.blas);
 		m.triangles = 0;
 		for (uint32_t q : p.mesh.quads)
 			m.triangles += q * 2;
@@ -303,11 +279,8 @@ bool Build(const std::vector<int32_t> &ids)
 
 	for (Pending &p : pending)
 	{
-		Describe(p, 0);
-		uint32_t primitives[6];
-		for (int d = 0; d < 6; d++)
-			primitives[d] = p.ranges[d].primitiveCount;
-		p.sizes = AccelBuildSizes(p.info, primitives);
+		Describe(p, nullptr, 0);
+		p.sizes = AccelBuildSizes(p.geometries, 6, kBuildFlags);
 	}
 	bool ok = true;
 	for (size_t first = 0; first < pending.size();)
@@ -315,10 +288,9 @@ bool Build(const std::vector<int32_t> &ids)
 		size_t last = first;
 		VkDeviceSize bytes = 0;
 		while (last < pending.size() && last - first < kBatchModels
-			&& (last == first || bytes + pending[last].sizes.accelerationStructureSize
-				+ pending[last].sizes.buildScratchSize <= kBatchBytes))
+			&& (last == first || bytes + pending[last].sizes.size + pending[last].sizes.buildScratch <= kBatchBytes))
 		{
-			bytes += pending[last].sizes.accelerationStructureSize + pending[last].sizes.buildScratchSize;
+			bytes += pending[last].sizes.size + pending[last].sizes.buildScratch;
 			last++;
 		}
 		ok &= BuildBatch(&pending[first], (uint32_t)(last - first));
@@ -362,7 +334,7 @@ void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level
 		{
 			models++;
 			triangles += m.triangles;
-			blas += m.blasBuffer.size;
+			blas += m.blasBytes;
 			volumes += m.volume.size;
 		}
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -372,18 +344,18 @@ void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level
 	fflush(stdout);
 }
 
-VkDeviceAddress VoxelBlas(int32_t frame, int32_t &model)
+const Accel *VoxelBlas(int32_t frame, int32_t &model)
 {
 	model = VoxelModelIndex(frame);
 	if (model < 0 || !Prepare())
-		return 0;
+		return nullptr;
 	GpuModel &m = G.models[model];
 	if (!m.blas && !m.failed)
 	{
 		printf("RT voxels: frame %d was not in the level's list, built now\n", frame);
 		Build({ model });
 	}
-	return m.address;
+	return m.blas ? &m.blas : nullptr;
 }
 
 VkDeviceAddress VoxelModelTable()
@@ -407,8 +379,7 @@ void VoxelGpuDestroy()
 		FreeModel((int32_t)id);
 	DestroyBuffer(G.indices);
 	DestroyBuffer(G.table);
-	if (G.queries)
-		vkDestroyQueryPool(ctx.device, G.queries, nullptr);
+	DestroyAccelSizeQueries(G.queries);
 	G = VoxelGpu();
 }
 

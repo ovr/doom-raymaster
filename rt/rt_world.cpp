@@ -13,7 +13,6 @@
 // palette_cs then puts the last of them into the view window; -rtcompare reads it back.
 
 #include "rt_world.h"
-#include "rt_accel.h"
 #include "rt_light.h"
 #include "rt_diag.h"
 #include "rt_level.h"
@@ -69,10 +68,11 @@ struct Stats
 struct World
 {
 	bool compare = false;
-	VkPipeline heights = VK_NULL_HANDLE;
-	VkPipeline trace = VK_NULL_HANDLE;
-	VkPipeline shade = VK_NULL_HANDLE;
-	VkQueryPool queries = VK_NULL_HANDLE;
+	Pipeline heights = nullptr;
+	Pipeline trace = nullptr;
+	Pipeline shade = nullptr;
+	VkDeviceSize scratchAlignment = 256;
+	TimestampPool queries = nullptr;
 	bool blasTimed[kFramesInFlight] = {};
 	bool traceTimed[kFramesInFlight] = {};
 	bool tlasTimed[kFramesInFlight] = {};
@@ -80,9 +80,9 @@ struct World
 
 	Buffer dst, hits, depth, final, readback;
 	const Buffer *shown = nullptr;	// dst or final: what palette_cs got last
-	Buffer tlasBuffer, scratch;
+	Buffer scratch;
 	Buffer instances[kFramesInFlight];	// host-visible, written before the frame records
-	VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+	Accel tlas;
 	VkDeviceSize tlasScratch = 0;
 
 	bool resources = false;
@@ -96,13 +96,11 @@ struct World
 	int32_t numsectors = 0, numsides = 0;
 	uint32_t numsegs = 0, numsurfaces = 0;
 	uint32_t vertexCount = 0, triangleCount = 0;
-	Buffer xy, rules, vertices, indices, triSurface, surfaces, segs, segColumns, blasBuffer;
-	VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
-	VkDeviceAddress blasAddress = 0;
+	Buffer xy, rules, vertices, indices, triSurface, surfaces, segs, segColumns;
+	Accel blas;
 	uint32_t maskedTriangles = 0;
-	Buffer maskedIndices, maskedTriSurface, maskedBlasBuffer;
-	VkAccelerationStructureKHR maskedBlas = VK_NULL_HANDLE;
-	VkDeviceAddress maskedBlasAddress = 0;
+	Buffer maskedIndices, maskedTriSurface;
+	Accel maskedBlas;
 	VkDeviceSize maskedScratchOffset = 0;	// its own part of w.scratch: both BLASes build at once
 	bool built = false;
 	uint64_t builtKey = 0;
@@ -123,6 +121,7 @@ struct World
 	bool masked = false;		// RT_SetScreenMask gave a mask: this frame shows a 3D view
 	std::vector<uint8_t> mask;
 
+	std::vector<AccelInstance> instanceList;
 	Stats traceTime, buildTime, tlasTime, thingsTime;
 	uint64_t thingsInBlas = 0, voxelThings = 0;
 
@@ -148,14 +147,13 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	memset(staging.mapped, 0, bytes);
 	if (size)
 		memcpy(staging.mapped, data, size);
-	vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
-	VkCommandBuffer cmd = BeginOneShot();
+	FlushBuffer(staging);
+	Cmd cmd = BeginOneShot();
 	bool ok = false;
 	if (cmd)
 	{
 		PassScope pass(cmd, "upload.buffer");
-		const VkBufferCopy copy = { 0, 0, bytes };
-		vkCmdCopyBuffer(cmd, staging.buffer, dst.buffer, 1, &copy);
+		CopyBuffer(cmd, staging, 0, dst, 0, bytes);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
 		pass.End();
@@ -165,18 +163,18 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	return ok;
 }
 
+VkDeviceAddress Aligned(VkDeviceAddress address, VkDeviceSize alignment)
+{
+	return (address + alignment - 1) & ~(alignment - 1);
+}
+
 void DestroyLevel()
 {
-	for (VkAccelerationStructureKHR *as : { &w.blas, &w.maskedBlas })
-	{
-		if (*as)
-			vkDestroyAccelerationStructureKHR(ctx.device, *as, nullptr);
-		*as = VK_NULL_HANDLE;
-	}
-	w.blasAddress = w.maskedBlasAddress = 0;
+	DestroyAccel(w.blas);
+	DestroyAccel(w.maskedBlas);
 	w.maskedTriangles = 0;
 	for (Buffer *b : { &w.xy, &w.rules, &w.vertices, &w.indices, &w.triSurface, &w.surfaces, &w.segs,
-			&w.segColumns, &w.blasBuffer, &w.maskedIndices, &w.maskedTriSurface, &w.maskedBlasBuffer })
+			&w.segColumns, &w.maskedIndices, &w.maskedTriSurface })
 		DestroyBuffer(*b);
 	w.level = w.built = w.view = false;
 }
@@ -197,13 +195,12 @@ uint64_t GeometryKey()
 	return h;
 }
 
-void ReadTimestamps(uint32_t frame)
+void CollectTimes(uint32_t frame)
 {
-	const double period = ctx.properties.limits.timestampPeriod / 1e6;
+	const double period = TimestampPeriodMs();
 	auto read = [&](bool &timed, uint32_t pair, Stats &stats) {
 		uint64_t t[2];
-		if (timed && vkGetQueryPoolResults(ctx.device, w.queries, frame * kQueriesPerFrame + pair * 2, 2,
-				sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
+		if (timed && ReadTimestamps(w.queries, frame * kQueriesPerFrame + pair * 2, 2, t))
 			stats.Add((t[1] - t[0]) * period);
 		timed = false;
 	};
@@ -213,73 +210,41 @@ void ReadTimestamps(uint32_t frame)
 	read(w.thingsTimed[frame], 3, w.thingsTime);
 }
 
-VkBuildAccelerationStructureFlagsKHR BuildFlags(VkAccelerationStructureTypeKHR type)
+// The classic view keeps the BVH -rtcompare was measured with: a refit one may break ties.
+uint32_t BlasFlags()
 {
-	// The classic view keeps the BVH -rtcompare was measured with: a refit one may break ties.
-	// The modern view's TLAS, rebuilt each frame with hundreds of voxel things, builds fast.
-	if (w.refit && type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
-		return VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-	VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
-	if (w.refit && type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
-		flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
-	return flags;
+	return kAccelFastTrace | (w.refit ? kAccelAllowUpdate : 0);
 }
 
-void Build(VkCommandBuffer cmd, VkAccelerationStructureTypeKHR type, VkAccelerationStructureKHR target,
-	const VkAccelerationStructureGeometryKHR &geometry, uint32_t primitives, bool update = false,
-	VkDeviceSize scratchOffset = 0)
+// The modern view's TLAS, rebuilt each frame with hundreds of voxel things, builds fast.
+uint32_t TlasFlags()
 {
-	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-	info.type = type;
-	info.flags = BuildFlags(type);
-	info.mode = update ? VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR : VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-	info.srcAccelerationStructure = update ? target : VK_NULL_HANDLE;
-	info.dstAccelerationStructure = target;
-	info.geometryCount = 1;
-	info.pGeometries = &geometry;
-	info.scratchData.deviceAddress = AccelScratchAddress(w.scratch, scratchOffset);
-	VkAccelerationStructureBuildRangeInfoKHR range = {};
-	range.primitiveCount = primitives;
-	const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;
-	vkCmdBuildAccelerationStructuresKHR(cmd, 1, &info, &ranges);
+	return w.refit ? kAccelFastBuild : kAccelFastTrace;
 }
 
 // The masked middles are not opaque: things_cs tests their texels in the candidate loop.
-VkAccelerationStructureGeometryKHR TriangleGeometry(bool masked = false)
+AccelGeometry TriangleGeometry(bool masked = false)
 {
-	VkAccelerationStructureGeometryKHR g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-	g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-	g.flags = masked ? VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR : VK_GEOMETRY_OPAQUE_BIT_KHR;
-	VkAccelerationStructureGeometryTrianglesDataKHR &t = g.geometry.triangles;
-	t.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
-	t.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT;
-	t.vertexData.deviceAddress = w.vertices.address;
-	t.vertexStride = 12;
-	t.maxVertex = w.vertexCount - 1;
-	t.indexType = VK_INDEX_TYPE_UINT32;
-	t.indexData.deviceAddress = masked ? w.maskedIndices.address : w.indices.address;
+	AccelGeometry g;
+	g.kind = AccelKind::Triangles;
+	g.data = w.vertices.address;
+	g.buffer = &w.vertices;
+	g.maxVertex = w.vertexCount - 1;
+	g.indices = masked ? w.maskedIndices.address : w.indices.address;
+	g.indexBuffer = masked ? &w.maskedIndices : &w.indices;
+	g.opaque = !masked;
+	g.count = masked ? w.maskedTriangles : w.triangleCount;
 	return g;
 }
 
-VkAccelerationStructureGeometryKHR InstanceGeometry(uint32_t frame)
+AccelGeometry InstanceGeometry(uint32_t frame, uint32_t count)
 {
-	VkAccelerationStructureGeometryKHR g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-	g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-	g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-	g.geometry.instances.data.deviceAddress = w.instances[frame].address;
+	AccelGeometry g;
+	g.kind = AccelKind::Instances;
+	g.data = w.instances[frame].address;
+	g.buffer = &w.instances[frame];
+	g.count = count;
 	return g;
-}
-
-VkAccelerationStructureBuildSizesInfoKHR BuildSizes(VkAccelerationStructureTypeKHR type,
-	const VkAccelerationStructureGeometryKHR &geometry, uint32_t primitives)
-{
-	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-	info.type = type;
-	info.flags = BuildFlags(type);
-	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-	info.geometryCount = 1;
-	info.pGeometries = &geometry;
-	return AccelBuildSizes(info, &primitives);
 }
 
 // Software | GPU | difference (red where they differ) for the worst -rtcompare frame.
@@ -326,6 +291,8 @@ bool WorldCreate(bool compare, bool refit)
 {
 	w.compare = compare;
 	w.refit = refit;
+	w.scratchAlignment = AccelScratchAlignment();
+
 	w.heights = CreateComputePipeline(RT_SPIRV(heights_cs));
 	w.trace = CreateComputePipeline(RT_SPIRV(trace_cs));
 	w.shade = CreateComputePipeline(RT_SPIRV(shade_cs));
@@ -339,33 +306,18 @@ bool WorldCreate(bool compare, bool refit)
 			"compare.readback")))
 		return false;
 	for (Buffer &b : w.instances)
-		if (!CreateBuffer(b, sizeof(VkAccelerationStructureInstanceKHR) * kMaxInstances, kBuildInput, Memory::Upload,
-				"world.instances"))
+		if (!CreateBuffer(b, InstanceBytes() * kMaxInstances, kBuildInput, Memory::Upload, "world.instances"))
 			return false;
 
-	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
-	qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-	qi.queryCount = kQueriesPerFrame * kFramesInFlight;
-	if (!Check(vkCreateQueryPool(ctx.device, &qi, nullptr, &w.queries), "vkCreateQueryPool"))
+	if (!CreateTimestamps(w.queries, kQueriesPerFrame * kFramesInFlight))
 		return false;
 
 	// The TLAS is made once, big enough for every level, so set 0 is written before any frame.
-	const VkAccelerationStructureBuildSizesInfoKHR sizes =
-		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, InstanceGeometry(0), kMaxInstances);
-	w.tlasScratch = sizes.buildScratchSize;
-	if (!CreateAccel(w.tlasBuffer, w.tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-			sizes.accelerationStructureSize, "world.tlas"))
+	const AccelSizes sizes = AccelBuildSizes(InstanceGeometry(0, kMaxInstances), TlasFlags());
+	w.tlasScratch = sizes.buildScratch;
+	if (!CreateAccel(w.tlas, AccelKind::Instances, sizes.size, "world.tlas"))
 		return false;
-	VkWriteDescriptorSetAccelerationStructureKHR asWrite = {
-		VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
-	asWrite.accelerationStructureCount = 1;
-	asWrite.pAccelerationStructures = &w.tlas;
-	VkWriteDescriptorSet write = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, &asWrite };
-	write.dstSet = ctx.set;
-	write.dstBinding = RT_BINDING_TLAS;
-	write.descriptorCount = 1;
-	write.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
-	vkUpdateDescriptorSets(ctx.device, 1, &write, 0, nullptr);
+	BindTlas(w.tlas);
 	return true;
 }
 
@@ -373,21 +325,16 @@ void WorldDestroy()
 {
 	DestroyLevel();
 	ThingsDestroy();
-	if (w.tlas)
-		vkDestroyAccelerationStructureKHR(ctx.device, w.tlas, nullptr);
-	if (w.queries)
-		vkDestroyQueryPool(ctx.device, w.queries, nullptr);
-	if (w.heights)
-		vkDestroyPipeline(ctx.device, w.heights, nullptr);
-	if (w.trace)
-		vkDestroyPipeline(ctx.device, w.trace, nullptr);
-	if (w.shade)
-		vkDestroyPipeline(ctx.device, w.shade, nullptr);
+	DestroyAccel(w.tlas);
+	DestroyTimestamps(w.queries);
+	DestroyPipeline(w.heights);
+	DestroyPipeline(w.trace);
+	DestroyPipeline(w.shade);
 	for (Image &img : w.images)
 		DestroyImage(img);
 	for (Buffer &b : w.instances)
 		DestroyBuffer(b);
-	for (Buffer *b : { &w.dst, &w.final, &w.hits, &w.depth, &w.readback, &w.tlasBuffer, &w.scratch,
+	for (Buffer *b : { &w.dst, &w.final, &w.hits, &w.depth, &w.readback, &w.scratch,
 			&w.textures, &w.colormaps, &w.tables })
 		DestroyBuffer(*b);
 	w = World();
@@ -421,54 +368,26 @@ void WorldLoadResources(const rt_resources_t &r)
 	for (const Source &s : sources)
 		if (s.bytes)
 			memcpy(staging.mapped + s.offset, s.data, s.bytes);
-	vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(staging);
 
 	w.images.resize(sources.size());
-	std::vector<VkImageMemoryBarrier2> barriers(sources.size(), { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 });
 	bool ok = true;
 	for (size_t i = 0; i < sources.size() && ok; i++)
-	{
 		ok = CreateImage(w.images[i], sources[i].format, sources[i].extent,
 			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
 			i >= (size_t)r.numtextures * 2 ? "flat" : i % 2 ? "texture.composite" : "texture.columns");
-		VkImageMemoryBarrier2 &b = barriers[i];
-		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		b.image = w.images[i].image;
-		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-	}
-	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
+	Cmd cmd = ok ? BeginOneShot() : nullptr;
 	if (cmd)
 	{
 		PassScope pass(cmd, "upload.textures");
-		VkDependencyInfo dependency = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-		dependency.imageMemoryBarrierCount = (uint32_t)barriers.size();
-		dependency.pImageMemoryBarriers = barriers.data();
-		for (VkImageMemoryBarrier2 &b : barriers)
-		{
-			b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-			b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-		}
-		vkCmdPipelineBarrier2(cmd, &dependency);
+		std::vector<Image *> images;
+		std::vector<VkDeviceSize> offsets;
 		for (size_t i = 0; i < sources.size(); i++)
 		{
-			VkBufferImageCopy region = {};
-			region.bufferOffset = sources[i].offset;
-			region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-			region.imageExtent = { sources[i].extent.width, sources[i].extent.height, 1 };
-			vkCmdCopyBufferToImage(cmd, staging.buffer, w.images[i].image,
-				VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			images.push_back(&w.images[i]);
+			offsets.push_back(sources[i].offset);
 		}
-		for (VkImageMemoryBarrier2 &b : barriers)
-		{
-			b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-			b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-			b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-			b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-			b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		}
-		vkCmdPipelineBarrier2(cmd, &dependency);
+		UploadImages(cmd, staging, images.data(), offsets.data(), images.size());
 		pass.End();
 		ok = EndOneShot(cmd);
 	}
@@ -532,15 +451,12 @@ void WorldLoadLevel(const rt_level_t &level)
 	w.numsegs = (uint32_t)g.segs.size();
 	w.numsurfaces = (uint32_t)g.surfaces.size();
 
-	const VkAccelerationStructureBuildSizesInfoKHR sizes =
-		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(), w.triangleCount);
-	if (!CreateAccel(w.blasBuffer, w.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-			sizes.accelerationStructureSize, "level.blas"))
-		return;
-	w.blasAddress = AccelAddress(w.blas);
-	VkDeviceSize scratch = std::max({ sizes.buildScratchSize, sizes.updateScratchSize, w.tlasScratch });
-
 	w.maskedTriangles = (uint32_t)g.maskedTriSurface.size();
+	const AccelSizes sizes = AccelBuildSizes(TriangleGeometry(), BlasFlags());
+	if (!CreateAccel(w.blas, AccelKind::Triangles, sizes.size, "level.blas"))
+		return;
+	VkDeviceSize scratch = std::max({ sizes.buildScratch, sizes.updateScratch, w.tlasScratch });
+
 	if (w.maskedTriangles)
 	{
 		if (!UploadBuffer(w.maskedIndices, g.maskedIndices.data(), g.maskedIndices.size() * 4, kBuildInput,
@@ -548,17 +464,13 @@ void WorldLoadLevel(const rt_level_t &level)
 			|| !UploadBuffer(w.maskedTriSurface, g.maskedTriSurface.data(), g.maskedTriSurface.size() * 4, 0,
 				"level.maskedTriSurface"))
 			return;
-		const VkAccelerationStructureBuildSizesInfoKHR masked =
-			BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(true), w.maskedTriangles);
-		if (!CreateAccel(w.maskedBlasBuffer, w.maskedBlas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-				masked.accelerationStructureSize, "level.maskedBlas"))
+		const AccelSizes masked = AccelBuildSizes(TriangleGeometry(true), BlasFlags());
+		if (!CreateAccel(w.maskedBlas, AccelKind::Triangles, masked.size, "level.maskedBlas"))
 			return;
-		w.maskedBlasAddress = AccelAddress(w.maskedBlas);
-		const VkDeviceSize a = AccelScratchAlignment();
-		w.maskedScratchOffset = (scratch + a - 1) & ~(a - 1);
-		scratch = w.maskedScratchOffset + std::max(masked.buildScratchSize, masked.updateScratchSize);
+		w.maskedScratchOffset = Aligned(scratch, w.scratchAlignment);
+		scratch = w.maskedScratchOffset + std::max(masked.buildScratch, masked.updateScratch);
 	}
-	scratch = AccelScratchBytes(scratch);
+	scratch += w.scratchAlignment;
 	if (w.scratch.size < scratch)
 	{
 		DestroyBuffer(w.scratch);
@@ -571,7 +483,7 @@ void WorldLoadLevel(const rt_level_t &level)
 	w.numsides = level.numsides;
 	w.level = true;
 	printf("RT_LoadLevel: %s: %zu polygons, %u vertices, %u triangles, %u masked, BLAS %.1f MB\n", level.name,
-		g.polygons.size(), w.vertexCount, w.triangleCount, w.maskedTriangles, sizes.accelerationStructureSize / 1048576.0);
+		g.polygons.size(), w.vertexCount, w.triangleCount, w.maskedTriangles, sizes.size / 1048576.0);
 	fflush(stdout);
 }
 
@@ -629,7 +541,7 @@ uint32_t WorldFlatTexture(int32_t flat)
 
 void WorldBeginFrame(uint32_t frame)
 {
-	ReadTimestamps(frame);
+	CollectTimes(frame);
 }
 
 void WorldLimits(GpuLimits &l)
@@ -655,7 +567,7 @@ int32_t WorldTic()
 	return w.tic;
 }
 
-WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame, bool classic)
+WorldOutput WorldRecord(Cmd cmd, UploadRing &upload, uint32_t frame, bool classic)
 {
 	WorldOutput out;
 	w.compared = false;
@@ -676,37 +588,33 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		return out;
 
 	// The things' AABBs first: growing their BLAS moves it, and the instances name it.
-	const VkDeviceAddress thingsBlas = ThingsPrepare(frame, w.frame);
-	VkAccelerationStructureInstanceKHR *instances = (VkAccelerationStructureInstanceKHR *)w.instances[frame].mapped;
-	const VkDeviceAddress blases[kInstances] = { w.blasAddress, thingsBlas, w.maskedBlasAddress };
-	const uint32_t masks[kInstances] = { RT_MASK_WORLD, RT_MASK_THINGS, RT_MASK_MASKED };
-	for (uint32_t i = 0; i < kInstances; i++)
-	{
-		VkAccelerationStructureInstanceKHR &instance = instances[i];
-		instance = {};
-		instance.transform.matrix[0][0] = instance.transform.matrix[1][1] = instance.transform.matrix[2][2] = 1.0f;
-		instance.mask = masks[i];
-		instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-		instance.accelerationStructureReference = blases[i];	// 0: inactive
-	}
-	const std::vector<VkAccelerationStructureInstanceKHR> &voxels = ThingsVoxelInstances();
-	const uint32_t numInstances = kInstances + (uint32_t)std::min<size_t>(voxels.size(), RT_MAX_VOXEL_THINGS);
-	if (numInstances > kInstances)
-		memcpy(instances + kInstances, voxels.data(), (numInstances - kInstances) * sizeof(VkAccelerationStructureInstanceKHR));
-	vmaFlushAllocation(ctx.allocator, w.instances[frame].allocation, 0, numInstances * sizeof(VkAccelerationStructureInstanceKHR));
+	const Accel *thingsBlas = ThingsPrepare(frame, w.frame);
+	std::vector<AccelInstance> &instances = w.instanceList;
+	instances.assign(kInstances, AccelInstance());
+	instances[0].blas = w.blas ? &w.blas : nullptr;
+	instances[0].mask = RT_MASK_WORLD;
+	instances[1].blas = thingsBlas;
+	instances[1].mask = RT_MASK_THINGS;
+	instances[2].blas = w.maskedBlas ? &w.maskedBlas : nullptr;
+	instances[2].mask = RT_MASK_MASKED;
+	const std::vector<AccelInstance> &voxels = ThingsVoxelInstances();
+	instances.insert(instances.end(), voxels.begin(),
+		voxels.begin() + std::min<size_t>(voxels.size(), RT_MAX_VOXEL_THINGS));
+	const uint32_t numInstances = (uint32_t)instances.size();
 
 	PassScope worldPass(cmd, "world");
 	const uint32_t query = frame * kQueriesPerFrame;
-	vkCmdResetQueryPool(cmd, w.queries, query, kQueriesPerFrame);
+	ResetTimestamps(cmd, w.queries, query, kQueriesPerFrame);
 	// The frame before may still trace the BLASes this one rebuilds, or read w.dst.
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
+	WriteInstances(cmd, w.instances[frame], instances.data(), numInstances);
 
 	const bool rebuild = !w.built || w.key != w.builtKey;
 	if (rebuild)
 	{
 		PassScope pass(cmd, "world.heights");
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.heights);
+		BindPipeline(cmd, w.heights);
 		HeightsPush hp = {};
 		hp.xy = w.xy.address;
 		hp.rules = w.rules.address;
@@ -716,30 +624,29 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		hp.count = w.vertexCount;
 		hp.skyflatnum = (uint32_t)w.frame.skyflatnum;
 		Push(cmd, hp);
-		vkCmdDispatch(cmd, (w.vertexCount + 63) / 64, 1, 1);
+		Dispatch(cmd, (w.vertexCount + 63) / 64, 1, 1);
 	}
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT);
 	if (rebuild)
 	{
 		PassScope pass(cmd, "world.blas");
-		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query);
+		WriteTimestamp(cmd, w.queries, query);
 		// Moving heights keep the triangles: a refit, with a full build now and then, as refits
 		// let the boxes grow loose around what moved.
 		const bool update = w.refit && w.built && w.refits < kRefitsPerBuild;
 		w.refits = update ? w.refits + 1 : 0;
-		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, w.blas, TriangleGeometry(), w.triangleCount, update);
+		BuildAccel(cmd, w.blas, TriangleGeometry(), BlasFlags(), update, w.scratch, 0);
 		if (w.maskedTriangles)
-			Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, w.maskedBlas, TriangleGeometry(true),
-				w.maskedTriangles, update, w.maskedScratchOffset);
-		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 1);
+			BuildAccel(cmd, w.maskedBlas, TriangleGeometry(true), BlasFlags(), update, w.scratch, w.maskedScratchOffset);
+		WriteTimestamp(cmd, w.queries, query + 1);
 		w.blasTimed[frame] = true;
 		w.built = true;
 		w.builtKey = w.key;
 	}
 
 	// The TLAS build reads the BLASes and reuses the world BLAS's scratch.
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 4);
+	WriteTimestamp(cmd, w.queries, query + 4);
 	ThingsRecordBuild(cmd);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
@@ -747,9 +654,9 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
 	{
 		PassScope pass(cmd, "world.tlas");
-		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, w.tlas, InstanceGeometry(frame), numInstances);
+		BuildAccel(cmd, w.tlas, InstanceGeometry(frame, numInstances), TlasFlags(), false, w.scratch, 0);
 	}
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 5);
+	WriteTimestamp(cmd, w.queries, query + 5);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
@@ -794,24 +701,24 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	tp.depth = w.depth.address;
 	tp.numtextures = w.numtextures;
 	tp.numflats = w.numflats;
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 2);
+	WriteTimestamp(cmd, w.queries, query + 2);
 	{
 		PassScope pass(cmd, "classic.trace");
-		vkCmdFillBuffer(cmd, w.segColumns.buffer, 0, VK_WHOLE_SIZE, 0);
+		FillBuffer(cmd, w.segColumns, 0);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.trace);
+		BindPipeline(cmd, w.trace);
 		Push(cmd, tp);
-		vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+		Dispatch(cmd, 1, (uint32_t)w.frame.height, 1);
 	}
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT);
 	{
 		PassScope pass(cmd, "classic.shade");
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, w.shade);
-		vkCmdDispatch(cmd, 1, (uint32_t)w.frame.height, 1);
+		BindPipeline(cmd, w.shade);
+		Dispatch(cmd, 1, (uint32_t)w.frame.height, 1);
 	}
-	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 3);
+	WriteTimestamp(cmd, w.queries, query + 3);
 	w.traceTimed[frame] = true;
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -821,11 +728,11 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	if (ThingsShown())
 	{
 		const VkDeviceAddress trace = upload.Push(&tp, sizeof(tp));
-		vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 6);
+		WriteTimestamp(cmd, w.queries, query + 6);
 		if (trace && ThingsRecordPass(cmd, upload, trace, w.maskedTriSurface.address, w.final.address,
 				(uint32_t)w.frame.width))
 		{
-			vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 7);
+			WriteTimestamp(cmd, w.queries, query + 7);
 			GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 				VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
 				VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
@@ -837,8 +744,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	if (w.compare && w.fresh)
 	{
 		PassScope pass(cmd, "compare.copy");
-		const VkBufferCopy copy = { 0, 0, kScreenPixels * 4 };
-		vkCmdCopyBuffer(cmd, w.shown->buffer, w.readback.buffer, 1, &copy);
+		CopyBuffer(cmd, *w.shown, 0, w.readback, 0, kScreenPixels * 4);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 		w.compared = true;
@@ -854,14 +760,14 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	return out;
 }
 
-void WorldAfterSubmit(VkFence fence, const uint32_t *palette)
+void WorldAfterSubmit(uint32_t slot, const uint32_t *palette)
 {
 	if (!w.compared)
 		return;
 	w.compared = false;
-	if (!WaitFence(fence, UINT32_MAX, "the frame -rtcompare reads"))
+	if (!WaitSlot(slot, "the frame -rtcompare reads"))
 		return;
-	vmaInvalidateAllocation(ctx.allocator, w.readback.allocation, 0, VK_WHOLE_SIZE);
+	InvalidateBuffer(w.readback);
 	const uint32_t *gpu = (const uint32_t *)w.readback.mapped;
 	const rt_view_t &v = w.frame;
 	// The shadow's fuzz is only a likeness of id's: its pixels are counted, not compared.
@@ -904,7 +810,7 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 	if (!w.view || !w.masked)
 		return true;
 	Buffer readback;
-	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	Cmd cmd = nullptr;
 	if (CreateBuffer(readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback, "readback.world"))
 		cmd = BeginOneShot();
 	bool ok = false;
@@ -913,8 +819,7 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 		PassScope pass(cmd, "readback.world");
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-		const VkBufferCopy copy = { 0, 0, kScreenPixels * 4 };
-		vkCmdCopyBuffer(cmd, (w.shown ? w.shown : &w.dst)->buffer, readback.buffer, 1, &copy);
+		CopyBuffer(cmd, w.shown ? *w.shown : w.dst, 0, readback, 0, kScreenPixels * 4);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 		pass.End();
@@ -922,7 +827,7 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 	}
 	if (ok)
 	{
-		vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
+		InvalidateBuffer(readback);
 		const uint32_t *gpu = (const uint32_t *)readback.mapped;
 		const rt_view_t &v = w.frame;
 		for (int y = v.windowy; y < v.windowy + v.height; y++)
@@ -939,10 +844,10 @@ bool WorldComposite(const uint8_t *screen, uint8_t *indices)
 
 void WorldReport()
 {
-	if (!ctx.device || !WaitIdle("RT_Shutdown"))
+	if (!DeviceReady() || !WaitIdle("RT_Shutdown"))
 		return;
 	for (uint32_t f = 0; f < kFramesInFlight; f++)
-		ReadTimestamps(f);
+		CollectTimes(f);
 	if (w.traceTime.count)
 		printf("RT world: %u frames traced, trace and shade %.3f ms mean, %.3f ms max; "
 			"BLASes built %u times (%u triangles, %u masked), %.3f ms mean, %.3f ms max\n",

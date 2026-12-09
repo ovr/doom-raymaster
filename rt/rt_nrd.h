@@ -28,11 +28,11 @@ namespace rt {
 
 struct NrdInputs
 {
-	VkImageView motion = VK_NULL_HANDLE;		// IN_MV
-	VkImageView normalRoughness = VK_NULL_HANDLE;	// IN_NORMAL_ROUGHNESS
-	VkImageView viewZ = VK_NULL_HANDLE;		// IN_VIEWZ
-	VkImageView diffuse = VK_NULL_HANDLE;		// IN_DIFF_RADIANCE_HITDIST
-	VkImageView output = VK_NULL_HANDLE;		// OUT_DIFF_RADIANCE_HITDIST
+	const Image *motion = nullptr;		// IN_MV
+	const Image *normalRoughness = nullptr;	// IN_NORMAL_ROUGHNESS
+	const Image *viewZ = nullptr;		// IN_VIEWZ
+	const Image *diffuse = nullptr;		// IN_DIFF_RADIANCE_HITDIST
+	const Image *output = nullptr;		// OUT_DIFF_RADIANCE_HITDIST
 };
 
 struct NrdSettings
@@ -60,7 +60,7 @@ bool NrdInit(uint32_t maxWidth, uint32_t maxHeight);
 bool NrdReady();
 // Records ReLAX into cmd. frame: the slot in flight, its fence passed. Leaves set 0 bound for
 // compute (BindGlobals), the output ready for any stage, and every image in GENERAL.
-bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &inputs, const NrdSettings &settings);
+bool NrdDenoise(Cmd cmd, uint32_t frame, const NrdInputs &inputs, const NrdSettings &settings);
 // GPU time of the dispatches recorded last with this slot, once its fence passed; < 0 unknown.
 float NrdGpuMs(uint32_t frame);
 VkDeviceSize NrdBytes();
@@ -68,7 +68,7 @@ void NrdShutdown();
 
 // -rtnrdtest (rt_nrd_test.cpp): NrdTestRecord draws the test instead of the game and sets shown.
 bool NrdTestInit();
-bool NrdTestRecord(VkCommandBuffer cmd, uint32_t frame, const Image *&shown);
+bool NrdTestRecord(Cmd cmd, uint32_t frame, const Image *&shown);
 void NrdTestAfterFrame();
 int NrdTestResult();	// 1 passed, -1 failed, 0 running or none
 void NrdTestShutdown();
@@ -78,7 +78,7 @@ void NrdTestShutdown();
 inline void NrdAllow(bool) {}
 inline bool NrdInit(uint32_t, uint32_t) { return false; }
 inline bool NrdReady() { return false; }
-inline bool NrdDenoise(VkCommandBuffer, uint32_t, const NrdInputs &, const NrdSettings &) { return false; }
+inline bool NrdDenoise(Cmd, uint32_t, const NrdInputs &, const NrdSettings &) { return false; }
 inline float NrdGpuMs(uint32_t) { return -1.0f; }
 inline VkDeviceSize NrdBytes() { return 0; }
 inline void NrdShutdown() {}
@@ -88,7 +88,7 @@ inline bool NrdTestInit()
 	printf("RT: -rtnrdtest needs a build with DOOM_NRD\n");
 	return false;
 }
-inline bool NrdTestRecord(VkCommandBuffer, uint32_t, const Image *&) { return false; }
+inline bool NrdTestRecord(Cmd, uint32_t, const Image *&) { return false; }
 inline void NrdTestAfterFrame() {}
 inline int NrdTestResult() { return 0; }
 inline void NrdTestShutdown() {}

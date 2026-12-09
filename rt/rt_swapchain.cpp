@@ -4,7 +4,7 @@
 
 // The window's surface and swapchain, rebuilt whenever the window changes size.
 
-#include "rt_local.h"
+#include "rt_vk.h"
 #include "rt_diag.h"
 
 #include <SDL3/SDL_vulkan.h>
@@ -54,7 +54,7 @@ static void AddSdkDrivers()
 }
 #endif
 
-bool LoadVulkan()
+bool LoadBackend()
 {
 	if (loaded)
 		return true;
@@ -77,13 +77,13 @@ bool LoadVulkan()
 	if (!getProc)
 	{
 		printf("RT_Init: the Vulkan loader has no vkGetInstanceProcAddr\n");
-		UnloadVulkan();
+		UnloadBackend();
 		return false;
 	}
 	return true;
 }
 
-void UnloadVulkan()
+void UnloadBackend()
 {
 	if (loaded)
 		SDL_Vulkan_UnloadLibrary();
