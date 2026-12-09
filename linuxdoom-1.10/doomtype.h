@@ -32,7 +32,7 @@
 #define __BYTEBOOL__
 // Fixed to use builtin bool type with C++.
 #ifdef __cplusplus
-typedef bool boolean;
+typedef int boolean;	// the C enum's size: C and C++ files share structs, savegames write them
 #else
 typedef enum {false, true} boolean;
 #endif
