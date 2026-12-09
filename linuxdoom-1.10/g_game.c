@@ -163,6 +163,12 @@ int		key_speed;
 int		key_lookup;
 int		key_lookdown;
 int		key_lookcenter;
+// Second keys beside id's arrows: WASD and E by default (0: none).
+int		key_up2;
+int		key_down2;
+int		key_strafeleft2;
+int		key_straferight2;
+int		key_use2;
 
 int		mouselook = 1;
 int		lookpitch;
@@ -409,23 +415,17 @@ void G_BuildTiccmd (ticcmd_t* cmd)
 	    cmd->angleturn += angleturn[tspeed]; 
     } 
  
-    if (gamekeydown[key_up]) 
-    {
-	// fprintf(stderr, "up\n");
-	forward += forwardmove[speed]; 
-    }
-    if (gamekeydown[key_down]) 
-    {
-	// fprintf(stderr, "down\n");
-	forward -= forwardmove[speed]; 
-    }
+    if (gamekeydown[key_up] || gamekeydown[key_up2])
+	forward += forwardmove[speed];
+    if (gamekeydown[key_down] || gamekeydown[key_down2])
+	forward -= forwardmove[speed];
     if (joyymove < 0) 
 	forward += forwardmove[speed]; 
     if (joyymove > 0) 
 	forward -= forwardmove[speed]; 
-    if (gamekeydown[key_straferight]) 
-	side += sidemove[speed]; 
-    if (gamekeydown[key_strafeleft]) 
+    if (gamekeydown[key_straferight] || gamekeydown[key_straferight2])
+	side += sidemove[speed];
+    if (gamekeydown[key_strafeleft] || gamekeydown[key_strafeleft2])
 	side -= sidemove[speed];
     
     // buttons
@@ -435,7 +435,7 @@ void G_BuildTiccmd (ticcmd_t* cmd)
 	|| joybuttons[joybfire]) 
 	cmd->buttons |= BT_ATTACK; 
  
-    if (gamekeydown[key_use] || joybuttons[joybuse] ) 
+    if (gamekeydown[key_use] || gamekeydown[key_use2] || joybuttons[joybuse] )
     { 
 	cmd->buttons |= BT_USE;
 	// clear double clicks if hit use button 
