@@ -31,6 +31,7 @@ rcsid[] = "$Id: m_bbox.c,v 1.1 1997/02/03 22:45:10 b1 Exp $";
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
 typedef SOCKET		socket_t;
+typedef int		socklen_t;
 #define NET_ERRNO	WSAGetLastError ()
 #define NET_EWOULDBLOCK	WSAEWOULDBLOCK
 // The BSD value, as on Linux: DOOM's port stays 5029.
@@ -63,22 +64,6 @@ typedef int		socket_t;
 
 
 
-
-// For some odd reason...
-#ifndef _WIN32
-#define ntohl(x) \
-        ((unsigned long int)((((unsigned long int)(x) & 0x000000ffU) << 24) | \
-                             (((unsigned long int)(x) & 0x0000ff00U) <<  8) | \
-                             (((unsigned long int)(x) & 0x00ff0000U) >>  8) | \
-                             (((unsigned long int)(x) & 0xff000000U) >> 24)))
-
-#define ntohs(x) \
-        ((unsigned short int)((((unsigned short int)(x) & 0x00ff) << 8) | \
-                              (((unsigned short int)(x) & 0xff00) >> 8))) \
-	  
-#define htonl(x) ntohl(x)
-#define htons(x) ntohs(x)
-#endif
 
 void	NetSend (void);
 boolean NetListen (void);
@@ -178,7 +163,7 @@ void PacketGet (void)
     int			i;
     int			c;
     struct sockaddr_in	fromaddress;
-    int			fromlen;
+    socklen_t		fromlen;
     int			err;
     doomdata_t		sw;
 
@@ -265,7 +250,7 @@ int GetLocalAddress (void)
 //
 void I_InitNetwork (void)
 {
-    boolean		trueval = true;
+    int			trueval = 1;
     int			i;
     int			p;
     struct hostent*	hostentry;	// host information entry

@@ -16,3 +16,7 @@
 [submodule "third_party/ShaderMake"]
 	path = third_party/ShaderMake
 	url = https://github.com/NVIDIA-RTX/ShaderMake.git
+[submodule "third_party/SDL"]
+	path = third_party/SDL
+	url = https://github.com/libsdl-org/SDL.git
+	shallow = true

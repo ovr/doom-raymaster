@@ -18,21 +18,18 @@
 // $Log:$
 //
 // DESCRIPTION:
-//	The game window on Windows: palette blit, keyboard and mouse.
+//	The game window on SDL3: palette blit, keyboard and mouse.
 //
 //	Each frame the 8-bit screen goes through the palette into a
-//	32-bit DIB, which GDI stretches to the window at 4:3, the shape
-//	of the CRT the 320x200 picture was drawn for. With -renderer rt
-//	the Vulkan renderer (rt/, rt_api.h) presents the screen instead.
+//	32-bit texture, which SDL's renderer stretches to the window at 4:3,
+//	the shape of the CRT the 320x200 picture was drawn for. With
+//	-renderer rt the Vulkan renderer (rt/, rt_api.h) presents instead.
 //
 //-----------------------------------------------------------------------------
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 
 #include "doomstat.h"
 #include "i_system.h"
@@ -44,6 +41,9 @@
 #include "doomdef.h"
 
 #include "i_video.h"
+
+// After the game's headers: SDL's stdbool.h would break doomtype.h's boolean.
+#include <SDL3/SDL.h>
 
 #ifdef DOOM_RT
 #include "rt_api.h"
@@ -66,103 +66,109 @@
 
 extern int	usemouse;
 
-static HWND		win_hwnd;
-static HDC		win_dc;
-static BITMAPINFO	win_bmi;
+static SDL_Window*	win_window;
+static SDL_Renderer*	win_renderer;	// the software presenter; NULL while rt presents
+static SDL_Texture*	win_texture;
 static uint32_t		win_palette[256];
 static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 
-static boolean		win_rt;		// Vulkan presents, not GDI
+static boolean		win_ready;	// a frame may be presented: the presenter is chosen
+static uint64_t		win_novsync;	// sw: ns between presents not to wait for, 0 to present all
+static boolean		win_rt;		// Vulkan presents, not SDL's renderer
 static boolean		win_melting;	// rt: the GPU melts, screens[0] holds only the menu
 static boolean		win_active;
-static boolean		win_fullscreen;
-static WINDOWPLACEMENT	win_placement;
 static boolean		win_quit;
 
 static boolean		win_usemouse;
 static boolean		win_grabbed;
 static int		win_mousebuttons;
-static int		win_mousedx;
-static int		win_mousedy;
+static float		win_mousedx;	// relative motion comes in fractions of a count
+static float		win_mousedy;
 
 // Keys held down, released by hand when the window loses focus.
 static byte		win_keydown[256];
 
 
-// Translates a virtual key to a DOOM key, 0 for none.
-static int I_TranslateKey (WPARAM vk)
+// Translates a key by its position (US layout) to a DOOM key, 0 for none,
+// so that ',' and '.' strafe on a Russian keyboard too.
+static int I_TranslateKey (SDL_Scancode sc)
 {
-    switch (vk)
+    switch (sc)
     {
-      case VK_LEFT:	return KEY_LEFTARROW;
-      case VK_RIGHT:	return KEY_RIGHTARROW;
-      case VK_DOWN:	return KEY_DOWNARROW;
-      case VK_UP:	return KEY_UPARROW;
-      case VK_ESCAPE:	return KEY_ESCAPE;
-      case VK_RETURN:	return KEY_ENTER;
-      case VK_TAB:	return KEY_TAB;
-      case VK_F1:	return KEY_F1;
-      case VK_F2:	return KEY_F2;
-      case VK_F3:	return KEY_F3;
-      case VK_F4:	return KEY_F4;
-      case VK_F5:	return KEY_F5;
-      case VK_F6:	return KEY_F6;
-      case VK_F7:	return KEY_F7;
-      case VK_F8:	return KEY_F8;
-      case VK_F9:	return KEY_F9;
-      case VK_F10:	return KEY_F10;
-      case VK_F11:	return KEY_F11;
-      case VK_F12:	return KEY_F12;
+      case SDL_SCANCODE_LEFT:	return KEY_LEFTARROW;
+      case SDL_SCANCODE_RIGHT:	return KEY_RIGHTARROW;
+      case SDL_SCANCODE_DOWN:	return KEY_DOWNARROW;
+      case SDL_SCANCODE_UP:	return KEY_UPARROW;
+      case SDL_SCANCODE_ESCAPE:	return KEY_ESCAPE;
+      case SDL_SCANCODE_RETURN:
+      case SDL_SCANCODE_KP_ENTER: return KEY_ENTER;
+      case SDL_SCANCODE_TAB:	return KEY_TAB;
+      case SDL_SCANCODE_F1:	return KEY_F1;
+      case SDL_SCANCODE_F2:	return KEY_F2;
+      case SDL_SCANCODE_F3:	return KEY_F3;
+      case SDL_SCANCODE_F4:	return KEY_F4;
+      case SDL_SCANCODE_F5:	return KEY_F5;
+      case SDL_SCANCODE_F6:	return KEY_F6;
+      case SDL_SCANCODE_F7:	return KEY_F7;
+      case SDL_SCANCODE_F8:	return KEY_F8;
+      case SDL_SCANCODE_F9:	return KEY_F9;
+      case SDL_SCANCODE_F10:	return KEY_F10;
+      case SDL_SCANCODE_F11:	return KEY_F11;
+      case SDL_SCANCODE_F12:	return KEY_F12;
 
-      case VK_BACK:
-      case VK_DELETE:	return KEY_BACKSPACE;
+      case SDL_SCANCODE_BACKSPACE:
+      case SDL_SCANCODE_DELETE:	return KEY_BACKSPACE;
 
-      case VK_PAUSE:	return KEY_PAUSE;
+      case SDL_SCANCODE_PAUSE:	return KEY_PAUSE;
 
-      case VK_HOME:	return KEY_HOME;
-      case VK_PRIOR:	return KEY_PGUP;
-      case VK_END:	return KEY_END;
-      case VK_NEXT:	return KEY_PGDN;
-      case VK_INSERT:	return KEY_INS;
+      case SDL_SCANCODE_HOME:	return KEY_HOME;
+      case SDL_SCANCODE_PAGEUP:	return KEY_PGUP;
+      case SDL_SCANCODE_END:	return KEY_END;
+      case SDL_SCANCODE_PAGEDOWN: return KEY_PGDN;
+      case SDL_SCANCODE_INSERT:	return KEY_INS;
 
-      case VK_OEM_PLUS:
-      case VK_ADD:	return KEY_EQUALS;
+      case SDL_SCANCODE_EQUALS:
+      case SDL_SCANCODE_KP_PLUS: return KEY_EQUALS;
 
-      case VK_OEM_MINUS:
-      case VK_SUBTRACT:	return KEY_MINUS;
+      case SDL_SCANCODE_MINUS:
+      case SDL_SCANCODE_KP_MINUS: return KEY_MINUS;
 
-      case VK_SHIFT:	return KEY_RSHIFT;
-      case VK_CONTROL:	return KEY_RCTRL;
-      case VK_MENU:	return KEY_RALT;
+      case SDL_SCANCODE_LSHIFT:
+      case SDL_SCANCODE_RSHIFT:	return KEY_RSHIFT;
+      case SDL_SCANCODE_LCTRL:
+      case SDL_SCANCODE_RCTRL:	return KEY_RCTRL;
+      case SDL_SCANCODE_LALT:
+      case SDL_SCANCODE_RALT:	return KEY_RALT;
 
-      case VK_SPACE:	return ' ';
+      case SDL_SCANCODE_SPACE:	return ' ';
 
-      // The US characters of these keys under any layout, so that
-      //  ',' and '.' strafe on a Russian keyboard too.
-      case VK_OEM_COMMA:	return ',';
-      case VK_OEM_PERIOD:	return '.';
-      case VK_OEM_1:		return ';';
-      case VK_OEM_2:		return '/';
-      case VK_OEM_3:		return '`';
-      case VK_OEM_4:		return '[';
-      case VK_OEM_5:		return '\\';
-      case VK_OEM_6:		return ']';
-      case VK_OEM_7:		return '\'';
+      case SDL_SCANCODE_COMMA:	return ',';
+      case SDL_SCANCODE_PERIOD:	return '.';
+      case SDL_SCANCODE_SEMICOLON: return ';';
+      case SDL_SCANCODE_SLASH:	return '/';
+      case SDL_SCANCODE_GRAVE:	return '`';
+      case SDL_SCANCODE_LEFTBRACKET: return '[';
+      case SDL_SCANCODE_BACKSLASH: return '\\';
+      case SDL_SCANCODE_RIGHTBRACKET: return ']';
+      case SDL_SCANCODE_APOSTROPHE: return '\'';
+
+      case SDL_SCANCODE_0:	return '0';
+      default:			break;
     }
 
-    if (vk >= 'A' && vk <= 'Z')
-	return (int) (vk - 'A' + 'a');
-    if (vk >= '0' && vk <= '9')
-	return (int) vk;
+    if (sc >= SDL_SCANCODE_A && sc <= SDL_SCANCODE_Z)
+	return 'a' + (sc - SDL_SCANCODE_A);
+    if (sc >= SDL_SCANCODE_1 && sc <= SDL_SCANCODE_9)
+	return '1' + (sc - SDL_SCANCODE_1);
     return 0;
 }
 
-static void I_PostKey (evtype_t type, WPARAM vk)
+static void I_PostKey (evtype_t type, SDL_Scancode sc)
 {
     event_t	event;
     int		key;
 
-    key = I_TranslateKey (vk);
+    key = I_TranslateKey (sc);
     if (!key)
 	return;
     win_keydown[key] = (type == ev_keydown);
@@ -176,13 +182,19 @@ static void I_PostKey (evtype_t type, WPARAM vk)
 static void I_PostMouse (void)
 {
     event_t	event;
+    int		dx, dy;
+
+    // Whole counts go out, the fractions wait for the next motion.
+    dx = (int) win_mousedx;
+    dy = (int) win_mousedy;
+    win_mousedx -= dx;
+    win_mousedy -= dy;
 
     event.type = ev_mouse;
     event.data1 = win_mousebuttons;
-    event.data2 = win_mousedx;
-    event.data3 = -win_mousedy;
+    event.data2 = dx;
+    event.data3 = -dy;
     D_PostEvent (&event);
-    win_mousedx = win_mousedy = 0;
 }
 
 // Without focus no key-up arrives: the game would keep running or firing.
@@ -202,25 +214,16 @@ static void I_ReleaseInput (void)
 	D_PostEvent (&event);
     }
 
+    win_mousedx = win_mousedy = 0;
     if (win_mousebuttons)
     {
 	win_mousebuttons = 0;
 	I_PostMouse ();
     }
-    win_mousedx = win_mousedy = 0;
 }
 
 
-static void I_ClipMouse (void)
-{
-    RECT	rect;
-
-    GetClientRect (win_hwnd, &rect);
-    MapWindowPoints (win_hwnd, NULL, (POINT *) &rect, 2);
-    ClipCursor (&rect);
-}
-
-// The mouse is the game's while the window has focus.
+// The mouse is the game's while the window has focus: hidden, held, relative.
 static void I_UpdateGrab (void)
 {
     boolean	grab;
@@ -229,102 +232,61 @@ static void I_UpdateGrab (void)
     if (grab == win_grabbed)
 	return;
     win_grabbed = grab;
-
-    if (grab)
-    {
-	I_ClipMouse ();
-	SetCursor (NULL);
-    }
-    else
-    {
-	ClipCursor (NULL);
-	SetCursor (LoadCursor (NULL, IDC_ARROW));
-    }
+    SDL_SetWindowRelativeMouseMode (win_window, grab);
 }
 
-static void I_ReadRawMouse (HRAWINPUT input)
+static void I_MouseButton (int button, boolean down)
 {
-    RAWINPUT	raw;
-    UINT	size;
-    USHORT	flags;
-    int		buttons;
-
-    size = sizeof(raw);
-    if (GetRawInputData (input, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) == (UINT) -1)
-	return;
-    if (raw.header.dwType != RIM_TYPEMOUSE || !win_grabbed)
-	return;
-
-    if (!(raw.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE))
-    {
-	win_mousedx += raw.data.mouse.lLastX;
-	win_mousedy += raw.data.mouse.lLastY;
-    }
+    int		bit;
 
     // DOS order of the buttons: left, right, middle.
-    flags = raw.data.mouse.usButtonFlags;
-    buttons = win_mousebuttons;
-    if (flags & RI_MOUSE_LEFT_BUTTON_DOWN)	buttons |= 1;
-    if (flags & RI_MOUSE_LEFT_BUTTON_UP)	buttons &= ~1;
-    if (flags & RI_MOUSE_RIGHT_BUTTON_DOWN)	buttons |= 2;
-    if (flags & RI_MOUSE_RIGHT_BUTTON_UP)	buttons &= ~2;
-    if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN)	buttons |= 4;
-    if (flags & RI_MOUSE_MIDDLE_BUTTON_UP)	buttons &= ~4;
-
-    // A click shorter than a tic must still reach the game.
-    if (buttons != win_mousebuttons)
+    switch (button)
     {
-	win_mousebuttons = buttons;
-	I_PostMouse ();
+      case SDL_BUTTON_LEFT:	bit = 1; break;
+      case SDL_BUTTON_RIGHT:	bit = 2; break;
+      case SDL_BUTTON_MIDDLE:	bit = 4; break;
+      default:			return;
     }
+    // A click shorter than a tic must still reach the game.
+    if (down == !!(win_mousebuttons & bit))
+	return;
+    win_mousebuttons ^= bit;
+    I_PostMouse ();
 }
 
 
-// Borderless fullscreen on the window's monitor and back.
+static boolean I_Fullscreen (void)
+{
+    return (SDL_GetWindowFlags (win_window) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+// Borderless fullscreen on the window's display and back.
 static void I_ToggleFullscreen (void)
 {
-    DWORD		style;
-    MONITORINFO		monitor;
-
-    style = GetWindowLong (win_hwnd, GWL_STYLE);
-    if (!win_fullscreen)
-    {
-	monitor.cbSize = sizeof(monitor);
-	win_placement.length = sizeof(win_placement);
-	GetWindowPlacement (win_hwnd, &win_placement);
-	GetMonitorInfo (MonitorFromWindow (win_hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor);
-	SetWindowLong (win_hwnd, GWL_STYLE, style & ~WS_OVERLAPPEDWINDOW);
-	SetWindowPos (win_hwnd, HWND_TOP,
-		      monitor.rcMonitor.left, monitor.rcMonitor.top,
-		      monitor.rcMonitor.right - monitor.rcMonitor.left,
-		      monitor.rcMonitor.bottom - monitor.rcMonitor.top,
-		      SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-    }
-    else
-    {
-	SetWindowLong (win_hwnd, GWL_STYLE, style | WS_OVERLAPPEDWINDOW);
-	SetWindowPlacement (win_hwnd, &win_placement);
-	SetWindowPos (win_hwnd, NULL, 0, 0, 0, 0,
-		      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER
-		      | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
-    }
-    win_fullscreen = !win_fullscreen;
+    SDL_SetWindowFullscreen (win_window, !I_Fullscreen ());
+    SDL_SyncWindow (win_window);
 }
 
 
 // Stretches the last frame to the window at 4:3, black bars around it.
 static void I_Blit (void)
 {
-    RECT	client;
+    SDL_FRect	dst;
     int		cw, ch;
     int		w, h;
-    int		x, y;
 
-    GetClientRect (win_hwnd, &client);
-    cw = client.right;
-    ch = client.bottom;
-    if (cw <= 0 || ch <= 0)
+    static uint64_t	last;
+    uint64_t		now;
+
+    if (!win_renderer || !SDL_GetCurrentRenderOutputSize (win_renderer, &cw, &ch)
+	|| cw <= 0 || ch <= 0)
 	return;
+    // A window's present waits for the display's refresh on macOS: without vsync, frames that
+    // come sooner are not shown.
+    now = SDL_GetTicksNS ();
+    if (win_novsync && now - last < win_novsync)
+	return;
+    last = now;
 
     if (cw * 3 > ch * 4)
     {
@@ -336,120 +298,56 @@ static void I_Blit (void)
 	w = cw;
 	h = cw * 3 / 4;
     }
-    x = (cw - w) / 2;
-    y = (ch - h) / 2;
+    dst.x = (float) ((cw - w) / 2);
+    dst.y = (float) ((ch - h) / 2);
+    dst.w = (float) w;
+    dst.h = (float) h;
 
-    StretchDIBits (win_dc, x, y, w, h, 0, 0, SCREENWIDTH, SCREENHEIGHT,
-		   win_pixels, &win_bmi, DIB_RGB_COLORS, SRCCOPY);
+    SDL_UpdateTexture (win_texture, NULL, win_pixels, SCREENWIDTH * sizeof(win_pixels[0]));
+    SDL_SetRenderDrawColor (win_renderer, 0, 0, 0, 255);
+    SDL_RenderClear (win_renderer);
+    SDL_RenderTexture (win_renderer, win_texture, NULL, &dst);
+    SDL_RenderPresent (win_renderer);
+}
 
-    if (x > 0)
-    {
-	PatBlt (win_dc, 0, 0, x, ch, BLACKNESS);
-	PatBlt (win_dc, x + w, 0, cw - x - w, ch, BLACKNESS);
-    }
-    if (y > 0)
-    {
-	PatBlt (win_dc, 0, 0, cw, y, BLACKNESS);
-	PatBlt (win_dc, 0, y + h, cw, ch - y - h, BLACKNESS);
-    }
+static void I_Present (void)
+{
+    if (win_rt)
+	RT_PresentScreen (screens[0], win_palette);
+    else
+	I_Blit ();
 }
 
 
-static LRESULT CALLBACK
-I_WindowProc
-( HWND		hwnd,
-  UINT		msg,
-  WPARAM	wparam,
-  LPARAM	lparam )
+// Called as each event is pushed, also from inside a move or a live resize, while the game loop
+// waits there (Windows' modal loop, macOS live resize): the size follows and the last frame shows.
+static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
 {
-    PAINTSTRUCT	paint;
-
-    switch (msg)
+    if (!win_ready || ev->window.windowID != SDL_GetWindowID (win_window))
+	return true;
+    switch (ev->type)
     {
-      case WM_ACTIVATE:
-	win_active = LOWORD(wparam) != WA_INACTIVE && !HIWORD(wparam);
-	if (!win_active)
-	    I_ReleaseInput ();
-	I_UpdateGrab ();
-	return 0;
-
-      case WM_SIZE:
+      case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
 	if (win_rt)
-	    RT_Resize (LOWORD(lparam), HIWORD(lparam));
-	if (win_grabbed)
-	    I_ClipMouse ();
+	    RT_Resize (ev->window.data1, ev->window.data2);
 	break;
-
-      case WM_MOVE:
-	if (win_grabbed)
-	    I_ClipMouse ();
+      case SDL_EVENT_WINDOW_EXPOSED:
+	I_Present ();
 	break;
-
-      case WM_SETCURSOR:
-	if (win_grabbed && LOWORD(lparam) == HTCLIENT)
-	{
-	    SetCursor (NULL);
-	    return TRUE;
-	}
+      default:
 	break;
-
-      case WM_PAINT:
-	BeginPaint (hwnd, &paint);
-	// While the window is dragged or sized the game loop waits: show the last frame.
-	if (win_rt)
-	    RT_PresentScreen (screens[0], win_palette);
-	else
-	    I_Blit ();
-	EndPaint (hwnd, &paint);
-	return 0;
-
-      case WM_ERASEBKGND:
-	return 1;
-
-      case WM_KEYDOWN:
-      case WM_SYSKEYDOWN:
-	// Alt+Enter toggles fullscreen, Alt+F4 closes: neither reaches the game.
-	if (wparam == VK_RETURN && (lparam & (1 << 29)))
-	{
-	    if (!(lparam & (1 << 30)))
-		I_ToggleFullscreen ();
-	    return 0;
-	}
-	if (wparam == VK_F4 && (lparam & (1 << 29)))
-	    break;
-	I_PostKey (ev_keydown, wparam);
-	return 0;
-
-      case WM_KEYUP:
-      case WM_SYSKEYUP:
-	I_PostKey (ev_keyup, wparam);
-	return 0;
-
-      case WM_SYSCOMMAND:
-	// Alt and F10 would open the window menu and stop the game loop.
-	if ((wparam & 0xfff0) == SC_KEYMENU)
-	    return 0;
-	break;
-
-      case WM_INPUT:
-	I_ReadRawMouse ((HRAWINPUT) lparam);
-	break;
-
-      case WM_CLOSE:
-	// Quit from the game loop, not from inside the window procedure.
-	win_quit = true;
-	return 0;
     }
-
-    return DefWindowProc (hwnd, msg, wparam, lparam);
+    return true;
 }
 
 
 void I_ShutdownGraphics(void)
 {
-    if (!win_hwnd)
+    if (!win_window)
 	return;
 
+    win_ready = false;
+    SDL_RemoveEventWatch (I_EventWatch, NULL);
     win_usemouse = false;
     I_UpdateGrab ();
     if (win_rt)
@@ -457,9 +355,14 @@ void I_ShutdownGraphics(void)
 	RT_Shutdown ();
 	win_rt = false;
     }
-    ReleaseDC (win_hwnd, win_dc);
-    DestroyWindow (win_hwnd);
-    win_hwnd = NULL;
+    if (win_texture)
+	SDL_DestroyTexture (win_texture);
+    if (win_renderer)
+	SDL_DestroyRenderer (win_renderer);
+    win_texture = NULL;
+    win_renderer = NULL;
+    SDL_DestroyWindow (win_window);
+    win_window = NULL;
 }
 
 
@@ -477,24 +380,74 @@ void I_StartFrame (void)
 //
 void I_StartTic (void)
 {
-    if (!win_hwnd)
+    if (!win_window)
 	return;
 
     I_PumpEvents ();
-    if (win_mousedx || win_mousedy)
+    if ((int) win_mousedx || (int) win_mousedy)
 	I_PostMouse ();
 }
 
 
 void I_PumpEvents (void)
 {
-    MSG		msg;
+    SDL_Event	ev;
 
-    if (!win_hwnd)
+    if (!win_window)
 	return;
 
-    while (PeekMessage (&msg, NULL, 0, 0, PM_REMOVE))
-	DispatchMessage (&msg);
+    while (SDL_PollEvent (&ev))
+    {
+	switch (ev.type)
+	{
+	  case SDL_EVENT_QUIT:
+	  case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+	    // Quit from the game loop, between frames.
+	    win_quit = true;
+	    break;
+
+	  case SDL_EVENT_WINDOW_FOCUS_GAINED:
+	  case SDL_EVENT_WINDOW_FOCUS_LOST:
+	    win_active = ev.type == SDL_EVENT_WINDOW_FOCUS_GAINED;
+	    if (!win_active)
+		I_ReleaseInput ();
+	    I_UpdateGrab ();
+	    break;
+
+	  case SDL_EVENT_KEY_DOWN:
+	    // Alt+Enter (Option+Enter on a Mac) toggles fullscreen and does not reach the game.
+	    if (ev.key.scancode == SDL_SCANCODE_RETURN && (ev.key.mod & SDL_KMOD_ALT))
+	    {
+		if (!ev.key.repeat)
+		    I_ToggleFullscreen ();
+		break;
+	    }
+	    if (!ev.key.repeat)
+		I_PostKey (ev_keydown, ev.key.scancode);
+	    break;
+
+	  case SDL_EVENT_KEY_UP:
+	    I_PostKey (ev_keyup, ev.key.scancode);
+	    break;
+
+	  case SDL_EVENT_MOUSE_MOTION:
+	    if (win_grabbed)
+	    {
+		win_mousedx += ev.motion.xrel;
+		win_mousedy += ev.motion.yrel;
+	    }
+	    break;
+
+	  case SDL_EVENT_MOUSE_BUTTON_DOWN:
+	  case SDL_EVENT_MOUSE_BUTTON_UP:
+	    if (win_grabbed)
+		I_MouseButton (ev.button.button, ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+	    break;
+
+	  default:
+	    break;
+	}
+    }
 
     if (win_quit)
 	I_Quit ();
@@ -537,7 +490,7 @@ void I_FinishUpdate (void)
 
     }
 
-    if (!win_hwnd)
+    if (!win_window)
 	return;
 
     if (win_rt)
@@ -662,21 +615,28 @@ void I_SetPalette (byte* palette)
 
 
 #ifdef DOOM_RT
+// The size of the window's display in pixels.
+static void I_DisplayPixels (int *width, int *height)
+{
+    const SDL_DisplayMode	*mode;
+
+    mode = SDL_GetCurrentDisplayMode (SDL_GetDisplayForWindow (win_window));
+    *width = mode ? (int) (mode->w * mode->pixel_density + 0.5f) : 0;
+    *height = mode ? (int) (mode->h * mode->pixel_density + 0.5f) : 0;
+}
+
 // -rtsize WxH fixes the modern view's size; its targets are as large as the monitor, or larger.
 static void I_InitRenderSize (void)
 {
-    MONITORINFO	monitor;
-    int		p, w, h;
+    int		p, w, h, mw, mh;
 
     w = h = 0;
     p = M_CheckParm ("-rtsize");
     if (p && (p == myargc-1 || sscanf (myargv[p+1], "%dx%d", &w, &h) != 2 || w < 64 || h < 64
 	      || w > 8192 || h > 8192))
 	I_Error ("I_InitGraphics: -rtsize <width>x<height>, 64 to 8192 each");
-    monitor.cbSize = sizeof(monitor);
-    GetMonitorInfo (MonitorFromWindow (win_hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor);
-    RT_SetRenderSize (w, h, monitor.rcMonitor.right - monitor.rcMonitor.left,
-		      monitor.rcMonitor.bottom - monitor.rcMonitor.top);
+    I_DisplayPixels (&mw, &mh);
+    RT_SetRenderSize (w, h, mw, mh);
 }
 
 static float I_FloatParm (char* name)
@@ -756,26 +716,101 @@ boolean I_GetView (int *modern, int *width, int *height)
 }
 
 
-// The script's window command: fullscreen as Alt+Enter toggles it, or a client size.
+// The script's window command: fullscreen as Alt+Enter toggles it, or a client size in pixels.
 void I_SetWindow (boolean fullscreen, int width, int height)
 {
-    RECT	rect;
+    float	density;
 
-    if (fullscreen || win_fullscreen)
+    if (fullscreen != I_Fullscreen ())
 	I_ToggleFullscreen ();
     if (fullscreen)
 	return;
-    rect.left = rect.top = 0;
-    rect.right = width;
-    rect.bottom = height;
-    AdjustWindowRect (&rect, GetWindowLong (win_hwnd, GWL_STYLE), FALSE);
-    SetWindowPos (win_hwnd, NULL, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
-		  SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE);
+    // Window sizes are in points on a Mac: 2 pixels each on a Retina display.
+    density = SDL_GetWindowPixelDensity (win_window);
+    if (density <= 0)
+	density = 1;
+    SDL_SetWindowSize (win_window, (int) (width / density + 0.5f), (int) (height / density + 0.5f));
+    SDL_SyncWindow (win_window);
 }
 
 
-// -renderer sw (the default) blits with GDI; rt presents with Vulkan, or falls back to GDI.
-// swsplit blits with GDI too, the 3D view drawn into a screen of its own and composed.
+// The window, centred, its client the largest whole multiple of 320x240 that takes at most 3/4
+// of the display. vulkan: for rt's surface.
+static void I_CreateWindow (boolean vulkan)
+{
+    SDL_Rect		work;
+    SDL_WindowFlags	flags;
+    int			scale;
+
+    if (!SDL_GetDisplayUsableBounds (SDL_GetPrimaryDisplay (), &work))
+    {
+	work.x = work.y = 0;
+	work.w = 1280;
+	work.h = 960;
+    }
+    scale = work.w * 3 / 4 / 320;
+    if (scale > work.h * 3 / 4 / 240)
+	scale = work.h * 3 / 4 / 240;
+    if (scale < 1)
+	scale = 1;
+
+    flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
+    if (vulkan)
+	flags |= SDL_WINDOW_VULKAN;
+    win_window = SDL_CreateWindow ("DOOM", 320 * scale, 240 * scale, flags);
+    if (!win_window)
+	I_Error ("I_InitGraphics: SDL_CreateWindow failed (%s)", SDL_GetError ());
+    SDL_SetWindowPosition (win_window, work.x + (work.w - 320 * scale) / 2,
+			   work.y + (work.h - 240 * scale) / 2);
+    SDL_ShowWindow (win_window);
+    if (M_CheckParm ("-fullscreen"))
+	SDL_SetWindowFullscreen (win_window, true);
+    SDL_SyncWindow (win_window);
+
+    printf ("I_InitGraphics: %dx%d window, %d x 320x240, %.0fx pixels\n",
+	    320 * scale, 240 * scale, scale, SDL_GetWindowPixelDensity (win_window));
+}
+
+
+// The software presenter: SDL's renderer and a 320x200 texture, stretched nearest.
+static void I_CreateRenderer (void)
+{
+    const SDL_DisplayMode	*mode;
+
+    // A timedemo measures the game, not the display's refresh rate; -fixedfps runs as fast.
+    if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo") || M_CheckParm ("-fixedfps"))
+    {
+	mode = SDL_GetCurrentDisplayMode (SDL_GetDisplayForWindow (win_window));
+	win_novsync = 1000000000 / (mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
+    }
+    win_renderer = SDL_CreateRenderer (win_window, NULL);
+    if (!win_renderer)
+	I_Error ("I_InitGraphics: SDL_CreateRenderer failed (%s)", SDL_GetError ());
+    win_texture = SDL_CreateTexture (win_renderer, SDL_PIXELFORMAT_XRGB8888,
+				     SDL_TEXTUREACCESS_STREAMING, SCREENWIDTH, SCREENHEIGHT);
+    if (!win_texture)
+	I_Error ("I_InitGraphics: SDL_CreateTexture failed (%s)", SDL_GetError ());
+    SDL_SetTextureScaleMode (win_texture, SDL_SCALEMODE_NEAREST);
+    printf ("I_InitGraphics: SDL renderer %s\n", SDL_GetRendererName (win_renderer));
+}
+
+
+#ifdef DOOM_RT
+// rt's surface is made on the window: until rt/ takes an SDL window, the platform's handle.
+static void* I_NativeWindow (void)
+{
+#ifdef _WIN32
+    return SDL_GetPointerProperty (SDL_GetWindowProperties (win_window),
+				   SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#else
+    return NULL;
+#endif
+}
+#endif
+
+
+// -renderer sw (the default) blits with SDL's renderer; rt presents with Vulkan, or falls back to
+// SDL's renderer. swsplit blits too, the 3D view drawn into a screen of its own and composed.
 static void I_InitRenderer (void)
 {
     char	*name;
@@ -786,16 +821,19 @@ static void I_InitRenderer (void)
 
     p = M_CheckParm ("-renderer");
     name = (p && p < myargc-1) ? myargv[p+1] : "sw";
-    if (!strcmp (name, "sw"))
-	return;
     if (!strcmp (name, "swsplit"))
     {
 	d_splitview = true;
 	viewscreen = I_AllocLow (SCREENWIDTH*SCREENHEIGHT);
+    }
+    else if (strcmp (name, "sw") && strcmp (name, "rt"))
+	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
+    if (strcmp (name, "rt"))
+    {
+	I_CreateWindow (false);
+	I_CreateRenderer ();
 	return;
     }
-    if (strcmp (name, "rt"))
-	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
 
 #ifdef DOOM_RT
     p = M_CheckParm ("-rtdebug");
@@ -829,7 +867,6 @@ static void I_InitRenderer (void)
 	I_Error ("I_InitGraphics: -rtview classic|modern");
     if (M_CheckParm ("-rtstats"))
 	flags |= RT_INIT_STATS;
-    I_InitRenderSize ();
     if (M_CheckParm ("-rtcheck"))
 	flags |= RT_INIT_CHECK;
     if (M_CheckParm ("-rtnrdtest"))
@@ -838,110 +875,53 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NONRD;
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
+    I_CreateWindow (true);
+    I_InitRenderSize ();
     I_InitPathOptions ();
     I_InitVoxelOptions ();
-    win_rt = RT_Init (win_hwnd, flags) != 0;
+    win_rt = RT_Init (I_NativeWindow (), flags) != 0;
     // The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
     // software view draw into screens[0] under it, to compare with.
     d_splitview = win_rt;
     if (!win_rt && (flags & RT_INIT_NRDTEST))
 	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");
-    if (!win_rt)
-	printf ("I_InitGraphics: no Vulkan renderer, GDI draws the window\n");
+    if (win_rt)
+	return;
+    // A Vulkan window may not take SDL's renderer: a plain one instead.
+    printf ("I_InitGraphics: no Vulkan renderer, SDL's renderer draws the window\n");
+    SDL_DestroyWindow (win_window);
+    I_CreateWindow (false);
 #else
-    printf ("I_InitGraphics: built without DOOM_RT, GDI draws the window\n");
+    printf ("I_InitGraphics: built without DOOM_RT, SDL's renderer draws the window\n");
+    I_CreateWindow (false);
 #endif
+    I_CreateRenderer ();
 }
 
 
 void I_InitGraphics(void)
 {
     static int		firsttime=1;
-    WNDCLASSEXA		wc;
-    MONITORINFO		monitor;
-    POINT		origin = { 0, 0 };
-    RAWINPUTDEVICE	mouse;
-    RECT		rect;
-    DWORD		style;
-    int			workw, workh;
-    int			scale;
-    int			w, h;
 
     if (!firsttime)
 	return;
     firsttime = 0;
 
-    // Real pixels on a scaled desktop, not a blurred bitmap.
-    SetProcessDpiAwarenessContext (DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    // Borderless fullscreen in place, not a Space of its own with an animation.
+    SDL_SetHint (SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+    // -noactivate shows the window without taking the focus.
+    if (M_CheckParm ("-noactivate"))
+	SDL_SetHint (SDL_HINT_WINDOW_ACTIVATE_WHEN_SHOWN, "0");
+    if (!SDL_InitSubSystem (SDL_INIT_VIDEO))
+	I_Error ("I_InitGraphics: SDL video failed (%s)", SDL_GetError ());
 
-    memset (&wc, 0, sizeof(wc));
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_OWNDC | CS_HREDRAW | CS_VREDRAW;
-    wc.lpfnWndProc = I_WindowProc;
-    wc.hInstance = GetModuleHandle (NULL);
-    wc.hIcon = LoadIcon (NULL, IDI_APPLICATION);
-    wc.hCursor = LoadCursor (NULL, IDC_ARROW);
-    wc.lpszClassName = "DoomWindow";
-    if (!RegisterClassExA (&wc))
-	I_Error ("I_InitGraphics: RegisterClassEx failed (%lu)", GetLastError ());
-
-    // The largest whole multiple of 320x240 that takes at most 3/4 of the screen.
-    monitor.cbSize = sizeof(monitor);
-    GetMonitorInfo (MonitorFromPoint (origin, MONITOR_DEFAULTTOPRIMARY), &monitor);
-    workw = monitor.rcWork.right - monitor.rcWork.left;
-    workh = monitor.rcWork.bottom - monitor.rcWork.top;
-    scale = workw * 3 / 4 / 320;
-    if (scale > workh * 3 / 4 / 240)
-	scale = workh * 3 / 4 / 240;
-    if (scale < 1)
-	scale = 1;
-
-    style = WS_OVERLAPPEDWINDOW;
-    rect.left = rect.top = 0;
-    rect.right = 320 * scale;
-    rect.bottom = 240 * scale;
-    AdjustWindowRect (&rect, style, FALSE);
-    w = rect.right - rect.left;
-    h = rect.bottom - rect.top;
-
-    win_hwnd = CreateWindowExA (0, wc.lpszClassName, "DOOM", style,
-				monitor.rcWork.left + (workw - w) / 2,
-				monitor.rcWork.top + (workh - h) / 2,
-				w, h, NULL, NULL, wc.hInstance, NULL);
-    if (!win_hwnd)
-	I_Error ("I_InitGraphics: CreateWindowEx failed (%lu)", GetLastError ());
-
-    win_dc = GetDC (win_hwnd);
-    SetStretchBltMode (win_dc, COLORONCOLOR);
-
-    memset (&win_bmi, 0, sizeof(win_bmi));
-    win_bmi.bmiHeader.biSize = sizeof(win_bmi.bmiHeader);
-    win_bmi.bmiHeader.biWidth = SCREENWIDTH;
-    win_bmi.bmiHeader.biHeight = -SCREENHEIGHT;		// top-down
-    win_bmi.bmiHeader.biPlanes = 1;
-    win_bmi.bmiHeader.biBitCount = 32;
-    win_bmi.bmiHeader.biCompression = BI_RGB;
+    I_InitRenderer ();
 
     // -nomouse leaves the mouse to the desktop, for runs beside other work.
     win_usemouse = usemouse && !M_CheckParm ("-nomouse");
-    if (win_usemouse)
-    {
-	mouse.usUsagePage = 0x01;	// generic desktop
-	mouse.usUsage = 0x02;		// mouse
-	mouse.dwFlags = 0;
-	mouse.hwndTarget = win_hwnd;
-	if (!RegisterRawInputDevices (&mouse, 1, sizeof(mouse)))
-	    win_usemouse = false;
-    }
+    win_active = (SDL_GetWindowFlags (win_window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    I_UpdateGrab ();
 
-    // -noactivate shows the window without taking the focus.
-    ShowWindow (win_hwnd, M_CheckParm ("-noactivate") ? SW_SHOWNOACTIVATE : SW_SHOW);
-    if (M_CheckParm ("-fullscreen"))
-	I_ToggleFullscreen ();
-
-    printf ("I_InitGraphics: %dx%d window, %d x 320x240\n",
-	    320 * scale, 240 * scale, scale);
-
-    I_InitRenderer ();
-    UpdateWindow (win_hwnd);
+    SDL_AddEventWatch (I_EventWatch, NULL);
+    win_ready = true;
 }
