@@ -36,7 +36,8 @@ namespace {
 constexpr float kDefaultFill = 0.4f;
 constexpr float kDefaultEmitSeen = 1.15f;	// a seen lamp: albedo x this x its sector's level
 constexpr float kExposure = 1.0f;
-constexpr uint32_t kCandidates = 8, kBounceCandidates = 4;
+// One candidate where the bounce lands: as close to the reference as 4 (-rtref 256, 1080p and 4K).
+constexpr uint32_t kCandidates = 8, kBounceCandidates = 1;
 constexpr uint32_t kMaxHistory = 16;
 constexpr float kCut = 128.0f;		// a camera jump this far restarts the history
 constexpr float kNear = 1.0f, kFar = 65536.0f;
