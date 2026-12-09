@@ -266,6 +266,8 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	d.maskedTriSurface = world.maskedTriSurface;
 	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };
 	d.seed = vw.seed++;
+	d.relief = world.relief;
+	d.reliefDepth = world.relief ? PathRelief() : 0.0f;
 	const VkDeviceAddress data = upload.Push(&d, sizeof(d));
 	if (!data || !d.palette || vw.rect.z <= vw.rect.x || vw.rect.w <= vw.rect.y)
 		return false;

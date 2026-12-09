@@ -46,9 +46,9 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	const float2 pixel = float2(p) + 0.5;
 	const RayDesc ray = ViewRay(d.camera, pixel);
-	WorldHit world = TraceWorld(ray);
+	WorldHit world = TraceWorld(ray, true);
 	if (!world.hit)
-		world = TraceWorld(ViewRay(d.camera, pixel + float2(0.31, 0.27)));
+		world = TraceWorld(ViewRay(d.camera, pixel + float2(0.31, 0.27)), true);
 
 	Surface s = (Surface)0;
 	s.normal = float3(0, 0, 1);

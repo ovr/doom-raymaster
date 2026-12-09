@@ -25,6 +25,8 @@ namespace rt {
 void PathSetOptions(const rt_path_options_t &options);
 // What the frame shows: the lighting, the split view, a part of the light, the fill's occlusion.
 void PathSetShowcase(const rt_showcase_t &showcase);
+// The showcase's parallax depth, map units: the modern view's in either lighting.
+float PathRelief();
 // After NrdAllow: the passes and their images at the largest render size, whatever the lighting.
 bool PathCreate(VkExtent2D maxSize);
 void PathDestroy();

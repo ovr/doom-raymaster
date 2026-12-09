@@ -114,6 +114,14 @@ struct GpuTexture
 	int heightfixed;
 };
 
+// Per material (texture, then flat, after translation): the relief's heights for parallax.
+struct GpuRelief
+{
+	uint slot;		// R8_UNORM heights, the size and tiling of the texels the view reads
+	float scale;		// times the view's depth; 0 keeps the surface flat
+	float width, height;
+};
+
 // The scalar head of rt_view_t (rt_api.h); its tables follow at these byte offsets.
 struct GpuView
 {

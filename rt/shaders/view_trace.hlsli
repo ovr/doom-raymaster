@@ -97,6 +97,13 @@ uint FlatTexel(int pic, float2 p, out uint flat)
 	return Texel(slot, (int)floor(p.x) & 63, (int)floor(-p.y) & 63);
 }
 
+// A translated flat's texel at uv, as R_DrawSpan reads it: u the map's x, v its -y.
+uint FlatTexelAt(uint flat, float2 uv)
+{
+	const uint slot = RT_LOAD(uint, d.textures + d.numtextures * 16u + flat * 4u);
+	return Texel(slot, (int)floor(uv.x) & 63, (int)floor(uv.y) & 63);
+}
+
 // The sky texture's column and row for a direction; rows by the slope over run, 160 texels a
 // unit as at screenblocks 11; above row 0 the top row stays.
 int2 SkyTexelAt(float3 dir, float run, out uint slot)
@@ -195,13 +202,77 @@ struct WorldHit
 	int lightnum;	// id's light number with extralight and the walls' fake contrast; not clamped
 	uint material;	// translated texture, or numtextures + translated flat
 	uint plane;	// PLANE_*: a floor or ceiling of sector, which may move
+	float height;	// 1 at the relief's top (and without relief), 0 RELIEF_CAVITY_DEPTH below it
+	float3 shading;	// the relief's normal, toward the ray's side; normal without relief
 };
 
-// The world along a ray, shaded as id would.
-WorldHit TraceWorld(RayDesc ray)
+// Colormaps a cavity RELIEF_CAVITY_DEPTH map units deep darkens id's lighting by, so the relief
+// reads in classic light too.
+#define RELIEF_CAVITY_MAPS	2.0
+#define RELIEF_CAVITY_DEPTH	4.0
+
+float3 Facing(float3 n, RayDesc ray)
+{
+	return dot(n, ray.Direction) > 0.0 ? -n : n;
+}
+
+float ReliefHeight(GpuRelief r, float2 uv)
+{
+	return g_textures[NonUniformResourceIndex(r.slot)].SampleLevel(g_samplers[RT_SAMPLER_LINEAR_WRAP],
+		uv / float2(r.width, r.height), 0).r;
+}
+
+// Parallax occlusion mapping: from uv (texels) where the ray meets the surface down to where it
+// meets the relief's heights. T, B: the directions u and v grow in; n: the normal on the ray's
+// side; t: the hit along the ray. False where the material has no relief or it has faded out.
+bool Relief(uint material, RayDesc ray, float t, float3 T, float3 B, float3 n, inout float2 uv, inout WorldHit h)
+{
+	if (d.relief == 0 || d.reliefDepth <= 0.0 || !RT_INDEX(material, d.numtextures + d.numflats, RT_ERR_MATERIAL))
+		return false;
+	const GpuRelief r = RT_LOAD(GpuRelief, d.relief + material * 16u);
+	if (r.scale <= 0.0 || !RT_TEXTURE_SLOT(r.slot))
+		return false;
+	// Full while a map unit covers 2 pixels, none at half a pixel, where it would only shimmer.
+	const float viewZ = max(t * dot(ray.Direction, d.camera.forward), 1.0);
+	const float depth = d.reliefDepth * r.scale * saturate((d.camera.focal.y / viewZ - 0.5) / 1.5);
+	const float3 dir = normalize(ray.Direction);
+	const float into = -dot(dir, n);
+	if (depth < 0.05 || into <= 0.0)
+		return false;
+	// The texels the ray crosses from the top of the relief to its bottom; grazing angles are cut.
+	const float2 shift = float2(dot(dir, T), dot(dir, B)) / max(into, 0.25) * depth;
+	const uint steps = (uint)lerp(24.0, 8.0, into);
+	const float layer = 1.0 / (float)steps;
+	float dPrev = 0.0, hPrev = ReliefHeight(r, uv), dCur = 0.0, hCur = hPrev;
+	[loop] for (uint i = 0; i < steps && dCur < 1.0 - hCur; i++)
+	{
+		dPrev = dCur;
+		hPrev = hCur;
+		dCur += layer;
+		hCur = ReliefHeight(r, uv + shift * dCur);
+	}
+	// Between the last two steps, where the ray's depth meets the heights'.
+	const float a = dPrev - (1.0 - hPrev), b = dCur - (1.0 - hCur);
+	const float dHit = b > a ? lerp(dPrev, dCur, saturate(a / (a - b))) : dCur;
+	uv += shift * dHit;
+	// In map units below the top, so the cavities fade out with the relief instead of at a line.
+	h.height = 1.0 - saturate(dHit * depth / RELIEF_CAVITY_DEPTH);
+	// The slope in map units per texel, no steeper than 60 degrees.
+	float2 g = float2(ReliefHeight(r, uv + float2(1, 0)) - ReliefHeight(r, uv - float2(1, 0)),
+		ReliefHeight(r, uv + float2(0, 1)) - ReliefHeight(r, uv - float2(0, 1))) * (0.5 * depth);
+	const float slope = length(g);
+	if (slope > 1.732)
+		g *= 1.732 / slope;
+	h.shading = normalize(n - g.x * T - g.y * B);
+	return true;
+}
+
+// The world along a ray, shaded as id would; relief: walls and flats with parallax (eye rays).
+WorldHit TraceWorld(RayDesc ray, bool relief = false)
 {
 	WorldHit h = (WorldHit)0;
 	h.t = 1.0e30;
+	h.height = 1.0;
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
 	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD, ray);
 	q.Proceed();
@@ -233,6 +304,9 @@ WorldHit TraceWorld(RayDesc ray)
 			colormap = ZLight(front.lightlevel, Depth(p.xy, ray.Origin));
 			h.material = d.numtextures + flat;
 			h.lightnum = (front.lightlevel >> 4) + v.extralight;
+			float2 uv = float2(p.x, -p.y);
+			if (relief && Relief(h.material, ray, h.t, float3(1, 0, 0), float3(0, -1, 0), Facing(h.normal, ray), uv, h))
+				texel = FlatTexelAt(flat, uv);
 		}
 	}
 	else
@@ -267,6 +341,9 @@ WorldHit TraceWorld(RayDesc ray)
 				h.position = plane;
 				h.material = d.numtextures + flat;
 				h.lightnum = (back.lightlevel >> 4) + v.extralight;
+				float2 uv = float2(plane.x, -plane.y);
+				if (relief && Relief(h.material, ray, t, float3(1, 0, 0), float3(0, -1, 0), Facing(h.normal, ray), uv, h))
+					texel = FlatTexelAt(flat, uv);
 			}
 		}
 		else if (!sky)
@@ -298,17 +375,26 @@ WorldHit TraceWorld(RayDesc ray)
 
 			// The column: the distance along the seg from its v1, plus the seg's and the side's offsets.
 			const float2 v1 = SegV1(seg);
-			const float u = dot(p.xy - v1, normalize(SegV2(seg) - v1)) + (float)(seg.offset + side.textureoffset) / 65536.0;
+			const float2 along = normalize(SegV2(seg) - v1);
+			float2 uv = float2(dot(p.xy - v1, along) + (float)(seg.offset + side.textureoffset) / 65536.0,
+				(float)top / 65536.0 - p.z);
 			uint translated = texture;
 			const GpuTexture t = LoadTexture(translated, true);
-			texel = Texel(t.columnsSlot, (int)floor(u) & t.widthmask, (int)floor((float)top / 65536.0 - p.z) & 127);
+			h.material = translated;
+			// The row grows downward.
+			if (relief)
+				Relief(h.material, ray, h.t, float3(along, 0), float3(0, 0, -1), Facing(h.normal, ray), uv, h);
+			texel = Texel(t.columnsSlot, (int)floor(uv.x) & t.widthmask, (int)floor(uv.y) & 127);
 			h.lightnum = WallLight(front.lightlevel, seg);
 			colormap = ScaleLight(h.lightnum, Depth(p.xy, ray.Origin));
-			h.material = translated;
 		}
 	}
 	if (dot(h.normal, ray.Direction) > 0.0)
 		h.normal = -h.normal;
+	if (dot(h.shading, h.shading) == 0.0)
+		h.shading = h.normal;
+	if (h.height < 1.0)
+		colormap = min(colormap + (uint)round((1.0 - h.height) * RELIEF_CAVITY_MAPS), 31u);
 
 	h.sky = sky;
 	h.texel = texel;

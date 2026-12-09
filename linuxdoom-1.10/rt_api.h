@@ -58,6 +58,7 @@ typedef struct
     float	fill, emit, sky;	// -rtfill, -rtemit, -rtsky: k_f, the emitters' and the sky's scale; 0 default
     int32_t	lightgrid;	// -rtgrid 0: lights picked from the whole level, not from the 128-unit grid
     int32_t	denoise;	// RT_DENOISE_*
+    const char	*relieffile;	// -rtrelief: a table read instead of the built-in rt/data/relief.txt; NULL
 } rt_path_options_t;
 
 // Before RT_Init.
@@ -89,6 +90,7 @@ typedef struct
     int32_t	show;		// RT_SHOW_*, right of the divider
     float	ao;		// the fill's occlusion: 0 none, 1 full
     float	aorange;	// its rays' length, map units
+    float	relief;		// parallax depth of walls and flats in map units, both lightings; 0 off
 } rt_showcase_t;
 
 void RT_SetShowcase (const rt_showcase_t *showcase);

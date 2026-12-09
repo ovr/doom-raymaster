@@ -1,0 +1,30 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+#
+# Relief (parallax occlusion mapping) of the modern view: the depth scale of wall textures and
+# flats. A texel's height is its colour's luma, so dark mortar and grooves sink; every name not
+# listed has scale 1, -rtpom's depth.
+#
+#   wall <texture> <scale>
+#   flat <flat>    <scale>
+#
+# name   the lump name; a trailing * matches every name that starts so. An exact name rules
+#        before a prefix, a longer prefix first.
+# scale  times the depth; 0 keeps the surface flat.
+
+# Liquids and falls: their light and dark are waves and glow, not shape.
+flat NUKAGE*  0
+flat FWATER*  0
+flat LAVA*    0
+flat BLOOD*   0
+flat SLIME*   0
+wall SFALL*   0
+wall BFALL*   0
+wall FIREBLU* 0
+wall FIRELAV* 0
+wall FIREMAG* 0
+wall FIREWAL* 0
+# The sky is never a surface, but a map may paint it on one.
+flat F_SKY*   0
+wall SKY*     0

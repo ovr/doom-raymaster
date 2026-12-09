@@ -7,6 +7,7 @@
 #include "rt_path.h"
 #include "rt_light.h"
 #include "rt_nrd.h"
+#include "rt_relief.h"
 #include "rt_stats.h"
 #include "rt_diag.h"
 
@@ -55,8 +56,8 @@ static_assert(PT_SHOW_FINAL == RT_SHOW_FINAL && PT_SHOW_RAW == RT_SHOW_RAW && PT
 
 struct Path
 {
-	rt_path_options_t options = { RT_LIGHT_PATH, 0, nullptr, 0, 0, 0, 1, RT_DENOISE_FULL };
-	rt_showcase_t show = { RT_LIGHT_PATH, 0, 0.5f, RT_SHOW_FINAL, 0.6f, 96.0f };
+	rt_path_options_t options = { RT_LIGHT_PATH, 0, nullptr, 0, 0, 0, 1, RT_DENOISE_FULL, nullptr };
+	rt_showcase_t show = { RT_LIGHT_PATH, 0, 0.5f, RT_SHOW_FINAL, 0.6f, 96.0f, 0.0f };
 	bool created = false, nrd = false;
 	PathCalibration calibration = PathCalibration::Off;
 	VkExtent2D maxSize = {};
@@ -150,11 +151,17 @@ void PathSetOptions(const rt_path_options_t &options)
 {
 	p.options = options;
 	p.show.lighting = options.lighting;
+	ReliefSetFile(options.relieffile);
 }
 
 void PathSetShowcase(const rt_showcase_t &show)
 {
 	p.show = show;
+}
+
+float PathRelief()
+{
+	return p.show.relief;
 }
 
 bool PathReady()
