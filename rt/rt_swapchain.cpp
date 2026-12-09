@@ -7,7 +7,11 @@
 #include "rt_local.h"
 #include "rt_diag.h"
 
+#include <SDL3/SDL_vulkan.h>
+
 #include <algorithm>
+#include <cstdlib>
+#include <sys/stat.h>
 
 namespace rt {
 
@@ -25,12 +29,78 @@ const char *PresentModeName(VkPresentModeKHR mode)
 	}
 }
 
-bool CreateSurface(HWND hwnd)
+static bool loaded;
+
+// SDL loads the Vulkan loader, for its windows and for volk: vulkan-1.dll on Windows. On a Mac dlopen
+// searches no rpath for a bare libvulkan.1.dylib, so the SDK's loader found at build time comes next.
+#ifdef RT_VULKAN_SHARE
+// Unless the environment names drivers: the SDK's KosmicKrisp (0 validation messages where MoltenVK
+// reports its bindless layout unsupported), else MoltenVK, and the SDK's layers for -rtdebug.
+static void AddSdkDrivers()
 {
-	VkWin32SurfaceCreateInfoKHR ci = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR };
-	ci.hinstance = GetModuleHandle(nullptr);
-	ci.hwnd = hwnd;
-	return Check(vkCreateWin32SurfaceKHR(ctx.instance, &ci, nullptr, &swap.surface), "vkCreateWin32SurfaceKHR");
+	struct stat st;
+	if (!getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES") && !getenv("VK_ADD_DRIVER_FILES"))
+		for (const char *icd : { "libkosmickrisp_icd.json", "MoltenVK_icd.json" })
+		{
+			const std::string path = std::string(RT_VULKAN_SHARE "/icd.d/") + icd;
+			if (stat(path.c_str(), &st) == 0)
+			{
+				setenv("VK_ADD_DRIVER_FILES", path.c_str(), 0);
+				break;
+			}
+		}
+	if (!getenv("VK_LAYER_PATH") && !getenv("VK_ADD_LAYER_PATH"))
+		setenv("VK_ADD_LAYER_PATH", RT_VULKAN_SHARE "/explicit_layer.d", 0);
+}
+#endif
+
+bool LoadVulkan()
+{
+	if (loaded)
+		return true;
+#ifdef RT_VULKAN_SHARE
+	AddSdkDrivers();
+#endif
+	loaded = SDL_Vulkan_LoadLibrary(nullptr);
+#ifdef RT_VULKAN_LOADER
+	if (!loaded)
+		loaded = SDL_Vulkan_LoadLibrary(RT_VULKAN_LOADER);
+#endif
+	if (!loaded)
+	{
+		printf("RT_Init: no Vulkan loader (%s)\n", SDL_GetError());
+		return false;
+	}
+	const PFN_vkGetInstanceProcAddr getProc = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
+	if (getProc)
+		volkInitializeCustom(getProc);
+	if (!getProc)
+	{
+		printf("RT_Init: the Vulkan loader has no vkGetInstanceProcAddr\n");
+		UnloadVulkan();
+		return false;
+	}
+	return true;
+}
+
+void UnloadVulkan()
+{
+	if (loaded)
+		SDL_Vulkan_UnloadLibrary();
+	loaded = false;
+}
+
+bool CreateSurface(void *window)
+{
+	int w = 0, h = 0;
+	if (!SDL_Vulkan_CreateSurface((SDL_Window *)window, ctx.instance, nullptr, &swap.surface))
+	{
+		printf("RT_Init: SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
+		return false;
+	}
+	SDL_GetWindowSizeInPixels((SDL_Window *)window, &w, &h);
+	swap.windowSize = { (uint32_t)std::max(w, 0), (uint32_t)std::max(h, 0) };
+	return true;
 }
 
 bool ChooseSurfaceFormat(bool novsync)
@@ -83,8 +153,12 @@ SwapStatus RecreateSwapchain()
 		"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"))
 		return SwapStatus::Failed;
 
-	// Windows reports the client size here; a minimised window has none.
-	const VkExtent2D extent = caps.currentExtent;
+	// The client size in pixels, or 0xFFFFFFFF where the program chooses (the window's); a
+	// minimised window has none.
+	VkExtent2D extent = caps.currentExtent;
+	if (extent.width == UINT32_MAX)
+		extent = { std::clamp(swap.windowSize.width, caps.minImageExtent.width, caps.maxImageExtent.width),
+			std::clamp(swap.windowSize.height, caps.minImageExtent.height, caps.maxImageExtent.height) };
 	if (extent.width == 0 || extent.height == 0)
 		return SwapStatus::Empty;
 
@@ -165,7 +239,9 @@ void DestroySurface()
 {
 	if (swap.surface)
 		vkDestroySurfaceKHR(ctx.instance, swap.surface, nullptr);
+	const VkExtent2D size = swap.windowSize;
 	swap = Swapchain();
+	swap.windowSize = size;
 }
 
 }

@@ -75,6 +75,7 @@ static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 static boolean		win_ready;	// a frame may be presented: the presenter is chosen
 static uint64_t		win_novsync;	// sw: ns between presents not to wait for, 0 to present all
 static boolean		win_rt;		// Vulkan presents, not SDL's renderer
+static boolean		win_trace;	// rt traces the 3D view, else the software one is presented
 static boolean		win_melting;	// rt: the GPU melts, screens[0] holds only the menu
 static boolean		win_active;
 static boolean		win_quit;
@@ -495,7 +496,7 @@ void I_FinishUpdate (void)
 
     if (win_rt)
     {
-	RT_SetScreenMask (d_view3d || win_melting ? screenmask : NULL);
+	RT_SetScreenMask (win_trace && (d_view3d || win_melting) ? screenmask : NULL);
 	RT_PresentScreen (screens[0], win_palette);
 	// A GPU crash or hang, or -rtfault check: the replay beside the report, then quit.
 	if (RT_CrashReport ())
@@ -531,7 +532,7 @@ void I_ReadScreen (byte* scr)
 
 void I_WipeScreen (boolean end)
 {
-    if (!win_rt)
+    if (!win_trace)
 	return;
     if (!end)
     {
@@ -545,7 +546,7 @@ void I_WipeScreen (boolean end)
 
 void I_MeltFrame (const int* columns)
 {
-    if (!win_rt)
+    if (!win_trace)
 	return;
     win_melting = columns != NULL;
     // Only what is drawn over the melt from here on (the menu) covers it.
@@ -795,20 +796,6 @@ static void I_CreateRenderer (void)
 }
 
 
-#ifdef DOOM_RT
-// rt's surface is made on the window: until rt/ takes an SDL window, the platform's handle.
-static void* I_NativeWindow (void)
-{
-#ifdef _WIN32
-    return SDL_GetPointerProperty (SDL_GetWindowProperties (win_window),
-				   SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-#else
-    return NULL;
-#endif
-}
-#endif
-
-
 // -renderer sw (the default) blits with SDL's renderer; rt presents with Vulkan, or falls back to
 // SDL's renderer. swsplit blits too, the 3D view drawn into a screen of its own and composed.
 static void I_InitRenderer (void)
@@ -875,21 +862,26 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NONRD;
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
-    I_CreateWindow (true);
-    I_InitRenderSize ();
-    I_InitPathOptions ();
-    I_InitVoxelOptions ();
-    win_rt = RT_Init (I_NativeWindow (), flags) != 0;
-    // The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
-    // software view draw into screens[0] under it, to compare with.
-    d_splitview = win_rt;
-    if (!win_rt && (flags & RT_INIT_NRDTEST))
-	I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer");
-    if (win_rt)
-	return;
-    // A Vulkan window may not take SDL's renderer: a plain one instead.
+    RT_SetArgs (myargc, myargv);
+    if (RT_LoadVulkan ())
+    {
+	I_CreateWindow (true);
+	I_InitRenderSize ();
+	I_InitPathOptions ();
+	I_InitVoxelOptions ();
+	win_rt = RT_Init (win_window, flags) != 0;
+	win_trace = win_rt && RT_CanTrace ();
+	// The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
+	// software view draw into screens[0] under it, to compare with.
+	d_splitview = win_trace;
+	if (!win_trace && (flags & RT_INIT_NRDTEST))
+	    I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer with ray tracing");
+	if (win_rt)
+	    return;
+	// A Vulkan window may not take SDL's renderer: a plain one instead.
+	SDL_DestroyWindow (win_window);
+    }
     printf ("I_InitGraphics: no Vulkan renderer, SDL's renderer draws the window\n");
-    SDL_DestroyWindow (win_window);
     I_CreateWindow (false);
 #else
     printf ("I_InitGraphics: built without DOOM_RT, SDL's renderer draws the window\n");

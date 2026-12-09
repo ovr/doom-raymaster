@@ -70,9 +70,14 @@ int RTG_StartLighting (void)
 }
 
 #ifdef DOOM_RT
-
 #include "rt_api.h"
 #include "rt_sprites.h"
+
+// The GPU traces the 3D view: else it only presents the screen the game drew (RT_CanTrace).
+static boolean RTG_Traces (void)
+{
+    return RT_Active () && RT_CanTrace ();
+}
 
 #define RTG_COLUMNROWS	128	// R_DrawColumn reads (frac>>FRACBITS)&127
 #define RTG_COLORMAPS	34
@@ -852,7 +857,7 @@ boolean RTG_ScriptCommand (int argc, char** argv, boolean run)
 
 void RTG_LevelLoaded (void)
 {
-    if (!RT_Active ())
+    if (!RTG_Traces ())
 	return;
     if (!rtg_resources)
     {
@@ -876,7 +881,7 @@ void RTG_Frame (boolean viewdrawn)
 	    RTG_Coverage (p);
     }
 
-    if (!RT_Active ())
+    if (!RTG_Traces ())
 	return;
     RTG_ExportScreen ();
     RTG_ExportShowcase ();
@@ -948,7 +953,7 @@ boolean RTG_SoftwareView (void)
 
     if (compare < 0)
 	compare = M_CheckParm ("-rtcompare") != 0;
-    return !RT_Active () || compare;
+    return !RTG_Traces () || compare;
 }
 
 boolean RTG_ModernView (void)
@@ -961,7 +966,7 @@ boolean RTG_ModernView (void)
 	p = M_CheckParm ("-rtview");
 	modern = !M_CheckParm ("-rtcompare") && !(p && p < myargc - 1 && !strcmp (myargv[p + 1], "classic"));
     }
-    return RT_Active () && modern;
+    return RTG_Traces () && modern;
 }
 
 #else
