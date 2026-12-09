@@ -194,7 +194,7 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		for (uint32_t i = 0; i < count; i++)
 		{
 			Pending &p = batch[i];
-			CopyBuffer(cmd, staging, p.volumeOffset, G.models[p.id].volume, 0, p.mesh.volume.size());
+			CopyBuffer(cmd, staging, p.volumeOffset, G.models[p.id].volume, 0, Align(p.mesh.volume.size(), 4));
 			BuildAccel(cmd, p.temp, p.geometries, 6, kBuildFlags, false, scratch, p.scratchOffset);
 			temps[i] = &p.temp;
 		}
@@ -277,6 +277,13 @@ bool Build(const std::vector<int32_t> &ids)
 	for (std::thread &t : threads)
 		t.join();
 
+	// The index buffer first: Metal sizes a build without one as unindexed, with less scratch.
+	uint32_t quads = 0;
+	for (const Pending &p : pending)
+		for (uint32_t q : p.mesh.quads)
+			quads = std::max(quads, q);
+	if (!EnsureIndices(quads))
+		return false;
 	for (Pending &p : pending)
 	{
 		Describe(p, nullptr, 0);

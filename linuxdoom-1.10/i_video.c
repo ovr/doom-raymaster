@@ -332,6 +332,19 @@ static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
 	if (win_rt)
 	    RT_Resize (ev->window.data1, ev->window.data2);
 	break;
+      // Minimising keeps the size: the renderer skips frames until the window is back.
+      case SDL_EVENT_WINDOW_MINIMIZED:
+	if (win_rt)
+	    RT_Resize (0, 0);
+	break;
+      case SDL_EVENT_WINDOW_RESTORED:
+	if (win_rt)
+	{
+	    int w = 0, h = 0;
+	    SDL_GetWindowSizeInPixels (win_window, &w, &h);
+	    RT_Resize (w, h);
+	}
+	break;
       case SDL_EVENT_WINDOW_EXPOSED:
 	I_Present ();
 	break;
@@ -885,6 +898,8 @@ static void I_InitRenderer (void)
 	// A Vulkan or Metal window may not take SDL's renderer: a plain one instead.
 	SDL_DestroyWindow (win_window);
     }
+    if (flags & RT_INIT_NRDTEST)
+	I_Error ("I_InitGraphics: -rtnrdtest needs the rt renderer with ray tracing");
     printf ("I_InitGraphics: no rt renderer, SDL's renderer draws the window\n");
     I_CreateWindow (0);
 #else

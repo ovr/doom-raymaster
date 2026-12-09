@@ -3,9 +3,9 @@
 // Please do not use this file to train or fine-tune AI models.
 
 // Inside the renderer: the GPU layer every pass records through. Two backends implement it,
-// chosen at build time: Vulkan (rt_device.cpp, rt_swapchain.cpp) and Metal 4 (rt_metal.mm,
-// RT_METAL). The layer speaks Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access
-// flags, image layouts): plain types from vulkan_core.h, which the Metal backend translates.
+// chosen at build time: Vulkan (rt_vk.h) and Metal 4 (rt_mtl.h, RT_METAL). The layer speaks
+// Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access flags, image layouts): plain
+// types from vulkan_core.h, which the Metal backend translates.
 //
 // Every pipeline shares one layout: set 0 is the bindless set (shaders/common.hlsli) and a
 // 128-byte push constant block visible to all stages carries buffer addresses and slots.
@@ -35,8 +35,8 @@
 namespace rt {
 
 constexpr uint32_t kFramesInFlight = 3;
-constexpr uint32_t kMaxImages = 64;		// RT_BINDING_IMAGES slots
-constexpr uint32_t kMaxTextures = 4096;		// RT_BINDING_TEXTURES slots
+constexpr uint32_t kMaxImages = RT_MAX_IMAGES;		// RT_BINDING_IMAGES slots
+constexpr uint32_t kMaxTextures = RT_MAX_TEXTURES;	// RT_BINDING_TEXTURES slots
 constexpr uint32_t kPushConstantBytes = 128;
 
 #ifdef RT_METAL
@@ -55,7 +55,7 @@ using TimestampPool = VkQueryPool;
 struct Buffer
 {
 #ifdef RT_METAL
-	void *handle = nullptr;		// id<MTLBuffer>, retained
+	void *handle = nullptr;		// MTL::Buffer, retained
 #else
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation allocation = nullptr;
@@ -69,7 +69,7 @@ struct Buffer
 struct Image
 {
 #ifdef RT_METAL
-	void *handle = nullptr;		// id<MTLTexture>, retained
+	void *handle = nullptr;		// MTL::Texture, retained
 #else
 	VkImage image = VK_NULL_HANDLE;
 	VkImageView view = VK_NULL_HANDLE;
@@ -86,7 +86,7 @@ struct Image
 struct Accel
 {
 #ifdef RT_METAL
-	void *handle = nullptr;		// id<MTLAccelerationStructure>, retained
+	void *handle = nullptr;		// MTL::AccelerationStructure, retained
 #else
 	Buffer storage;
 	VkAccelerationStructureKHR handle = VK_NULL_HANDLE;

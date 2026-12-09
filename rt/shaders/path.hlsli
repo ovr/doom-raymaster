@@ -120,7 +120,7 @@ float3 SurfacePosition(int2 p, float viewZ)
 
 float3 Linear(uint index)
 {
-	return RT_LOAD(float3, P.linearPalette + index * 12u);
+	return RT_LOAD3(P.linearPalette + index * 12u);
 }
 
 float Luminance(float3 c)
@@ -256,7 +256,7 @@ uint PickLight(inout uint rng)
 	const uint i = min((uint)u, P.numlights - 1u);
 	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
 		return 0;
-	const float2 pa = RT_LOAD(float2, P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
+	const float2 pa = RT_LOAD2(P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
 	return frac(u) < pa.x ? i : asuint(pa.y);
 }
 

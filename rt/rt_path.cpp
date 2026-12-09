@@ -84,6 +84,13 @@ struct Path
 
 Path p;
 
+// Metal reads and writes no two-channel image in one texture (tier 2's read_write formats).
+#ifdef RT_METAL
+constexpr VkFormat kMotionFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+#else
+constexpr VkFormat kMotionFormat = VK_FORMAT_R16G16_SFLOAT;
+#endif
+
 bool CreateStorage(Image &img, VkFormat format, VkExtent2D size, const char *name)
 {
 	if (!FormatStorable(format))
@@ -190,7 +197,7 @@ bool PathCreate(VkExtent2D maxSize)
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.light")
 		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize, "path.viewZ")
-		&& CreateStorage(p.motion, VK_FORMAT_R16G16_SFLOAT, maxSize, "path.motion")
+		&& CreateStorage(p.motion, kMotionFormat, maxSize, "path.motion")
 		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
 		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao0")
 		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao1")

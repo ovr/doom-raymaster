@@ -15,6 +15,10 @@
 
 #include "rt_voxel.h"
 
+// Compiled here, its only user: the zlib of .pk3 voxel packs. stb_image_write's lives in i_png.c.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
 #include "stb_image.h"
 #include "voxels_txt.h"
 

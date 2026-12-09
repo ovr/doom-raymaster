@@ -19,6 +19,10 @@
 #define RT_CHECK_HLSLI
 
 #include "shared.h"
+// Metal: every shader declares all of set 0, so every argument buffer has one layout.
+#ifdef RT_METAL
+#include "common.hlsli"
+#endif
 
 [[vk::constant_id(RT_SPEC_CHECKS)]] const bool kChecks = false;
 [[vk::constant_id(RT_SPEC_CHECK_LO)]] const uint kCheckLo = 0;
@@ -131,6 +135,42 @@ template<typename T> void CheckedStore(uint64_t address, T value, uint fileId, u
 
 #define RT_LOAD(T, address) CheckedLoad<T>((address), RT_FILE, __LINE__)
 #define RT_STORE(T, address, value) CheckedStore<T>((address), (value), RT_FILE, __LINE__)
+
+// A float3 at 4-byte alignment, a float2 at 4: in MSL a device float3 is 16 bytes and a float2
+// wants 8-byte alignment, so on Metal they go float by float.
+#ifdef RT_METAL
+float3 CheckedLoad3(uint64_t address, uint fileId, uint lineNo)
+{
+	if (kChecks && !CheckRange(address, 12u, fileId, lineNo))
+		return 0;
+	return float3(vk::RawBufferLoad<float>(address), vk::RawBufferLoad<float>(address + 4u),
+		vk::RawBufferLoad<float>(address + 8u));
+}
+
+float2 CheckedLoad2(uint64_t address, uint fileId, uint lineNo)
+{
+	if (kChecks && !CheckRange(address, 8u, fileId, lineNo))
+		return 0;
+	return float2(vk::RawBufferLoad<float>(address), vk::RawBufferLoad<float>(address + 4u));
+}
+
+void CheckedStore3(uint64_t address, float3 value, uint fileId, uint lineNo)
+{
+	if (kChecks && !CheckRange(address, 12u, fileId, lineNo))
+		return;
+	vk::RawBufferStore<float>(address, value.x);
+	vk::RawBufferStore<float>(address + 4u, value.y);
+	vk::RawBufferStore<float>(address + 8u, value.z);
+}
+
+#define RT_LOAD3(address) CheckedLoad3((address), RT_FILE, __LINE__)
+#define RT_LOAD2(address) CheckedLoad2((address), RT_FILE, __LINE__)
+#define RT_STORE3(address, value) CheckedStore3((address), (value), RT_FILE, __LINE__)
+#else
+#define RT_LOAD3(address) RT_LOAD(float3, (address))
+#define RT_LOAD2(address) RT_LOAD(float2, (address))
+#define RT_STORE3(address, value) RT_STORE(float3, (address), (value))
+#endif
 
 bool CheckLoop(inout uint visits, uint fileId, uint lineNo)
 {

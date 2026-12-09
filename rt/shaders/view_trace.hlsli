@@ -15,7 +15,9 @@
 
 #define RT_FILE RT_FILE_VIEW_TRACE_HLSLI
 
+#ifndef RT_METAL
 [[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
+#endif
 
 #define ML_DONTPEGTOP		8
 #define ML_DONTPEGBOTTOM	16

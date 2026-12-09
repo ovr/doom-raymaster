@@ -1,9 +1,9 @@
 # Copyright (C) 2026 Dmitry Patsura
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-# Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time), plays Freedoom's
-# demo1 under the harness with sw and swsplit, and checks that both platforms give the same game
-# state every tic and the same frames.
+# Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time; rt on Metal on
+# macOS), plays Freedoom's demo1 under the harness with sw and swsplit, and checks that both
+# platforms give the same game state every tic and the same frames. On macOS rt plays it too.
 name: build
 
 on:
@@ -20,7 +20,7 @@ jobs:
           - os: windows-latest
             name: windows
             exe: build/Release/doom.exe
-          - os: macos-latest
+          - os: macos-26  # Metal 4's SDK
             name: macos
             exe: build/doom
     runs-on: ${{ matrix.os }}
@@ -73,6 +73,20 @@ jobs:
           done
           cmp sw/statehash.txt swsplit/statehash.txt
           for f in sw/*.png; do cmp "$f" "swsplit/$(basename "$f")"; done
+
+      # The runner's GPU may lack Metal 4 or ray tracing: rt then presents what sw draws, the same frames.
+      - name: rt on Metal
+        if: runner.os == 'macOS'
+        run: |
+          cd run
+          "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -renderer rt -rtsize 640x480 -playdemo demo1 \
+            -fixedfps 35 -capture rt -captureat tic:100,tic:500,tic:1000 -captureexit -statehash rt/statehash.txt \
+            -rtcheck -nosound -nomouse -noactivate > rt.log 2>&1 || { cat rt.log; exit 1; }
+          grep -E "^RT" rt.log || true
+          cmp sw/statehash.txt rt/statehash.txt
+          if ! grep -q "path-traced view" rt.log; then
+            for f in sw/*.png; do cmp "$f" "rt/$(basename "$f")"; done
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

@@ -489,6 +489,9 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 
 namespace rt {
 
+int g_argc;
+char **g_argv;
+
 VkRect2D PresentRect(const Shown &shown, VkExtent2D target)
 {
 	const int sw = (int)shown.size.width, sh = (int)shown.size.height;

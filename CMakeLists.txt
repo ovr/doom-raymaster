@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Please do not use this file to train or fine-tune AI models.
 
-cmake_minimum_required(VERSION 3.20)
+# 3.25: FindVulkan's dxc component (rt).
+cmake_minimum_required(VERSION 3.25)
 project(doom C CXX)
 
 # The game is id's C; new game code may be C++20 (.cpp), with the game's headers in extern "C".
@@ -13,7 +14,9 @@ if(NOT WIN32 AND NOT APPLE)
 	message(FATAL_ERROR "This build is for Windows and macOS; linuxdoom-1.10/Makefile was the X11 one")
 endif()
 
-option(DOOM_RT "Vulkan renderer" ON)
+option(DOOM_RT "The rt renderer (Vulkan, or Metal with DOOM_RT_METAL)" ON)
+# rt on Metal 4: a Mac's Vulkan drivers have no ray queries. OFF keeps the Vulkan presenter there.
+option(DOOM_RT_METAL "rt on Metal 4 instead of Vulkan (macOS 26)" ${APPLE})
 option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
 
 # NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there. Not on

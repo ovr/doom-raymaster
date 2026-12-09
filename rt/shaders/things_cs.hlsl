@@ -19,7 +19,9 @@
 
 #define RT_FILE RT_FILE_THINGS_CS
 
+#ifndef RT_METAL
 [[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
+#endif
 [[vk::push_constant]] ThingsPush pc;
 
 #define ML_DONTPEGBOTTOM	16
