@@ -2,19 +2,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// Inside the Vulkan renderer: the device, the swapchain and the helpers every pass uses.
+// Inside the renderer: the GPU layer every pass records through. Two backends implement it,
+// chosen at build time: Vulkan (rt_device.cpp, rt_swapchain.cpp) and Metal 4 (rt_metal.mm,
+// RT_METAL). The layer speaks Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access
+// flags, image layouts): plain types from vulkan_core.h, which the Metal backend translates.
 //
 // Every pipeline shares one layout: set 0 is the bindless set (shaders/common.hlsli) and a
 // 128-byte push constant block visible to all stages carries buffer addresses and slots.
 
 #pragma once
 
+#ifdef RT_METAL
+#include <vulkan/vulkan_core.h>
+#else
 // VMA takes its function pointers from volk (vmaImportVulkanFunctionsFromVolk).
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
-
 #include <volk.h>
 #include <vk_mem_alloc.h>
+#endif
 
 #include <cstdint>
 #include <cstdio>
@@ -22,8 +28,8 @@
 
 #include "shaders/shared.h"
 
-// The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h,
-// with its name for the pipeline's debug name and the shader checks' reports.
+// The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h
+// (SPIR-V, or on Metal the MSL source), with its name for the pipeline and the shader checks.
 #define RT_SPIRV(name) g_##name, sizeof(g_##name), #name
 
 namespace rt {
@@ -33,29 +39,65 @@ constexpr uint32_t kMaxImages = 64;		// RT_BINDING_IMAGES slots
 constexpr uint32_t kMaxTextures = 4096;		// RT_BINDING_TEXTURES slots
 constexpr uint32_t kPushConstantBytes = 128;
 
+#ifdef RT_METAL
+struct MetalCmd;
+struct MetalPipeline;
+struct MetalTimestamps;
+using Cmd = MetalCmd *;
+using Pipeline = MetalPipeline *;
+using TimestampPool = MetalTimestamps *;
+#else
+using Cmd = VkCommandBuffer;
+using Pipeline = VkPipeline;
+using TimestampPool = VkQueryPool;
+#endif
+
 struct Buffer
 {
+#ifdef RT_METAL
+	void *handle = nullptr;		// id<MTLBuffer>, retained
+#else
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation allocation = nullptr;
+#endif
 	uint8_t *mapped = nullptr;
 	VkDeviceAddress address = 0;
 	VkDeviceSize size = 0;
+	explicit operator bool() const { return size != 0; }
 };
 
 struct Image
 {
+#ifdef RT_METAL
+	void *handle = nullptr;		// id<MTLTexture>, retained
+#else
 	VkImage image = VK_NULL_HANDLE;
 	VkImageView view = VK_NULL_HANDLE;
 	VmaAllocation allocation = nullptr;
+#endif
 	VkFormat format = VK_FORMAT_UNDEFINED;
 	VkExtent2D extent = {};
 	uint32_t imageSlot = UINT32_MAX;
 	uint32_t textureSlot = UINT32_MAX;
+	explicit operator bool() const { return extent.width != 0; }
+};
+
+// An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances.
+struct Accel
+{
+#ifdef RT_METAL
+	void *handle = nullptr;		// id<MTLAccelerationStructure>, retained
+#else
+	Buffer storage;
+	VkAccelerationStructureKHR handle = VK_NULL_HANDLE;
+#endif
+	VkDeviceAddress address = 0;	// what an instance names it by
+	explicit operator bool() const { return address != 0; }
 };
 
 enum class Memory { Gpu, Upload, Readback };
 
-// The debugging options of RT_Init (rt_api.h), set before the instance is made.
+// The debugging options of RT_Init (rt_api.h).
 struct DebugOptions
 {
 	bool validation = false;	// -rtdebug
@@ -67,63 +109,37 @@ struct DebugOptions
 	bool shaderStats = false;	// -rtstats: the driver's registers and wave size per pipeline
 };
 
-struct Context
-{
-	DebugOptions options;
-	bool debug = false;
-	uint32_t messages = 0;
-
-	// What the device offers for finding crashes (rt_diag.h).
-	bool debugUtils = false;	// object names, labels and the messenger
-	bool bufferMarker = false;	// VK_AMD_buffer_marker
-	bool coherentMemory = false;	// VK_AMD_device_coherent_memory
-	bool deviceFault = false;	// VK_EXT_device_fault
-	bool faultBinary = false;	// its vendor binary
-	bool bindingReport = false;	// VK_EXT_device_address_binding_report
-	bool robust = false;		// robustness2 is on
-	// Acceleration structures and ray queries: without them only the 2D presenter runs.
-	bool rayTracing = false;
-	bool lost = false;		// VK_ERROR_DEVICE_LOST was seen
-	bool pipelineStats = false;	// VK_KHR_pipeline_executable_properties, with -rtstats
-
-	VkInstance instance = VK_NULL_HANDLE;
-	VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;
-	VkPhysicalDevice physical = VK_NULL_HANDLE;
-	VkPhysicalDeviceProperties properties = {};
-	VkPhysicalDeviceDriverProperties driver = {};
-	VkDevice device = VK_NULL_HANDLE;
-	uint32_t queueFamily = 0;
-	VkQueue queue = VK_NULL_HANDLE;
-	VmaAllocator allocator = nullptr;
-	VkCommandPool oneShotPool = VK_NULL_HANDLE;
-
-	VkSampler samplers[RT_SAMPLER_COUNT] = {};
-	VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
-	VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-	VkDescriptorSet set = VK_NULL_HANDLE;
-	VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-	uint32_t nextImageSlot = 0;
-	uint32_t nextTextureSlot = 0;
-};
-
-extern Context ctx;
-
-// Prints "RT: <what> failed: <result>" unless r is VK_SUCCESS.
-bool Check(VkResult r, const char *what);
-const char *ResultName(VkResult r);
-
-bool CreateInstance(bool debug);
 // The game's command line, for the crash report.
 extern int g_argc;
 extern char **g_argv;
-bool CreateDevice(VkSurfaceKHR surface);
-bool CreateBindless();
-void DestroyDevice();
-void DestroyInstance();
 
-// name: what the validation layer, Radeon GPU Detective and the crash report call it.
+// The device: made by RT_Init with the game's window (SDL_WINDOW_VULKAN or SDL_WINDOW_METAL).
+bool LoadBackend();
+void UnloadBackend();
+bool DeviceInit(void *window, int flags);
+void DeviceShutdown();
+bool DeviceReady();
+bool DeviceLost();
+// Acceleration structures and ray queries: without them only the 2D presenter runs.
+bool RayTracing();
+// The GPU, its driver and API, and the present mode, for RT_Init's line.
+void DevicePrintInfo(const char *view);
+// The validation layer's messages so far, or -1 without it.
+int DeviceMessages();
+const DebugOptions &DeviceOptions();
+uint32_t TextureSlotsUsed();
+uint32_t ImageSlotsUsed();
+// The GPU's timestamp unit in ms.
+double TimestampPeriodMs();
+// Whether shaders may read and write the format through RT_BINDING_IMAGES.
+bool FormatStorable(VkFormat format);
+
+// name: what the validation layer, the GPU tools and the crash report call it.
 bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory memory, const char *name);
 void DestroyBuffer(Buffer &b);
+// Upload and Readback memory: what the host wrote, made visible to the GPU, and back.
+void FlushBuffer(const Buffer &b);
+void InvalidateBuffer(const Buffer &b);
 bool CreateImage(Image &img, VkFormat format, VkExtent2D extent, VkImageUsageFlags usage, const char *name);
 void DestroyImage(Image &img);
 
@@ -131,27 +147,121 @@ void DestroyImage(Image &img);
 bool BindImage(Image &img);
 bool BindTexture(Image &img, VkImageLayout layout);
 
-VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const char *name);
-VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize, const char *vsName,
-	const unsigned char *ps, size_t psSize, const char *psName, VkFormat colorFormat);
+Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const char *name);
+void DestroyPipeline(Pipeline &pipeline);
 
-void BindGlobals(VkCommandBuffer cmd);
-template<typename T> void Push(VkCommandBuffer cmd, const T &constants)
+void BindGlobals(Cmd cmd);
+void PushBytes(Cmd cmd, const void *data, uint32_t size);
+template<typename T> void Push(Cmd cmd, const T &constants)
 {
 	static_assert(sizeof(T) <= kPushConstantBytes);
-	vkCmdPushConstants(cmd, ctx.pipelineLayout, VK_SHADER_STAGE_ALL, 0, sizeof(T), &constants);
+	PushBytes(cmd, &constants, sizeof(T));
 }
+// The push constants stay set across a pipeline change: shade_cs reads trace_cs's.
+void BindPipeline(Cmd cmd, Pipeline pipeline);
+void Dispatch(Cmd cmd, uint32_t x, uint32_t y, uint32_t z);
 
-void ImageBarrier(VkCommandBuffer cmd, VkImage image,
+void ImageBarrier(Cmd cmd, const Image &image,
 	VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkImageLayout oldLayout,
 	VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess, VkImageLayout newLayout);
-void GlobalBarrier(VkCommandBuffer cmd,
+void GlobalBarrier(Cmd cmd,
 	VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
 	VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess);
 
+void CopyBuffer(Cmd cmd, const Buffer &src, VkDeviceSize srcOffset, const Buffer &dst, VkDeviceSize dstOffset,
+	VkDeviceSize size);
+// Every 4 bytes of the buffer set to value.
+void FillBuffer(Cmd cmd, const Buffer &b, uint32_t value);
+// Images from a staging buffer at their offsets, tightly packed rows; they end sampled-only
+// (SHADER_READ_ONLY_OPTIMAL) and the copies are done before later commands read them.
+void UploadImages(Cmd cmd, const Buffer &staging, Image *const *images, const VkDeviceSize *offsets, size_t count);
+// A corner of an image in GENERAL into a buffer, tightly packed.
+void CopyImageToBuffer(Cmd cmd, const Image &image, VkOffset2D offset, VkExtent2D size, const Buffer &dst);
+// The top left corner of one GENERAL image into another's.
+void CopyImage(Cmd cmd, const Image &src, const Image &dst, VkExtent2D size);
+// An image to opaque black, left in GENERAL.
+void ClearImage(Cmd cmd, const Image &image);
+
+// Timestamps between passes; the pool holds count of them.
+bool CreateTimestamps(TimestampPool &pool, uint32_t count);
+void DestroyTimestamps(TimestampPool &pool);
+void ResetTimestamps(Cmd cmd, TimestampPool pool, uint32_t first, uint32_t count);
+void WriteTimestamp(Cmd cmd, TimestampPool pool, uint32_t index);
+// In ticks of TimestampPeriodMs; false while they are not written yet.
+bool ReadTimestamps(TimestampPool pool, uint32_t first, uint32_t count, uint64_t *ticks);
+
+// Acceleration structures. A geometry: triangles (float3 vertices with a stride, or half4 ones of
+// 8 bytes; uint32 indices), boxes (VkAabbPositionsKHR, 24 bytes each) or instances (InstanceBytes()
+// each). A BLAS may hold several geometries of one kind: a shader sees their index.
+enum class AccelKind { Triangles, Boxes, Instances };
+struct AccelGeometry
+{
+	AccelKind kind = AccelKind::Triangles;
+	VkDeviceAddress data = 0;	// vertices, boxes or instances
+	const Buffer *buffer = nullptr;	// the buffer data lies in
+	uint32_t vertexStride = 12, maxVertex = 0;
+	bool halfVertices = false;	// half4 vertices, w unused
+	VkDeviceAddress indices = 0;
+	const Buffer *indexBuffer = nullptr;
+	bool opaque = true;		// triangles; boxes are never opaque
+	uint32_t count = 0;		// triangles, boxes or instances
+};
+enum AccelFlags : uint32_t
+{
+	kAccelFastTrace = 1,
+	kAccelFastBuild = 2,
+	kAccelAllowUpdate = 4,
+	kAccelAllowCompaction = 8,
+};
+struct AccelSizes { VkDeviceSize size = 0, buildScratch = 0, updateScratch = 0; };
+AccelSizes AccelBuildSizes(const AccelGeometry *geometries, uint32_t count, uint32_t flags);
+inline AccelSizes AccelBuildSizes(const AccelGeometry &geometry, uint32_t flags)
+{
+	return AccelBuildSizes(&geometry, 1, flags);
+}
+VkDeviceSize AccelScratchAlignment();
+bool CreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name);
+void DestroyAccel(Accel &as);
+// update: refit the BLAS in place (built before with kAccelAllowUpdate).
+void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry *geometries, uint32_t count, uint32_t flags, bool update,
+	const Buffer &scratch, VkDeviceSize scratchOffset);
+inline void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry &geometry, uint32_t flags, bool update,
+	const Buffer &scratch, VkDeviceSize scratchOffset)
+{
+	BuildAccel(cmd, as, &geometry, 1, flags, update, scratch, scratchOffset);
+}
+// Compaction of BLASes built with kAccelAllowCompaction: their compacted sizes are written into
+// the queries, read once the one-shot is done, and each is copied into one of that size.
+#ifdef RT_METAL
+using AccelSizeQueries = Buffer *;
+#else
+using AccelSizeQueries = VkQueryPool;
+#endif
+bool CreateAccelSizeQueries(AccelSizeQueries &queries, uint32_t count);
+void DestroyAccelSizeQueries(AccelSizeQueries &queries);
+void WriteCompactedSizes(Cmd cmd, const Accel *const *as, uint32_t count, AccelSizeQueries queries);
+bool ReadCompactedSizes(AccelSizeQueries queries, uint32_t count, uint64_t *sizes);
+void CopyAccelCompact(Cmd cmd, const Accel &src, const Accel &dst);
+// A TLAS instance: triangle culling off; a null BLAS is inactive. The transform is the rows of a
+// 3x4 matrix from the BLAS's space to the world's; customIndex is the shader's InstanceID().
+struct AccelInstance
+{
+	const Accel *blas = nullptr;
+	uint32_t mask = 0;
+	uint32_t customIndex = 0;
+	bool noOpaque = false;		// its geometries are tested in the candidate loops
+	float transform[3][4] = { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 } };
+};
+VkDeviceSize InstanceBytes();
+// Into host-visible instances (one buffer per frame in flight), in the order given: a shader's
+// InstanceIndex() is the place in the list.
+void WriteInstances(Cmd cmd, const Buffer &instances, const AccelInstance *list, uint32_t count);
+// The TLAS shaders trace (RT_BINDING_TLAS), set once.
+void BindTlas(const Accel &tlas);
+
 // Recording for setup and readbacks: EndOneShot submits and waits for the GPU.
-VkCommandBuffer BeginOneShot();
-bool EndOneShot(VkCommandBuffer cmd);
+Cmd BeginOneShot();
+bool EndOneShot(Cmd cmd);
 
 // Host-visible memory split in one slice per frame in flight; a slice is rewritten only
 // after its frame's fence, so the CPU never overwrites what the GPU still reads.
@@ -170,33 +280,44 @@ struct UploadRing
 	uint8_t *Mapped(VkDeviceAddress address) { return buffer.mapped + (address - buffer.address); }
 };
 
-struct Swapchain
+// What present draws: a corner of an image, at 4:3 (the 320x200 screen, as on a CRT) or at
+// its own shape (the modern frame).
+struct Shown
 {
-	VkSurfaceKHR surface = VK_NULL_HANDLE;
-	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-	VkSurfaceFormatKHR format = {};
-	VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
-	VkExtent2D extent = {};
-	std::vector<VkImage> images;
-	std::vector<VkImageView> views;
-	// Per image, not per frame: the frame's fence does not say when the present stops waiting.
-	std::vector<VkSemaphore> presentReady;
-	// The window's size in pixels, for a surface that leaves the swapchain's to the program.
-	VkExtent2D windowSize = {};
+	const Image *image = nullptr;
+	VkExtent2D size = {};
+	bool crt = true;
 };
 
-extern Swapchain swap;
+// Where present puts the shown corner in a target: centred at its shape, I_Blit's integer
+// rectangle at 4:3, so the bars match the sw blit pixel for pixel. Empty when nothing shows.
+VkRect2D PresentRect(const Shown &shown, VkExtent2D target);
+// present_ps's constants for drawing shown into rect.
+PresentPush MakePresentPush(const Shown &shown, VkRect2D rect);
 
-enum class SwapStatus { Ok, Empty, Failed };
+// The window's frames, one slot per frame in flight.
+enum class TargetStatus { Ok, Resize, Empty, Failed };
+void SetWindowSize(uint32_t width, uint32_t height);
+// The target's size: the swapchain's or the drawable's.
+VkExtent2D TargetExtent();
+// After a resize or Resize: the target remade at the window's size.
+TargetStatus RecreateTarget();
+// Waits for the slot's last submit; false when the device is gone or hung.
+bool WaitSlot(uint32_t slot, const char *what);
+// The next target image to present into, signalled to the slot's submit.
+TargetStatus AcquireTarget(uint32_t slot);
+Cmd BeginCommands(uint32_t slot);
+// Draws shown into the acquired target.
+void RecordPresent(Cmd cmd, const Shown &shown);
+bool EndCommands(Cmd cmd);
+// present: the submit waits for the acquired target and present then shows it.
+bool Submit(uint32_t slot, Cmd cmd, bool present);
+TargetStatus Present();
+// What present drew last, run again into an offscreen image of the target's format and
+// read back as RGBA8.
+bool ReadPresented(const Shown &shown, VkExtent2D extent, uint8_t *rgba);
 
-bool LoadVulkan();
-void UnloadVulkan();
-// window: the game's SDL_Window, made with SDL_WINDOW_VULKAN.
-bool CreateSurface(void *window);
-bool ChooseSurfaceFormat(bool novsync);
-SwapStatus RecreateSwapchain();
-void DestroySwapchain();
-void DestroySurface();
-const char *PresentModeName(VkPresentModeKHR mode);
+// Waits for every submit, watching for a hang; false when the device is gone.
+bool WaitIdle(const char *what);
 
 }

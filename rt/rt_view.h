@@ -33,7 +33,7 @@ const rt_screen_t &ViewScreen();
 void ViewPrepare(const Layout &layout);
 // view_cs, or the path tracer (rt_path.h), into the view image when the world recorded this
 // frame: false when it did not. frame: the slot in flight; serial counts the frames recorded.
-bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
+bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
 	const Layout &layout, uint32_t frame, uint64_t serial);
 
 struct CompositeInput
@@ -46,10 +46,10 @@ struct CompositeInput
 };
 
 // Into the composed image, which present then draws.
-void CompositeRecord(VkCommandBuffer cmd, const CompositeInput &in);
+void CompositeRecord(Cmd cmd, const CompositeInput &in);
 const Image &ViewComposed();
 
 // The melt's frames: a corner of an image (what present drew) kept as its start or its end.
-void ViewKeepWipeFrame(VkCommandBuffer cmd, const Image &shown, VkExtent2D size, bool end);
+void ViewKeepWipeFrame(Cmd cmd, const Image &shown, VkExtent2D size, bool end);
 
 }

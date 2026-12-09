@@ -117,10 +117,12 @@ void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
 // The command line, for the crash report. Before RT_Init.
 void RT_SetArgs (int argc, char **argv);
 
-// Before the window is made: loads the Vulkan loader for SDL and the renderer. 0 if there is none.
-int RT_LoadVulkan (void);
+// Before the window is made: loads what the renderer draws with. 0 if there is none, 1 for
+// Vulkan (the loader, for SDL and the renderer), 2 for Metal.
+int RT_LoadBackend (void);
 
-// window: the SDL_Window, made with SDL_WINDOW_VULKAN. 1 on success. On failure it prints why,
+// window: the SDL_Window, made with SDL_WINDOW_VULKAN or SDL_WINDOW_METAL as RT_LoadBackend
+// said. 1 on success. On failure it prints why,
 // frees what it made and returns 0.
 int RT_Init (void *window, int flags);
 

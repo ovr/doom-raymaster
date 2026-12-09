@@ -27,14 +27,14 @@ constexpr uint32_t kOneShotSlot = kFramesInFlight;	// the breadcrumb slot of one
 class PassScope
 {
 public:
-	PassScope(VkCommandBuffer cmd, const char *name);
+	PassScope(Cmd cmd, const char *name);
 	~PassScope() { End(); }
 	void End();
 	PassScope(const PassScope &) = delete;
 	PassScope &operator=(const PassScope &) = delete;
 
 private:
-	VkCommandBuffer cmd;
+	Cmd cmd;
 	int slot;
 	uint32_t index;
 	bool label = false;
@@ -62,8 +62,8 @@ const VkSpecializationInfo *DiagSpecialization(const char *name);
 // A command buffer's recording: slot 0..kFramesInFlight-1 for frames, kOneShotSlot for one-shots.
 // With checks, a frame's commands begin by clearing the check buffer and end by copying it out;
 // limits is what DiagCommandsEnd writes the checks' GpuLimits into (rt_main.cpp fills it).
-void DiagCommandsBegin(VkCommandBuffer cmd, uint32_t slot, UploadRing *upload);
-void DiagCommandsEnd(VkCommandBuffer cmd, UploadRing *upload, const GpuLimits *limits);
+void DiagCommandsBegin(Cmd cmd, uint32_t slot, UploadRing *upload);
+void DiagCommandsEnd(Cmd cmd, UploadRing *upload, const GpuLimits *limits);
 // What the slot's commands draw, for the report: frame, tic, map, view, camera.
 void DiagFrameInfo(uint32_t slot, const char *text);
 void DiagSubmitted(uint32_t slot, VkFence fence);
@@ -71,8 +71,6 @@ void DiagSubmitted(uint32_t slot, VkFence fence);
 // Waits for the fence of a slot's submit; past 1.5 s it reports a hang, and after the driver's
 // reset the device loss. False when the device is gone.
 bool WaitFence(VkFence fence, uint32_t slot, const char *what);
-// vkDeviceWaitIdle with the same watch over every submitted slot.
-bool WaitIdle(const char *what);
 
 // After a slot's fence: prints the shader checks its frame failed (-rtchecks).
 void DiagCollectChecks(uint32_t slot);
@@ -89,7 +87,7 @@ const char *DiagReportPath();
 bool FaultSet(const char *mode, int tic);
 bool FaultCreate();
 void FaultDestroy();
-void FaultRecord(VkCommandBuffer cmd, int32_t gametic);
+void FaultRecord(Cmd cmd, int32_t gametic);
 
 void DiagReport();	// at shutdown: the check summary
 

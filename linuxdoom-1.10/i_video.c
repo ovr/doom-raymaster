@@ -736,8 +736,8 @@ void I_SetWindow (boolean fullscreen, int width, int height)
 
 
 // The window, centred, its client the largest whole multiple of 320x240 that takes at most 3/4
-// of the display. vulkan: for rt's surface.
-static void I_CreateWindow (boolean vulkan)
+// of the display. backend: RT_LoadBackend's, for rt's surface or layer; 0 for SDL's renderer.
+static void I_CreateWindow (int backend)
 {
     SDL_Rect		work;
     SDL_WindowFlags	flags;
@@ -756,8 +756,10 @@ static void I_CreateWindow (boolean vulkan)
 	scale = 1;
 
     flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
-    if (vulkan)
+    if (backend == 1)
 	flags |= SDL_WINDOW_VULKAN;
+    else if (backend == 2)
+	flags |= SDL_WINDOW_METAL;
     win_window = SDL_CreateWindow ("DOOM", 320 * scale, 240 * scale, flags);
     if (!win_window)
 	I_Error ("I_InitGraphics: SDL_CreateWindow failed (%s)", SDL_GetError ());
@@ -804,6 +806,7 @@ static void I_InitRenderer (void)
     int		p;
 #ifdef DOOM_RT
     int		flags = 0;
+    int		backend;
 #endif
 
     p = M_CheckParm ("-renderer");
@@ -817,7 +820,7 @@ static void I_InitRenderer (void)
 	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
     if (strcmp (name, "rt"))
     {
-	I_CreateWindow (false);
+	I_CreateWindow (0);
 	I_CreateRenderer ();
 	return;
     }
@@ -863,9 +866,10 @@ static void I_InitRenderer (void)
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
     RT_SetArgs (myargc, myargv);
-    if (RT_LoadVulkan ())
+    backend = RT_LoadBackend ();
+    if (backend)
     {
-	I_CreateWindow (true);
+	I_CreateWindow (backend);
 	I_InitRenderSize ();
 	I_InitPathOptions ();
 	I_InitVoxelOptions ();
@@ -875,17 +879,17 @@ static void I_InitRenderer (void)
 	// software view draw into screens[0] under it, to compare with.
 	d_splitview = win_trace;
 	if (!win_trace && (flags & RT_INIT_NRDTEST))
-	    I_Error ("I_InitGraphics: -rtnrdtest needs the Vulkan renderer with ray tracing");
+	    I_Error ("I_InitGraphics: -rtnrdtest needs the rt renderer with ray tracing");
 	if (win_rt)
 	    return;
-	// A Vulkan window may not take SDL's renderer: a plain one instead.
+	// A Vulkan or Metal window may not take SDL's renderer: a plain one instead.
 	SDL_DestroyWindow (win_window);
     }
-    printf ("I_InitGraphics: no Vulkan renderer, SDL's renderer draws the window\n");
-    I_CreateWindow (false);
+    printf ("I_InitGraphics: no rt renderer, SDL's renderer draws the window\n");
+    I_CreateWindow (0);
 #else
     printf ("I_InitGraphics: built without DOOM_RT, SDL's renderer draws the window\n");
-    I_CreateWindow (false);
+    I_CreateWindow (0);
 #endif
     I_CreateRenderer ();
 }

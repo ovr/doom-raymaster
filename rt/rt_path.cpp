@@ -61,8 +61,8 @@ struct Path
 	bool created = false, nrd = false;
 	PathCalibration calibration = PathCalibration::Off;
 	VkExtent2D maxSize = {};
-	VkPipeline gbuffer = VK_NULL_HANDLE, light = VK_NULL_HANDLE, accum = VK_NULL_HANDLE;
-	VkPipeline resolve = VK_NULL_HANDLE, nrdPack = VK_NULL_HANDLE, ao = VK_NULL_HANDLE;
+	Pipeline gbuffer = nullptr, light = nullptr, accum = nullptr;
+	Pipeline resolve = nullptr, nrdPack = nullptr, ao = nullptr;
 	Image lightImage, viewZ, motion, normal, denoised, history[2], ref, aoImages[2], halfViewZ, halfMotion;
 	Buffer gbuffers[2], overlay;
 	uint32_t current = 0;
@@ -86,9 +86,7 @@ Path p;
 
 bool CreateStorage(Image &img, VkFormat format, VkExtent2D size, const char *name)
 {
-	VkFormatProperties properties = {};
-	vkGetPhysicalDeviceFormatProperties(ctx.physical, format, &properties);
-	if (!(properties.optimalTilingFeatures & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))
+	if (!FormatStorable(format))
 	{
 		printf("RT path: the GPU can't store format %d\n", (int)format);
 		return false;
@@ -131,16 +129,16 @@ void ClipMatrix(const ViewCamera &c, VkExtent2D size, float m[16])
 	m[14] = -kNear * kFar / (kFar - kNear);
 }
 
-void Dispatch(VkCommandBuffer cmd, const char *name, VkPipeline pipeline, VkDeviceAddress data, uint32_t w,
+void Run(Cmd cmd, const char *name, Pipeline pipeline, VkDeviceAddress data, uint32_t w,
 	uint32_t h, uint32_t pass = 0, uint32_t image = 0)
 {
 	PassScope scope(cmd, name);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+	BindPipeline(cmd, pipeline);
 	Push(cmd, PathPush{ data, pass, image });
-	vkCmdDispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
+	Dispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
 }
 
-void ComputeBarrier(VkCommandBuffer cmd)
+void ComputeBarrier(Cmd cmd)
 {
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT);
@@ -211,14 +209,14 @@ bool PathCreate(VkExtent2D maxSize)
 	if (ok && ref)
 		ok = CreateStorage(p.ref, VK_FORMAT_R32G32B32A32_SFLOAT, maxSize, "path.ref");
 
-	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
+	Cmd cmd = ok ? BeginOneShot() : nullptr;
 	if (cmd)
 	{
 		PassScope pass(cmd, "path.layouts");
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.denoised, &p.normal, &p.history[0], &p.history[1], &p.ref,
 			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
-			if (img->image)
-				ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+			if (*img)
+				ImageBarrier(cmd, *img, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 					VK_IMAGE_LAYOUT_GENERAL);
 		pass.End();
@@ -252,11 +250,10 @@ bool PathCreate(VkExtent2D maxSize)
 
 void PathDestroy()
 {
-	if (ctx.device)
+	if (DeviceReady())
 	{
-		for (VkPipeline pipeline : { p.gbuffer, p.light, p.accum, p.resolve, p.nrdPack, p.ao })
-			if (pipeline)
-				vkDestroyPipeline(ctx.device, pipeline, nullptr);
+		for (Pipeline *pipeline : { &p.gbuffer, &p.light, &p.accum, &p.resolve, &p.nrdPack, &p.ao })
+			DestroyPipeline(*pipeline);
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.normal, &p.denoised, &p.history[0], &p.history[1], &p.ref,
 			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
 			DestroyImage(*img);
@@ -310,7 +307,7 @@ void PathLevelLoaded()
 	p.aoValid = false;
 }
 
-bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
+bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 {
 	if (!p.created || !f.view || !f.world || !f.screen || !f.things || !f.dst)
 		return false;
@@ -361,7 +358,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	const bool ref = refRun && (screen.capture || p.calibration == PathCalibration::Path);
 	const bool accumulate = !refRun && !p.nrd;
 	// Half size needs NRD: the accumulation and -rtref stay at the render size.
-	const bool half = !refRun && p.nrd && p.halfViewZ.image;
+	const bool half = !refRun && p.nrd && bool(p.halfViewZ);
 	const uint32_t lw = half ? (w + 1) / 2 : w, lh = half ? (h + 1) / 2 : h;
 	if (accumulate)
 		p.current ^= 1;
@@ -404,7 +401,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.motionImage = p.motion.imageSlot;
 	pd.denoisedImage = accumulate ? p.history[cur].imageSlot : p.denoised.imageSlot;
 	pd.historyImage = accumulate ? p.history[prev].imageSlot : ~0u;
-	pd.refImage = p.ref.image ? p.ref.imageSlot : ~0u;
+	pd.refImage = p.ref ? p.ref.imageSlot : ~0u;
 	pd.dstImage = f.dst->imageSlot;
 	pd.frameIndex = p.frameIndex++;
 	pd.samples = ref ? (uint32_t)p.options.refsamples : 1;
@@ -451,12 +448,12 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	if (!data)
 		return false;
 
-	Dispatch(cmd, "pt.gbuffer", p.gbuffer, data, w, h);
+	Run(cmd, "pt.gbuffer", p.gbuffer, data, w, h);
 	ComputeBarrier(cmd);
 	StatsMark(cmd, f.frame, "pt gbuffer");
 	if (aoRun)
 	{
-		Dispatch(cmd, "pt.ao", p.ao, data, (w + 1) / 2, (h + 1) / 2);
+		Run(cmd, "pt.ao", p.ao, data, (w + 1) / 2, (h + 1) / 2);
 		ComputeBarrier(cmd);
 		StatsMark(cmd, f.frame, "pt ao");
 	}
@@ -465,35 +462,35 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		// A dispatch a sample: each one short, so the GPU can be preempted between them.
 		for (int32_t i = 0; i < p.options.refsamples; i++)
 		{
-			Dispatch(cmd, "pt.light", p.light, data, w, h, (uint32_t)i);
+			Run(cmd, "pt.light", p.light, data, w, h, (uint32_t)i);
 			ComputeBarrier(cmd);
 		}
 		p.refFrames++;
 	}
 	else
 	{
-		Dispatch(cmd, "pt.light", p.light, data, lw, lh);
+		Run(cmd, "pt.light", p.light, data, lw, lh);
 		ComputeBarrier(cmd);
 	}
 	StatsMark(cmd, f.frame, "pt light");
 
 	if (accumulate)
 	{
-		Dispatch(cmd, "pt.accum", p.accum, data, w, h);
+		Run(cmd, "pt.accum", p.accum, data, w, h);
 		ComputeBarrier(cmd);
 		StatsMark(cmd, f.frame, "pt denoise");
 	}
 	else if (p.nrd && !refRun)
 	{
-		Dispatch(cmd, "pt.nrdpack", p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
+		Run(cmd, "pt.nrdpack", p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
 		ComputeBarrier(cmd);
 		StatsPart(cmd, f.frame, "pt nrdpack");
 		NrdInputs in;
-		in.motion = half ? p.halfMotion.view : p.motion.view;
-		in.normalRoughness = p.normal.view;
-		in.viewZ = half ? p.halfViewZ.view : p.viewZ.view;
-		in.diffuse = p.lightImage.view;
-		in.output = p.denoised.view;
+		in.motion = half ? &p.halfMotion : &p.motion;
+		in.normalRoughness = &p.normal;
+		in.viewZ = half ? &p.halfViewZ : &p.viewZ;
+		in.diffuse = &p.lightImage;
+		in.output = &p.denoised;
 		NrdSettings settings;
 		ViewMatrix(vd.camera, settings.worldToView);
 		ViewMatrix(vd.previous, settings.worldToViewPrev);
@@ -516,11 +513,11 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	}
 
 	// The frame before's composite may still read dst; in the split view, view_cs wrote it.
-	ImageBarrier(cmd, f.dst->image,
+	ImageBarrier(cmd, *f.dst,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	Dispatch(cmd, "pt.resolve", p.resolve, data, (uint32_t)(vd.rect.z - vd.rect.x), (uint32_t)(vd.rect.w - vd.rect.y));
-	ImageBarrier(cmd, f.dst->image,
+	Run(cmd, "pt.resolve", p.resolve, data, (uint32_t)(vd.rect.z - vd.rect.x), (uint32_t)(vd.rect.w - vd.rect.y));
+	ImageBarrier(cmd, *f.dst,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	StatsMark(cmd, f.frame, "pt resolve");

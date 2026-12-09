@@ -38,8 +38,8 @@ struct View
 {
 	bool modern = false;
 	VkExtent2D maxSize = {};
-	VkPipeline view = VK_NULL_HANDLE;
-	VkPipeline composite = VK_NULL_HANDLE;
+	Pipeline view = nullptr;
+	Pipeline composite = nullptr;
 	Image image, composed, wipeStart, wipeEnd;
 	rt_screen_t screen = { 0, 1, 0, 0, -1 };
 	ViewCamera camera = {}, last = {};
@@ -160,20 +160,13 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	}
 
 	// GENERAL for good, black until written: a melt may start before anything was presented.
-	VkCommandBuffer cmd = BeginOneShot();
+	Cmd cmd = BeginOneShot();
 	if (!cmd)
 		return false;
 	PassScope pass(cmd, "view.clear");
-	const VkClearColorValue black = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-	const VkImageSubresourceRange range = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	for (Image *img : { &vw.image, &vw.composed, &vw.wipeStart, &vw.wipeEnd })
-	{
-		if (!img->image)
-			continue;
-		ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-			VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-		vkCmdClearColorImage(cmd, img->image, VK_IMAGE_LAYOUT_GENERAL, &black, 1, &range);
-	}
+		if (*img)
+			ClearImage(cmd, *img);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_CLEAR_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
 	pass.End();
@@ -186,11 +179,10 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 
 void ViewDestroy()
 {
-	if (!ctx.device)
+	if (!DeviceReady())
 		return;
-	for (VkPipeline p : { vw.view, vw.composite })
-		if (p)
-			vkDestroyPipeline(ctx.device, p, nullptr);
+	DestroyPipeline(vw.view);
+	DestroyPipeline(vw.composite);
 	for (Image *img : { &vw.image, &vw.composed, &vw.wipeStart, &vw.wipeEnd })
 		DestroyImage(*img);
 	vw = View();
@@ -224,7 +216,7 @@ void ViewPrepare(const Layout &layout)
 	ThingsUseVoxels(VoxelShown());
 }
 
-bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
+bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
 	const Layout &layout, uint32_t frame, uint64_t serial)
 {
 	if (!vw.modern || !vw.prepared || !world.frame || !world.view)
@@ -304,13 +296,13 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 
 	// The frame before's composite may still read the image.
 	PassScope pass(cmd, "view");
-	ImageBarrier(cmd, vw.image.image,
+	ImageBarrier(cmd, vw.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vw.view);
+	BindPipeline(cmd, vw.view);
 	Push(cmd, ViewPush{ classicData });
-	vkCmdDispatch(cmd, (uint32_t)(vw.rect.z - vw.rect.x + 7) / 8, (uint32_t)(vw.rect.w - vw.rect.y + 7) / 8, 1);
-	ImageBarrier(cmd, vw.image.image,
+	Dispatch(cmd, (uint32_t)(vw.rect.z - vw.rect.x + 7) / 8, (uint32_t)(vw.rect.w - vw.rect.y + 7) / 8, 1);
+	ImageBarrier(cmd, vw.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	pass.End();
@@ -331,7 +323,7 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	return true;
 }
 
-void CompositeRecord(VkCommandBuffer cmd, const CompositeInput &in)
+void CompositeRecord(Cmd cmd, const CompositeInput &in)
 {
 	const Layout &l = in.layout;
 	CompositePush pc = {};
@@ -354,13 +346,13 @@ void CompositeRecord(VkCommandBuffer cmd, const CompositeInput &in)
 
 	// Present, a readback or a wipe copy of the frame before may still read it.
 	PassScope pass(cmd, in.melt ? "melt" : "composite");
-	ImageBarrier(cmd, vw.composed.image,
+	ImageBarrier(cmd, vw.composed,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vw.composite);
+	BindPipeline(cmd, vw.composite);
 	Push(cmd, pc);
-	vkCmdDispatch(cmd, (l.size.width + 7) / 8, (l.size.height + 7) / 8, 1);
-	ImageBarrier(cmd, vw.composed.image,
+	Dispatch(cmd, (l.size.width + 7) / 8, (l.size.height + 7) / 8, 1);
+	ImageBarrier(cmd, vw.composed,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COPY_BIT,
 		VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
@@ -371,24 +363,20 @@ const Image &ViewComposed()
 	return vw.composed;
 }
 
-void ViewKeepWipeFrame(VkCommandBuffer cmd, const Image &shown, VkExtent2D size, bool end)
+void ViewKeepWipeFrame(Cmd cmd, const Image &shown, VkExtent2D size, bool end)
 {
 	const Image &dst = end ? vw.wipeEnd : vw.wipeStart;
 	size.width = std::min(size.width, dst.extent.width);
 	size.height = std::min(size.height, dst.extent.height);
 	PassScope pass(cmd, end ? "wipe.end" : "wipe.start");
-	ImageBarrier(cmd, shown.image,
+	ImageBarrier(cmd, shown,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	ImageBarrier(cmd, dst.image,
+	ImageBarrier(cmd, dst,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	VkImageCopy region = {};
-	region.srcSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-	region.dstSubresource = region.srcSubresource;
-	region.extent = { size.width, size.height, 1 };
-	vkCmdCopyImage(cmd, shown.image, VK_IMAGE_LAYOUT_GENERAL, dst.image, VK_IMAGE_LAYOUT_GENERAL, 1, &region);
-	ImageBarrier(cmd, dst.image,
+	CopyImage(cmd, shown, dst, size);
+	ImageBarrier(cmd, dst,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }

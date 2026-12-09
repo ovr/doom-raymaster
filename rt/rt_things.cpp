@@ -8,7 +8,6 @@
 // modern view a thing with a voxel model is an instance of the model's BLAS instead.
 
 #include "rt_things.h"
-#include "rt_accel.h"
 #include "rt_diag.h"
 #include "rt_voxel.h"
 #include "rt_light.h"
@@ -39,7 +38,7 @@ struct FrameBounds
 
 struct Things
 {
-	VkPipeline pass = VK_NULL_HANDLE;
+	Pipeline pass = nullptr;
 
 	bool sprites = false;
 	int32_t numlumps = 0;
@@ -50,7 +49,7 @@ struct Things
 	bool given = false;
 	std::vector<rt_thing_t> all, visible;	// visible: the cards in the BLAS, then the voxel things
 	std::vector<rt_thing_t> voxelThings;
-	std::vector<VkAccelerationStructureInstanceKHR> instances;	// per voxel thing
+	std::vector<AccelInstance> instances;	// per voxel thing
 	uint32_t numvoxels = 0;
 	bool frustumSet = false, keepAll = false, voxels = false, voxelsFull = false;
 	ThingsFrustum frustum = {};
@@ -61,40 +60,28 @@ struct Things
 
 	uint32_t capacity = 0;
 	Buffer aabbs[kFramesInFlight];
-	Buffer blasBuffer, scratch;
-	VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
-	VkDeviceAddress blasAddress = 0;
+	Buffer scratch;
+	Accel blas;
 	uint32_t frame = 0, built = 0;
 };
 
 Things th;
 
-VkAccelerationStructureGeometryKHR AabbGeometry(uint32_t frame)
+// Not opaque: things_cs tests them.
+AccelGeometry BoxGeometry(uint32_t frame, uint32_t count)
 {
-	VkAccelerationStructureGeometryKHR g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-	g.geometryType = VK_GEOMETRY_TYPE_AABBS_KHR;
-	g.flags = VK_GEOMETRY_NO_DUPLICATE_ANY_HIT_INVOCATION_BIT_KHR;	// not opaque: things_cs tests them
-	g.geometry.aabbs.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR;
-	g.geometry.aabbs.data.deviceAddress = th.aabbs[frame].address;
-	g.geometry.aabbs.stride = sizeof(VkAabbPositionsKHR);
+	AccelGeometry g;
+	g.kind = AccelKind::Boxes;
+	g.data = th.aabbs[frame].address;
+	g.buffer = &th.aabbs[frame];
+	g.opaque = false;
+	g.count = count;
 	return g;
-}
-
-VkAccelerationStructureBuildGeometryInfoKHR BuildInfo(const VkAccelerationStructureGeometryKHR &geometry)
-{
-	VkAccelerationStructureBuildGeometryInfoKHR info = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
-	info.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-	info.flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
-	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
-	info.geometryCount = 1;
-	info.pGeometries = &geometry;
-	return info;
 }
 
 void DestroyBlas()
 {
-	DestroyAccel(th.blasBuffer, th.blas);
-	th.blasAddress = 0;
+	DestroyAccel(th.blas);
 	for (Buffer &b : th.aabbs)
 		DestroyBuffer(b);
 	DestroyBuffer(th.scratch);
@@ -117,15 +104,11 @@ bool Grow(uint32_t count)
 				"things.boxes"))
 			return false;
 
-	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(0);
-	const VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
-	const VkAccelerationStructureBuildSizesInfoKHR sizes = AccelBuildSizes(info, &capacity);
-	if (!CreateBuffer(th.scratch, AccelScratchBytes(sizes.buildScratchSize), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+	const AccelSizes sizes = AccelBuildSizes(BoxGeometry(0, capacity), kAccelFastBuild);
+	if (!CreateBuffer(th.scratch, sizes.buildScratch + AccelScratchAlignment(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
 			Memory::Gpu, "things.scratch")
-		|| !CreateAccel(th.blasBuffer, th.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
-			sizes.accelerationStructureSize, "things.blas"))
+		|| !CreateAccel(th.blas, AccelKind::Boxes, sizes.size, "things.blas"))
 		return false;
-	th.blasAddress = AccelAddress(th.blas);
 	th.capacity = capacity;
 	return true;
 }
@@ -153,58 +136,27 @@ bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lump
 		return false;
 	for (const Part &p : parts)
 		memcpy(staging.mapped + p.offset, p.data, p.bytes);
-	vmaFlushAllocation(ctx.allocator, staging.allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(staging);
 
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
 	const bool ok = CreateBuffer(th.lumps, parts[0].bytes, usage, Memory::Gpu, "sprites.lumps")
 		&& CreateBuffer(th.frames, parts[1].bytes, usage, Memory::Gpu, "sprites.frames")
 		&& CreateBuffer(th.translations, parts[2].bytes, usage, Memory::Gpu, "sprites.translations");
-	std::vector<VkImageMemoryBarrier2> barriers(th.images.size(), { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 });
-	for (size_t i = 0; i < th.images.size(); i++)
-	{
-		VkImageMemoryBarrier2 &b = barriers[i];
-		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-		b.image = th.images[i].image;
-		b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-		b.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-		b.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-		b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-	}
-
-	VkCommandBuffer cmd = ok ? BeginOneShot() : VK_NULL_HANDLE;
+	Cmd cmd = ok ? BeginOneShot() : nullptr;
 	if (cmd)
 	{
 		PassScope pass(cmd, "upload.sprites");
 		const Buffer *tables[3] = { &th.lumps, &th.frames, &th.translations };
 		for (int i = 0; i < 3; i++)
-		{
-			const VkBufferCopy copy = { parts[i].offset, 0, parts[i].bytes };
-			vkCmdCopyBuffer(cmd, staging.buffer, tables[i]->buffer, 1, &copy);
-		}
-		VkDependencyInfo dependency = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
-		dependency.imageMemoryBarrierCount = (uint32_t)barriers.size();
-		dependency.pImageMemoryBarriers = barriers.data();
-		if (!barriers.empty())
-			vkCmdPipelineBarrier2(cmd, &dependency);
+			CopyBuffer(cmd, staging, parts[i].offset, *tables[i], 0, parts[i].bytes);
+		std::vector<Image *> images;
+		std::vector<VkDeviceSize> offsets;
 		for (size_t i = 0; i < th.images.size(); i++)
 		{
-			VkBufferImageCopy region = {};
-			region.bufferOffset = parts[i + 3].offset;
-			region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-			region.imageExtent = { th.images[i].extent.width, th.images[i].extent.height, 1 };
-			vkCmdCopyBufferToImage(cmd, staging.buffer, th.images[i].image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+			images.push_back(&th.images[i]);
+			offsets.push_back(parts[i + 3].offset);
 		}
-		for (VkImageMemoryBarrier2 &b : barriers)
-		{
-			b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
-			b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-			b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-			b.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
-			b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
-			b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-		}
-		if (!barriers.empty())
-			vkCmdPipelineBarrier2(cmd, &dependency);
+		UploadImages(cmd, staging, images.data(), offsets.data(), images.size());
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
 	}
@@ -220,14 +172,13 @@ namespace rt {
 bool ThingsCreate()
 {
 	th.pass = CreateComputePipeline(RT_SPIRV(things_cs));
-	return th.pass != VK_NULL_HANDLE;
+	return th.pass != nullptr;
 }
 
 void ThingsDestroy()
 {
 	DestroyBlas();
-	if (th.pass)
-		vkDestroyPipeline(ctx.device, th.pass, nullptr);
+	DestroyPipeline(th.pass);
 	for (Image &img : th.images)
 		DestroyImage(img);
 	for (Buffer *b : { &th.lumps, &th.frames, &th.translations })
@@ -368,13 +319,13 @@ static bool InFrustum(const rt_thing_t &t, const VoxelModel &m)
 
 // The model's grid in the map: (cell - pivot) x scale, turned by the mobj's angle and the
 // model's, at the thing.
-static VkAccelerationStructureInstanceKHR VoxelInstance(const rt_thing_t &t, const VoxelModel &m, VkDeviceAddress blas)
+static AccelInstance VoxelInstance(const rt_thing_t &t, const VoxelModel &m, const Accel *blas)
 {
 	const double a = t.angle * (6.283185307179586 / 4294967296.0) + m.angle * (3.141592653589793 / 180.0);
 	const double k = m.scale, c = std::cos(a) * k, s = std::sin(a) * k;
 	const double x = t.x / 65536.0, y = t.y / 65536.0, z = t.z / 65536.0;
-	VkAccelerationStructureInstanceKHR i = {};
-	float (*r)[4] = i.transform.matrix;
+	AccelInstance i;
+	float (*r)[4] = i.transform;
 	r[0][0] = (float)c;
 	r[0][1] = (float)-s;
 	r[0][3] = (float)(x - c * m.px + s * m.py);
@@ -385,9 +336,8 @@ static VkAccelerationStructureInstanceKHR VoxelInstance(const rt_thing_t &t, con
 	r[2][3] = (float)(z - k * m.pz);
 	const bool emits = LightsFrameEmits(t.frame);
 	i.mask = emits ? RT_MASK_VOXEL_EMIT : RT_MASK_VOXEL;
-	i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
-		| (emits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : 0);
-	i.accelerationStructureReference = blas;
+	i.noOpaque = emits;
+	i.blas = blas;
 	return i;
 }
 
@@ -404,7 +354,7 @@ static bool VoxelThing(const rt_thing_t &t)
 		return false;
 	}
 	int32_t model;
-	const VkDeviceAddress blas = VoxelBlas(t.frame, model);
+	const Accel *blas = VoxelBlas(t.frame, model);
 	if (!blas)
 		return false;
 	const VoxelModel &m = VoxelModelAt(model);
@@ -416,7 +366,7 @@ static bool VoxelThing(const rt_thing_t &t)
 	return true;
 }
 
-VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
+const Accel *ThingsPrepare(uint32_t frame, const rt_view_t &view)
 {
 	th.frame = frame;
 	th.built = 0;
@@ -425,7 +375,7 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 	th.voxelThings.clear();
 	th.instances.clear();
 	if (!ThingsShown())
-		return 0;
+		return nullptr;
 
 	// R_ProjectSprite's rejections in floating point, with some slack: things_cs repeats them exactly.
 	const double angle = view.angle * (6.283185307179586 / 4294967296.0);
@@ -451,12 +401,12 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 		th.visible.clear();
 	const uint32_t cards = (uint32_t)th.visible.size();
 	for (size_t i = 0; i < th.instances.size(); i++)
-		th.instances[i].instanceCustomIndex = cards + (uint32_t)i;
+		th.instances[i].customIndex = cards + (uint32_t)i;
 	th.numvoxels = (uint32_t)th.voxelThings.size();
 	if (!cards)
 	{
 		th.visible = th.voxelThings;
-		return 0;
+		return nullptr;
 	}
 
 	// A ray finds the classic card within a column or two of where id's projection puts it; the
@@ -472,25 +422,18 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 		boxes[i] = { (float)(x - r), (float)(y - r), (float)(z + b.bottom - margin),
 			(float)(x + r), (float)(y + r), (float)(z + b.top + margin) };
 	}
-	vmaFlushAllocation(ctx.allocator, th.aabbs[frame].allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(th.aabbs[frame]);
 	th.built = cards;
 	th.visible.insert(th.visible.end(), th.voxelThings.begin(), th.voxelThings.end());
-	return th.blasAddress;
+	return &th.blas;
 }
 
-void ThingsRecordBuild(VkCommandBuffer cmd)
+void ThingsRecordBuild(Cmd cmd)
 {
 	if (!th.built)
 		return;
 	PassScope pass(cmd, "things.blas");
-	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(th.frame);
-	VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
-	info.dstAccelerationStructure = th.blas;
-	info.scratchData.deviceAddress = AccelScratchAddress(th.scratch);
-	VkAccelerationStructureBuildRangeInfoKHR range = {};
-	range.primitiveCount = th.built;
-	const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;
-	vkCmdBuildAccelerationStructuresKHR(cmd, 1, &info, &ranges);
+	BuildAccel(cmd, th.blas, BoxGeometry(th.frame, th.built), kAccelFastBuild, false, th.scratch, 0);
 }
 
 uint32_t ThingsInBlas()
@@ -498,7 +441,7 @@ uint32_t ThingsInBlas()
 	return th.built;
 }
 
-const std::vector<VkAccelerationStructureInstanceKHR> &ThingsVoxelInstances()
+const std::vector<AccelInstance> &ThingsVoxelInstances()
 {
 	return th.instances;
 }
@@ -554,7 +497,7 @@ bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 	return true;
 }
 
-bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress trace,
+bool ThingsRecordPass(Cmd cmd, UploadRing &upload, VkDeviceAddress trace,
 	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns)
 {
 	ThingsInputs in;
@@ -571,9 +514,9 @@ bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress t
 	p.dst = out;
 	p.numthings = in.numthings;
 	PassScope pass(cmd, "classic.things");
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, th.pass);
+	BindPipeline(cmd, th.pass);
 	Push(cmd, p);
-	vkCmdDispatch(cmd, columns, 1, 1);
+	Dispatch(cmd, columns, 1, 1);
 	return true;
 }
 

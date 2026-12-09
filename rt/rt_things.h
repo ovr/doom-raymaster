@@ -36,14 +36,14 @@ void ThingsKeepAll(bool all);
 void ThingsUseVoxels(bool voxels);
 
 // After the frame's fence: fills the slot's AABBs with the things in front of the view.
-// The things BLAS address for the TLAS, 0 when there are none.
-VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view);
+// The things BLAS for the TLAS, null when there are none.
+const Accel *ThingsPrepare(uint32_t frame, const rt_view_t &view);
 // The BLAS build ThingsPrepare set up; the TLAS build waits for it.
-void ThingsRecordBuild(VkCommandBuffer cmd);
+void ThingsRecordBuild(Cmd cmd);
 uint32_t ThingsInBlas();
 // The voxel things' TLAS instances, after ThingsPrepare; the custom index numbers the thing in
 // ThingsInputs::things.
-const std::vector<VkAccelerationStructureInstanceKHR> &ThingsVoxelInstances();
+const std::vector<AccelInstance> &ThingsVoxelInstances();
 // The counts the shader checks hold thing, sprite lump and frame numbers against.
 void ThingsLimits(GpuLimits &limits);
 // The frame's things in the BLAS's order, the weapon and the sprite tables, as a pass reads them.
@@ -58,7 +58,7 @@ struct ThingsInputs
 };
 bool ThingsUpload(UploadRing &upload, ThingsInputs &out);
 // things_cs: trace is this frame's TracePush in the upload ring; out gets the finished view.
-bool ThingsRecordPass(VkCommandBuffer cmd, UploadRing &upload, VkDeviceAddress trace,
+bool ThingsRecordPass(Cmd cmd, UploadRing &upload, VkDeviceAddress trace,
 	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns);
 
 }

@@ -27,8 +27,6 @@
 #include "rt_voxel.h"
 
 #include "palette_cs.h"
-#include "present_vs.h"
-#include "present_ps.h"
 
 #include <stb_image_write.h>
 
@@ -52,23 +50,6 @@ constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
 constexpr uint32_t kCanvasWidth = 1024;
 constexpr uint32_t kCanvasX0 = 352;
 
-struct Frame
-{
-	VkCommandPool pool = VK_NULL_HANDLE;
-	VkCommandBuffer cmd = VK_NULL_HANDLE;
-	VkFence fence = VK_NULL_HANDLE;
-	VkSemaphore acquired = VK_NULL_HANDLE;
-};
-
-// What present draws: a corner of an image, at 4:3 (the 320x200 screen, as on a CRT) or at
-// its own shape (the modern frame).
-struct Shown
-{
-	const Image *image = nullptr;
-	VkExtent2D size = {};
-	bool crt = true;
-};
-
 struct State
 {
 	bool ready = false;
@@ -79,7 +60,6 @@ struct State
 	bool resize = false;
 	bool minimized = false;
 
-	Frame frames[kFramesInFlight];
 	uint32_t frame = 0;
 	uint64_t presented = 0;
 	uint64_t recorded = 0;	// frames recorded with a 3D view: the path tracer's history needs them in a row
@@ -92,8 +72,7 @@ struct State
 	Shown shown;	// what present drew last
 	const uint8_t *lastScreen = nullptr;	// the game's, for -rtcalib's frames
 	const uint32_t *lastPalette = nullptr;
-	VkPipeline palettePipeline = VK_NULL_HANDLE;
-	VkPipeline presentPipeline = VK_NULL_HANDLE;
+	Pipeline palettePipeline = nullptr;
 
 	std::vector<uint8_t> mask;
 	bool masked = false;
@@ -122,27 +101,6 @@ bool CreateTarget(Image &img, VkExtent2D extent, const char *name)
 
 bool CreateResources()
 {
-	for (Frame &f : s.frames)
-	{
-		VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
-		pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
-		pi.queueFamilyIndex = ctx.queueFamily;
-		if (!Check(vkCreateCommandPool(ctx.device, &pi, nullptr, &f.pool), "vkCreateCommandPool"))
-			return false;
-		VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
-		ai.commandPool = f.pool;
-		ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-		ai.commandBufferCount = 1;
-		VkFenceCreateInfo fi = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
-		fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-		const VkSemaphoreCreateInfo si = { VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
-		if (!Check(vkAllocateCommandBuffers(ctx.device, &ai, &f.cmd), "vkAllocateCommandBuffers")
-			|| !Check(vkCreateFence(ctx.device, &fi, nullptr, &f.fence), "vkCreateFence")
-			|| !Check(vkCreateSemaphore(ctx.device, &si, nullptr, &f.acquired), "vkCreateSemaphore"))
-			return false;
-		SetName(VK_OBJECT_TYPE_COMMAND_BUFFER, f.cmd, "frame");
-	}
-
 	if (!s.upload.Create(kUploadBytesPerFrame)
 		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, "screen")
 		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, "canvas")))
@@ -150,12 +108,12 @@ bool CreateResources()
 
 	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
 	// composite samples them.
-	VkCommandBuffer cmd = BeginOneShot();
+	Cmd cmd = BeginOneShot();
 	if (!cmd)
 		return false;
 	for (Image *img : { &s.screen, &s.canvas })
-		if (img->image)
-			ImageBarrier(cmd, img->image,
+		if (*img)
+			ImageBarrier(cmd, *img,
 				VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 				VK_IMAGE_LAYOUT_GENERAL);
@@ -166,37 +124,24 @@ bool CreateResources()
 	max.width = std::max(max.width, s.fixedSize.width);
 	max.height = std::max(max.height, s.fixedSize.height);
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
-	s.presentPipeline = CreateGraphicsPipeline(RT_SPIRV(present_vs), RT_SPIRV(present_ps), swap.format.format);
-	return s.palettePipeline && s.presentPipeline
-		&& (!ctx.rayTracing || (WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max) && FaultCreate()));
+	return s.palettePipeline
+		&& (!RayTracing() || (WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max) && FaultCreate()));
 }
 
 void DestroyResources()
 {
-	if (!ctx.device)
+	if (!DeviceReady())
 		return;
-	vkDeviceWaitIdle(ctx.device);
+	WaitIdle("RT_Shutdown");
 	VoxelGpuDestroy();
 	StatsDestroy();
 	PathDestroy();
 	ViewDestroy();
 	WorldDestroy();
-	if (s.palettePipeline)
-		vkDestroyPipeline(ctx.device, s.palettePipeline, nullptr);
-	if (s.presentPipeline)
-		vkDestroyPipeline(ctx.device, s.presentPipeline, nullptr);
+	DestroyPipeline(s.palettePipeline);
 	DestroyImage(s.screen);
 	DestroyImage(s.canvas);
 	s.upload.Destroy();
-	for (Frame &f : s.frames)
-	{
-		if (f.acquired)
-			vkDestroySemaphore(ctx.device, f.acquired, nullptr);
-		if (f.fence)
-			vkDestroyFence(ctx.device, f.fence, nullptr);
-		if (f.pool)
-			vkDestroyCommandPool(ctx.device, f.pool, nullptr);
-	}
 }
 
 void Destroy()
@@ -204,11 +149,7 @@ void Destroy()
 	NrdTestShutdown();
 	NrdShutdown();
 	DestroyResources();
-	DestroySwapchain();
-	DestroyDevice();
-	DestroySurface();
-	DestroyInstance();
-	UnloadVulkan();
+	DeviceShutdown();
 	s = State();
 }
 
@@ -229,7 +170,7 @@ void DescribeFrame(uint32_t slot, bool keep)
 	char text[256];
 	int n = snprintf(text, sizeof(text), "frame %llu%s, tic %d, map %s, %s view %ux%u", (unsigned long long)s.presented,
 		keep ? " (a melt's end, not presented)" : "", WorldTic(), WorldMapName(),
-		!ctx.rayTracing ? "no" : !s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
+		!RayTracing() ? "no" : !s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
 		s.renderSize.width, s.renderSize.height);
 	if (v && n > 0 && n < (int)sizeof(text))
 		snprintf(text + n, sizeof(text) - n, ", camera (%.1f, %.1f, %.1f) angle %.1f pitch %d", v->x / 65536.0,
@@ -244,7 +185,7 @@ VkExtent2D RenderSize()
 {
 	if (!s.modern)
 		return { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
-	VkExtent2D size = s.fixedSize.width ? s.fixedSize : swap.extent;
+	VkExtent2D size = s.fixedSize.width ? s.fixedSize : TargetExtent();
 	if (!size.width || !size.height)
 		size = s.renderSize.width ? s.renderSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
 	const VkExtent2D max = ViewMaxSize();
@@ -257,24 +198,24 @@ VkExtent2D RenderSize()
 	return size;
 }
 
-void RecordPalettePass(VkCommandBuffer cmd, const Image &target, const PalettePush &push)
+void RecordPalettePass(Cmd cmd, const Image &target, const PalettePush &push)
 {
 	PassScope pass(cmd, "palette");
 	// The previous frame's present, composite or a readback may still read the image.
-	ImageBarrier(cmd, target.image,
+	ImageBarrier(cmd, target,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
-	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, s.palettePipeline);
+	BindPipeline(cmd, s.palettePipeline);
 	Push(cmd, push);
-	vkCmdDispatch(cmd, (push.canvasWidth + 7) / 8, RT_SCREEN_HEIGHT / 8, 1);
-	ImageBarrier(cmd, target.image,
+	Dispatch(cmd, (push.canvasWidth + 7) / 8, RT_SCREEN_HEIGHT / 8, 1);
+	ImageBarrier(cmd, target,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
 		VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
 }
 
 // Everything before present: the image present draws and the corner of it that holds the frame.
-Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *palette)
+Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 {
 	const VkDeviceAddress screenAddress = s.upload.Push(screen, kScreenPixels);
 	const VkDeviceAddress paletteAddress = s.upload.Push(palette, 256 * sizeof(uint32_t));
@@ -287,7 +228,7 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 	pp.palette = paletteAddress;
 	pp.mask = maskAddress;
 
-	if (!ctx.rayTracing)
+	if (!RayTracing())
 	{
 		// The game drew all of it, melt included.
 		pp.mask = 0;
@@ -376,56 +317,11 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 	return { &ViewComposed(), layout.size, false };
 }
 
-// The target is cleared black and the frame drawn in its middle at its shape; at 4:3 with
-// I_Blit's integer rectangle, so the bars match the GDI path pixel for pixel.
-void RecordPresentPass(VkCommandBuffer cmd, VkImageView target, VkExtent2D extent, const Shown &source)
-{
-	VkRenderingAttachmentInfo color = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
-	color.imageView = target;
-	color.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-	color.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-	color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-	color.clearValue.color = { { 0.0f, 0.0f, 0.0f, 1.0f } };
-	VkRenderingInfo rendering = { VK_STRUCTURE_TYPE_RENDERING_INFO };
-	rendering.renderArea = { { 0, 0 }, extent };
-	rendering.layerCount = 1;
-	rendering.colorAttachmentCount = 1;
-	rendering.pColorAttachments = &color;
-	vkCmdBeginRendering(cmd, &rendering);
-
-	const int sw = (int)source.size.width, sh = (int)source.size.height;
-	const int64_t aw = source.crt ? 4 : sw, ah = source.crt ? 3 : sh;
-	const int cw = (int)extent.width, ch = (int)extent.height;
-	int w = cw, h = (int)(cw * ah / aw);
-	if (cw * ah > ch * aw)
-	{
-		h = ch;
-		w = (int)(ch * aw / ah);
-	}
-	if (w > 0 && h > 0 && sw > 0 && sh > 0)
-	{
-		const int x = (cw - w) / 2, y = (ch - h) / 2;
-		const VkViewport viewport = { (float)x, (float)y, (float)w, (float)h, 0.0f, 1.0f };
-		const VkRect2D scissor = { { x, y }, { (uint32_t)w, (uint32_t)h } };
-		vkCmdSetViewport(cmd, 0, 1, &viewport);
-		vkCmdSetScissor(cmd, 0, 1, &scissor);
-		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s.presentPipeline);
-		PresentPush push = {};
-		push.srcSize = { (float)sw, (float)sh };
-		push.prescale = { (float)std::max(1, w / sw), (float)std::max(1, h / sh) };
-		push.srcTexture = source.image->textureSlot;
-		push.srcScale = { (float)sw / source.image->extent.width, (float)sh / source.image->extent.height };
-		Push(cmd, push);
-		vkCmdDraw(cmd, 3, 1, 0, 0);
-	}
-	vkCmdEndRendering(cmd);
-}
-
 // A corner of an RGBA8 image, read back to the host.
 bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rgba)
 {
 	Buffer readback;
-	VkCommandBuffer cmd = VK_NULL_HANDLE;
+	Cmd cmd = nullptr;
 	bool ok = false;
 	if (CreateBuffer(readback, (VkDeviceSize)size.width * size.height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
 			Memory::Readback, "readback.image"))
@@ -433,14 +329,10 @@ bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rg
 	if (cmd)
 	{
 		PassScope pass(cmd, "readback.image");
-		ImageBarrier(cmd, img.image,
+		ImageBarrier(cmd, img,
 			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
-		VkBufferImageCopy region = {};
-		region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		region.imageOffset = { offset.x, offset.y, 0 };
-		region.imageExtent = { size.width, size.height, 1 };
-		vkCmdCopyImageToBuffer(cmd, img.image, VK_IMAGE_LAYOUT_GENERAL, readback.buffer, 1, &region);
+		CopyImageToBuffer(cmd, img, offset, size, readback);
 		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
 			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
 		pass.End();
@@ -448,7 +340,7 @@ bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rg
 	}
 	if (ok)
 	{
-		vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
+		InvalidateBuffer(readback);
 		memcpy(rgba, readback.mapped, (size_t)size.width * size.height * 4);
 	}
 	DestroyBuffer(readback);
@@ -504,130 +396,125 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 		StatsCpu("cpu outside", std::chrono::duration<double, std::milli>(start - last).count());
 	if (!keep && s.resize)
 	{
-		const SwapStatus status = RecreateSwapchain();
-		if (status == SwapStatus::Failed)
+		const TargetStatus status = RecreateTarget();
+		if (status == TargetStatus::Failed)
 			return Fail();
-		if (status == SwapStatus::Empty)
+		if (status == TargetStatus::Empty)
 			return;
 		s.resize = false;
 	}
 
-	Frame &f = s.frames[s.frame];
 	const auto wait = std::chrono::steady_clock::now();
-	if (!WaitFence(f.fence, s.frame, "a frame"))
+	if (!WaitSlot(s.frame, "a frame"))
 		return Fail();
 	StatsCpu("cpu fence wait", Ms(wait));
 	DiagCollectChecks(s.frame);
 	if (DiagReportPath())
 		return Fail();
 
-	uint32_t index = 0;
 	if (!keep)
 	{
 		const auto acquire = std::chrono::steady_clock::now();
-		VkResult r = vkAcquireNextImageKHR(ctx.device, swap.swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
+		const TargetStatus status = AcquireTarget(s.frame);
 		StatsCpu("cpu acquire", Ms(acquire));
-		if (r == VK_ERROR_OUT_OF_DATE_KHR)
+		if (status == TargetStatus::Empty)
 		{
 			s.resize = true;
 			return;
 		}
-		if (r == VK_SUBOPTIMAL_KHR)
-			s.resize = true;	// the semaphore is signalled: present this image, rebuild after
-		else if (!Check(r, "vkAcquireNextImageKHR"))
+		if (status == TargetStatus::Resize)
+			s.resize = true;	// present this image, rebuild after
+		else if (status == TargetStatus::Failed)
 			return Fail();
 	}
-	vkResetFences(ctx.device, 1, &f.fence);
 	const auto recording = std::chrono::steady_clock::now();
 	WorldBeginFrame(s.frame);
 	s.upload.BeginFrame(s.frame);
 
-	vkResetCommandPool(ctx.device, f.pool, 0);
-	VkCommandBufferBeginInfo begin = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
-	begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	vkBeginCommandBuffer(f.cmd, &begin);
-	DiagCommandsBegin(f.cmd, s.frame, &s.upload);
-	BindGlobals(f.cmd);
-	StatsBeginFrame(f.cmd, s.frame);
-	s.shown = RecordFrame(f.cmd, screen, palette);
-	if (s.nrdTest && NrdTestRecord(f.cmd, s.frame, s.shown.image))
+	const Cmd cmd = BeginCommands(s.frame);
+	DiagCommandsBegin(cmd, s.frame, &s.upload);
+	BindGlobals(cmd);
+	StatsBeginFrame(cmd, s.frame);
+	s.shown = RecordFrame(cmd, screen, palette);
+	if (s.nrdTest && NrdTestRecord(cmd, s.frame, s.shown.image))
 		s.shown = { s.shown.image, s.shown.image->extent, true };
 
 	if (keep)
-		ViewKeepWipeFrame(f.cmd, *s.shown.image, s.shown.size, true);
+		ViewKeepWipeFrame(cmd, *s.shown.image, s.shown.size, true);
 	else
 	{
-		PassScope pass(f.cmd, "present");
-		const VkImage target = swap.images[index];
-		ImageBarrier(f.cmd, target,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-		RecordPresentPass(f.cmd, swap.views[index], swap.extent, s.shown);
-		ImageBarrier(f.cmd, target,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+		PassScope pass(cmd, "present");
+		RecordPresent(cmd, s.shown);
 	}
-	StatsMark(f.cmd, s.frame, keep ? "keep" : "present");
+	StatsMark(cmd, s.frame, keep ? "keep" : "present");
 	GpuLimits limits = {};
 	WorldLimits(limits);
 	ThingsLimits(limits);
-	limits.textureSlots = ctx.nextTextureSlot;
-	limits.imageSlots = ctx.nextImageSlot;
-	DiagCommandsEnd(f.cmd, &s.upload, &limits);
+	limits.textureSlots = TextureSlotsUsed();
+	limits.imageSlots = ImageSlotsUsed();
+	DiagCommandsEnd(cmd, &s.upload, &limits);
 	DescribeFrame(s.frame, keep);
-	if (!Check(vkEndCommandBuffer(f.cmd), "vkEndCommandBuffer"))
+	if (!EndCommands(cmd))
 		return Fail();
 	s.upload.Flush();
 	StatsCpu("cpu record", Ms(recording));
 
-	VkSemaphoreSubmitInfo wait2 = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	wait2.semaphore = f.acquired;
-	wait2.stageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
-	VkSemaphoreSubmitInfo signal = { VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO };
-	signal.semaphore = keep ? VK_NULL_HANDLE : swap.presentReady[index];
-	signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-	VkCommandBufferSubmitInfo buffer = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO };
-	buffer.commandBuffer = f.cmd;
-	VkSubmitInfo2 submit = { VK_STRUCTURE_TYPE_SUBMIT_INFO_2 };
-	submit.waitSemaphoreInfoCount = keep ? 0 : 1;
-	submit.pWaitSemaphoreInfos = &wait2;
-	submit.commandBufferInfoCount = 1;
-	submit.pCommandBufferInfos = &buffer;
-	submit.signalSemaphoreInfoCount = keep ? 0 : 1;
-	submit.pSignalSemaphoreInfos = &signal;
 	const auto queued = std::chrono::steady_clock::now();
-	if (!Check(vkQueueSubmit2(ctx.queue, 1, &submit, f.fence), "vkQueueSubmit2"))
+	if (!Submit(s.frame, cmd, !keep))
 		return Fail();
-	DiagSubmitted(s.frame, f.fence);
 	StatsCpu("cpu submit", Ms(queued));
-	WorldAfterSubmit(f.fence, palette);
+	WorldAfterSubmit(s.frame, palette);
 	s.frame = (s.frame + 1) % kFramesInFlight;
 	if (keep)
 		return;
 
-	VkPresentInfoKHR present = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-	present.waitSemaphoreCount = 1;
-	present.pWaitSemaphores = &swap.presentReady[index];
-	present.swapchainCount = 1;
-	present.pSwapchains = &swap.swapchain;
-	present.pImageIndices = &index;
 	const auto presenting = std::chrono::steady_clock::now();
-	const VkResult r = vkQueuePresentKHR(ctx.queue, &present);
+	const TargetStatus presented = Present();
 	StatsCpu("cpu present", Ms(presenting));
-	if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR)
+	if (presented == TargetStatus::Resize)
 		s.resize = true;
-	else if (!Check(r, "vkQueuePresentKHR"))
+	else if (presented == TargetStatus::Failed)
 		return Fail();
 
-	s.lastExtent = swap.extent;
+	s.lastExtent = TargetExtent();
 	StatsCpu("cpu frame", Ms(start));
 	last = std::chrono::steady_clock::now();
 	if (++s.presented == kCheckFrame && s.check)
 		RunCheck(screen, palette);
 	if (s.nrdTest)
 		NrdTestAfterFrame();
+}
+
+}
+
+namespace rt {
+
+VkRect2D PresentRect(const Shown &shown, VkExtent2D target)
+{
+	const int sw = (int)shown.size.width, sh = (int)shown.size.height;
+	const int64_t aw = shown.crt ? 4 : sw, ah = shown.crt ? 3 : sh;
+	const int cw = (int)target.width, ch = (int)target.height;
+	int w = cw, h = (int)(cw * ah / aw);
+	if (cw * ah > ch * aw)
+	{
+		h = ch;
+		w = (int)(ch * aw / ah);
+	}
+	if (w <= 0 || h <= 0 || sw <= 0 || sh <= 0)
+		return {};
+	return { { (cw - w) / 2, (ch - h) / 2 }, { (uint32_t)w, (uint32_t)h } };
+}
+
+PresentPush MakePresentPush(const Shown &shown, VkRect2D rect)
+{
+	const int sw = (int)shown.size.width, sh = (int)shown.size.height;
+	const int w = (int)rect.extent.width, h = (int)rect.extent.height;
+	PresentPush push = {};
+	push.srcSize = { (float)sw, (float)sh };
+	push.prescale = { (float)std::max(1, w / sw), (float)std::max(1, h / sh) };
+	push.srcTexture = shown.image->textureSlot;
+	push.srcScale = { (float)sw / shown.image->extent.width, (float)sh / shown.image->extent.height };
+	return push;
 }
 
 }
@@ -650,9 +537,13 @@ void RT_SetArgs(int argc, char **argv)
 	g_argv = argv;
 }
 
-int RT_LoadVulkan(void)
+int RT_LoadBackend(void)
 {
-	return LoadVulkan() ? 1 : 0;
+#ifdef RT_METAL
+	return LoadBackend() ? 2 : 0;
+#else
+	return LoadBackend() ? 1 : 0;
+#endif
 }
 
 int RT_Init(void *window, int flags)
@@ -662,32 +553,27 @@ int RT_Init(void *window, int flags)
 
 	s.compare = (flags & RT_INIT_COMPARE) != 0;
 	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
-	DebugOptions &o = ctx.options;
-	o.validation = (flags & RT_INIT_DEBUG) != 0;
-	o.gpuav = o.validation && (flags & RT_INIT_GPUAV);
-	o.printf = o.validation && (flags & RT_INIT_PRINTF);
-	o.robust = (flags & RT_INIT_ROBUST) != 0;
-	o.checks = o.checks || (flags & (RT_INIT_CHECKS | RT_INIT_DEBUG));
-	o.breadcrumbs = !(flags & RT_INIT_NOBREADCRUMBS);
-	o.shaderStats = (flags & RT_INIT_STATS) != 0;
-	bool ok = CreateInstance(flags & RT_INIT_DEBUG) && CreateSurface(window) && CreateDevice(swap.surface);
+	const bool ok = DeviceInit(window, flags);
 	// Without ray tracing the views are the software renderer's: the frame is the screen alone.
-	s.modern = s.modern && ctx.rayTracing;
-	s.compare = s.compare && ctx.rayTracing;
-	if (!ok
-		|| !ChooseSurfaceFormat(flags & RT_INIT_NOVSYNC)
-		|| !CreateBindless()
-		|| !StatsCreate((flags & RT_INIT_STATS) != 0)
+	s.modern = s.modern && RayTracing();
+	s.compare = s.compare && RayTracing();
+	if (!ok)
+	{
+		s = State();
+		return 0;
+	}
+	TargetStatus target = TargetStatus::Failed;
+	if (!StatsCreate((flags & RT_INIT_STATS) != 0)
 		|| !CreateResources()
-		|| RecreateSwapchain() == SwapStatus::Failed)
+		|| (target = RecreateTarget()) == TargetStatus::Failed)
 	{
 		Destroy();
 		return 0;
 	}
-	s.resize = !swap.swapchain;
+	s.resize = target != TargetStatus::Ok;
 	s.check = (flags & RT_INIT_CHECK) != 0;
 	s.ready = true;
-	NrdAllow(ctx.rayTracing && !(flags & RT_INIT_NONRD));
+	NrdAllow(RayTracing() && !(flags & RT_INIT_NONRD));
 	if (s.modern)
 		PathCreate(ViewMaxSize());
 	if (flags & RT_INIT_NRDTEST)
@@ -696,30 +582,21 @@ int RT_Init(void *window, int flags)
 		s.testFailed = !s.nrdTest;
 	}
 
-	const uint32_t api = ctx.properties.apiVersion;
-	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s, %s view\n", ctx.properties.deviceName,
-		ctx.driver.driverName, ctx.driver.driverInfo,
-		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api),
-		PresentModeName(swap.presentMode), !ctx.rayTracing ? "no 3D" : !s.modern ? "classic" : PathOn()
-		? "modern, path-traced" : "modern");
-	printf("RT_Init: crash diagnostics: breadcrumbs %s, device fault %s, binding reports %s, shader checks %s%s\n",
-		!o.breadcrumbs ? "off" : !ctx.bufferMarker ? "unavailable" : ctx.coherentMemory ? "on (device-coherent)" : "on",
-		ctx.deviceFault ? "on" : "unavailable", ctx.bindingReport ? "on" : "unavailable", DiagChecks() ? "on" : "off",
-		ctx.robust ? ", robustness2 on" : "");
+	DevicePrintInfo(!RayTracing() ? "no 3D" : !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
 	fflush(stdout);
 	return 1;
 }
 
 int RT_CanTrace(void)
 {
-	return s.ready && ctx.rayTracing;
+	return s.ready && RayTracing();
 }
 
 void RT_Resize(int width, int height)
 {
 	s.minimized = width <= 0 || height <= 0;
 	s.resize = true;
-	swap.windowSize = { (uint32_t)std::max(width, 0), (uint32_t)std::max(height, 0) };
+	SetWindowSize((uint32_t)std::max(width, 0), (uint32_t)std::max(height, 0));
 }
 
 void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
@@ -731,9 +608,9 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 
 void RT_WipeStart(void)
 {
-	if (!s.ready || s.failed || !s.shown.image || !ctx.rayTracing)
+	if (!s.ready || s.failed || !s.shown.image || !RayTracing())
 		return;
-	VkCommandBuffer cmd = BeginOneShot();
+	Cmd cmd = BeginOneShot();
 	if (!cmd)
 		return Fail();
 	DiagFrameInfo(kOneShotSlot, "the melt's start frame (RT_WipeStart)");
@@ -774,53 +651,7 @@ int RT_ReadLastFrame(void *rgba, int maxbytes, int *width, int *height)
 	if (!rgba || maxbytes < 0 || (VkDeviceSize)maxbytes < bytes)
 		return 0;
 
-	// A presented image belongs to the display, so present runs again into an image of the
-	// same size and format: its inputs are as the last frame left them, so are the pixels.
-	Image target;
-	Buffer readback;
-	VkCommandBuffer cmd = VK_NULL_HANDLE;
-	if (CreateImage(target, swap.format.format, extent,
-			VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, "readback.frame")
-		&& CreateBuffer(readback, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback, "readback.frame"))
-		cmd = BeginOneShot();
-	bool ok = false;
-	if (cmd)
-	{
-		PassScope pass(cmd, "readback.frame");
-		BindGlobals(cmd);
-		ImageBarrier(cmd, s.shown.image->image,
-			VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
-			VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
-		ImageBarrier(cmd, target.image,
-			VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
-		RecordPresentPass(cmd, target.view, extent, s.shown);
-		ImageBarrier(cmd, target.image,
-			VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-			VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-			VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
-		VkBufferImageCopy region = {};
-		region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
-		region.imageExtent = { extent.width, extent.height, 1 };
-		vkCmdCopyImageToBuffer(cmd, target.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback.buffer, 1, &region);
-		GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-			VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT);
-		pass.End();
-		ok = EndOneShot(cmd);
-	}
-	if (ok)
-	{
-		vmaInvalidateAllocation(ctx.allocator, readback.allocation, 0, VK_WHOLE_SIZE);
-		uint8_t *out = (uint8_t *)rgba;
-		memcpy(out, readback.mapped, bytes);
-		if (swap.format.format == VK_FORMAT_B8G8R8A8_UNORM)
-			for (VkDeviceSize i = 0; i < bytes; i += 4)
-				std::swap(out[i], out[i + 2]);
-	}
-	DestroyBuffer(readback);
-	DestroyImage(target);
-	return ok ? (int)bytes : 0;
+	return ReadPresented(s.shown, extent, (uint8_t *)rgba) ? (int)bytes : 0;
 }
 
 int RT_ReadFrame(void *rgba, int maxbytes, int *width, int *height)
@@ -844,7 +675,7 @@ namespace
 // Mean linear luminance of the last frame recorded; the frame's palette is display-referred.
 double FrameLuminance(std::vector<uint8_t> &rgba)
 {
-	vkQueueWaitIdle(ctx.queue);
+	WaitIdle("RT_Calibrate");
 	const VkExtent2D size = s.shown.size;
 	rgba.resize((size_t)size.width * size.height * 4);
 	if (!s.shown.image || !ReadImage(*s.shown.image, { 0, 0 }, size, rgba.data()))
@@ -948,7 +779,7 @@ int RT_Active(void)
 
 void RT_LoadResources(const rt_resources_t *resources)
 {
-	if (s.ready && !s.failed && ctx.rayTracing)
+	if (s.ready && !s.failed && RayTracing())
 	{
 		WorldLoadResources(*resources);
 		PathLoadResources(*resources);
@@ -958,7 +789,7 @@ void RT_LoadResources(const rt_resources_t *resources)
 
 void RT_LoadSprites(const rt_sprites_t *sprites)
 {
-	if (s.ready && !s.failed && ctx.rayTracing)
+	if (s.ready && !s.failed && RayTracing())
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
@@ -975,7 +806,7 @@ void RT_SetLevelFrames(const int32_t *frames, int32_t count)
 
 void RT_LoadLevel(const rt_level_t *level)
 {
-	if (s.ready && !s.failed && ctx.rayTracing)
+	if (s.ready && !s.failed && RayTracing())
 	{
 		WorldLoadLevel(*level);
 		PathLevelLoaded();
@@ -984,7 +815,7 @@ void RT_LoadLevel(const rt_level_t *level)
 
 void RT_SetFrame(const rt_frame_t *frame)
 {
-	if (s.ready && !s.failed && ctx.rayTracing)
+	if (s.ready && !s.failed && RayTracing())
 		WorldSetFrame(frame);
 }
 
@@ -1006,13 +837,12 @@ void RT_SetScreen(const rt_screen_t *screen)
 
 void RT_Shutdown(void)
 {
-	if (!ctx.instance)
+	if (!DeviceReady())
 		return;
-	const bool debug = ctx.debug;
-	if (debug)
-		printf("RT_Shutdown: %u validation messages\n", ctx.messages);
+	if (DeviceMessages() >= 0)
+		printf("RT_Shutdown: %d validation messages\n", DeviceMessages());
 	// After a crash the process ends: waiting for a GPU that may never finish would hang it.
-	if (ctx.lost)
+	if (DeviceLost())
 	{
 		fflush(stdout);
 		return;

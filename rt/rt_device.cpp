@@ -5,7 +5,7 @@
 // The instance, the device with every feature the renderer will need, memory, the bindless
 // set and the helpers for pipelines, barriers and one-shot command buffers.
 
-#include "rt_local.h"
+#include "rt_vk.h"
 #include "rt_diag.h"
 
 #include <SDL3/SDL_vulkan.h>
@@ -100,7 +100,7 @@ static bool HasInstanceExtension(const char *layer, const char *name)
 
 bool CreateInstance(bool debug)
 {
-	if (!LoadVulkan())
+	if (!LoadBackend())
 		return false;
 	if (volkGetInstanceVersion() < VK_API_VERSION_1_3)
 	{
@@ -806,7 +806,7 @@ static VkShaderModule CreateModule(const unsigned char *spirv, size_t size)
 	return module;
 }
 
-VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const char *name)
+Pipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const char *name)
 {
 	const VkShaderModule module = CreateModule(spirv, size);
 	if (!module)
@@ -909,13 +909,13 @@ VkPipeline CreateGraphicsPipeline(const unsigned char *vs, size_t vsSize, const 
 	return pipeline;
 }
 
-void BindGlobals(VkCommandBuffer cmd)
+void BindGlobals(Cmd cmd)
 {
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, ctx.pipelineLayout, 0, 1, &ctx.set, 0, nullptr);
 	vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ctx.pipelineLayout, 0, 1, &ctx.set, 0, nullptr);
 }
 
-void ImageBarrier(VkCommandBuffer cmd, VkImage image,
+void ImageBarrier(Cmd cmd, const Image &image,
 	VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess, VkImageLayout oldLayout,
 	VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess, VkImageLayout newLayout)
 {
@@ -928,7 +928,7 @@ void ImageBarrier(VkCommandBuffer cmd, VkImage image,
 	barrier.newLayout = newLayout;
 	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barrier.image = image;
+	barrier.image = image.image;
 	barrier.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
 	VkDependencyInfo dependency = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
 	dependency.imageMemoryBarrierCount = 1;
@@ -936,7 +936,7 @@ void ImageBarrier(VkCommandBuffer cmd, VkImage image,
 	vkCmdPipelineBarrier2(cmd, &dependency);
 }
 
-void GlobalBarrier(VkCommandBuffer cmd,
+void GlobalBarrier(Cmd cmd,
 	VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
 	VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess)
 {

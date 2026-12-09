@@ -333,7 +333,7 @@ bool UploadTable(Buffer &b, const void *data, size_t bytes, const char *name)
 	if (!CreateBuffer(b, std::max<size_t>(bytes, 16), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload, name))
 		return false;
 	memcpy(b.mapped, data, bytes);
-	vmaFlushAllocation(ctx.allocator, b.allocation, 0, VK_WHOLE_SIZE);
+	FlushBuffer(b);
 	return true;
 }
 

@@ -53,7 +53,7 @@ struct PathFrame
 };
 
 // Records the passes; false leaves dst as it was.
-bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &frame);
+bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &frame);
 
 // -rtcalib: the next frames in classic lighting (view_cs), path traced with every -rtref
 // sample, or as usual.
