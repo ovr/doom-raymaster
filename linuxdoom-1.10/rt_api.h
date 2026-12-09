@@ -75,10 +75,11 @@ enum
     RT_SHOW_DIRECT,	// direct light alone, denoised
     RT_SHOW_BOUNCE,	// the bounce alone, denoised
     RT_SHOW_ALBEDO,	// the texels' colour, unlit
-    RT_SHOW_NORMALS,	// world normals as colour
+    RT_SHOW_NORMALS,	// world normals as colour, the relief's where it has one
     RT_SHOW_SHADOW,	// shadow rays: warm where the picked light is seen, blue where blocked
     RT_SHOW_PICKS,	// how many lights a pixel picks from, a heat map
     RT_SHOW_AO,		// the fill's occlusion
+    RT_SHOW_RELIEF,	// the relief: its normals lit from the upper left, times its cavities
     RT_SHOW_COUNT
 };
 

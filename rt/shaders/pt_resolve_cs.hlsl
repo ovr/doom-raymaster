@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// The lit view: albedo x (k_f F x occlusion + path light) or a seen lamp, through PBR Neutral's
+// The lit view: albedo x (k_f F x occlusion x cavity + path light) or a seen lamp, through PBR Neutral's
 // shoulder to display space; then id's sky, weapon, fuzz and flashes. P.show swaps in one part of
 // it (RT_SHOW_*); in the split view the pixels left of the divider keep view_cs's lighting.
 
@@ -109,14 +109,21 @@ float3 Lit(int2 p, out bool sky)
 	if ((s.flags & PT_G_HIT) == 0)
 		return 0;
 	if (sky)
-		return P.show == PT_SHOW_NORMALS ? float3(0, 0, 0) : Color(s.texel);
+		return P.show == PT_SHOW_NORMALS || P.show == PT_SHOW_RELIEF ? float3(0, 0, 0) : Color(s.texel);
 
 	const float3 albedo = Linear(s.texel);
 	const float grey = pow(Luminance(albedo), 1.0 / 2.2);
+	float height;
+	const float3 ns = LoadShading(p, s, height);
 	if (P.show == PT_SHOW_ALBEDO)
 		return pow(albedo, 1.0 / 2.2);
 	if (P.show == PT_SHOW_NORMALS)
-		return s.normal * 0.5 + 0.5;
+		return ns * 0.5 + 0.5;
+	if (P.show == PT_SHOW_RELIEF)
+	{
+		const float3 l = normalize(d.camera.up - 0.6 * d.camera.right - 0.5 * d.camera.forward);
+		return (height * (0.2 + 0.8 * saturate(dot(ns, l)))).xxx;
+	}
 	if (P.show == PT_SHOW_PICKS)
 	{
 		// The share of light picks that face the pixel within PT_PICK_NEAR: blue none, red all.
@@ -132,7 +139,9 @@ float3 Lit(int2 p, out bool sky)
 	if (v.fixedcolormap > 0 && v.fixedcolormap < 32)
 		level = pow((32.0 - (float)v.fixedcolormap) / 32.0, 2.2);
 	const bool fill = P.show != PT_SHOW_PATH && P.show != PT_SHOW_DIRECT && P.show != PT_SHOW_BOUNCE;
-	float3 lighting = fill ? (P.fill * level * occlusion).xxx : float3(0, 0, 0);
+	// The fill has no direction, so only the cavities show the relief in it: a small occlusion.
+	const float cavity = lerp(1.0, height, PT_RELIEF_CAVITY);
+	float3 lighting = fill ? (P.fill * level * occlusion * cavity).xxx : float3(0, 0, 0);
 	// The bounce alone is faint: shown four times as bright.
 	if (P.show != PT_SHOW_FILL)
 		lighting += max(PathLight(p, s), 0.0) * (P.show == PT_SHOW_BOUNCE ? 4.0 : 1.0);

@@ -109,6 +109,44 @@ Surface LoadSurfaceAt(uint64_t gbuffer, int2 p)
 	return DecodeSurface(RT_LOAD(uint4, PixelAddress(gbuffer, p, 16u)));
 }
 
+// The relief beside the G-buffer: its normal octahedral in 12:12 bits, its cavity (WorldHit's
+// height) in the top 8. Light takes the relief's normal; ray origins and ReLAX's depth tests
+// keep the surface's.
+#define PT_NO_RELIEF	0xffffffffu	// the G-buffer's normal as it is: no relief, no rounding
+
+void StoreShading(int2 p, float3 n, float3 ng, float height)
+{
+	uint packed = PT_NO_RELIEF;
+	if (any(n != ng) || height < 1.0)
+	{
+		n /= abs(n.x) + abs(n.y) + abs(n.z);
+		float2 e = n.z >= 0.0 ? n.xy : (1.0 - abs(n.yx)) * float2(n.x >= 0.0 ? 1.0 : -1.0, n.y >= 0.0 ? 1.0 : -1.0);
+		const int2 q = int2(round(clamp(e, -1.0, 1.0) * 2047.0));
+		packed = ((uint)q.x & 0xfffu) | (((uint)q.y & 0xfffu) << 12) | ((uint)round(saturate(height) * 254.0) << 24);
+	}
+	RT_STORE(uint, PixelAddress(P.shading, p, 4u), packed);
+}
+
+// The relief's normal at p and its cavity; s's normal and 1 where it has none.
+float3 LoadShading(int2 p, Surface s, out float height)
+{
+	height = 1.0;
+	if (P.shading == 0)
+		return s.normal;
+	const uint packed = RT_LOAD(uint, PixelAddress(P.shading, p, 4u));
+	if (packed == PT_NO_RELIEF)
+		return s.normal;
+	height = (float)(packed >> 24) / 254.0;
+	const float2 e = float2((float)((int)(packed << 20) >> 20), (float)((int)(packed << 8) >> 20)) / 2047.0;
+	float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+	const float t = saturate(-n.z);
+	n.x += n.x >= 0.0 ? -t : t;
+	n.y += n.y >= 0.0 ? -t : t;
+	n = normalize(n);
+	// A relief normal never turns away from the side the surface shows.
+	return dot(n, s.normal) > 0.05 ? n : s.normal;
+}
+
 // The point the G-buffer's pixel shows, from its viewZ along the camera ray.
 float3 SurfacePosition(int2 p, float viewZ)
 {
@@ -474,8 +512,9 @@ float DirectPdf(float3 radiance, float cosX, float normalisation)
 
 // Direct light at x by RIS over count candidates from x's grid cell and one shadow ray, over pi;
 // normalisation (the RIS target's integral) is for MIS with the bounce. visible: 1 lit, 0 blocked,
-// -1 no pick; near: the share of picks within PT_PICK_NEAR (PT_SIGNAL_PICKS only).
-float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count, bool mis, inout uint rng,
+// -1 no pick; near: the share of picks within PT_PICK_NEAR (PT_SIGNAL_PICKS only). ng: the
+// surface's normal, which the shadow ray leaves by and no light behind reaches; n: the relief's.
+float3 DirectLight(float3 x, float3 ng, float3 n, bool twoSided, uint selfThing, uint count, bool mis, inout uint rng,
 	out float normalisation, out float visible, out float near)
 {
 	normalisation = 0;
@@ -511,6 +550,8 @@ float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count
 		float cosX = dot(n, w);
 		if (twoSided)
 			cosX = abs(cosX);
+		else if (dot(ng, w) <= 0.0)
+			continue;
 		const float target = Luminance(s.radiance) * max(cosX, 0.0);
 		if (target <= 0.0 || s.pdf <= 0.0)
 			continue;
@@ -528,7 +569,7 @@ float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count
 		return 0;
 
 	// Off the surface toward the light; a card is lit from either side.
-	float3 origin = x + n * (dot(n, chosenDir) >= 0.0 ? 0.25 : -0.25);
+	float3 origin = x + ng * (dot(ng, chosenDir) >= 0.0 ? 0.25 : -0.25);
 	visible = 0;
 	if (!Visible(origin, chosen.position, selfThing, chosen.thing))
 		return 0;

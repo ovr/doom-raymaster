@@ -540,7 +540,7 @@ extern boolean	gamekeydown[];
 
 static char*	rtg_shownames[RT_SHOW_COUNT] =
 {
-    "final", "raw", "path", "fill", "direct", "bounce", "albedo", "normals", "shadow", "picks", "ao"
+    "final", "raw", "path", "fill", "direct", "bounce", "albedo", "normals", "shadow", "picks", "ao", "relief"
 };
 
 static char*	rtg_showtitles[RT_SHOW_COUNT] =
@@ -552,10 +552,11 @@ static char*	rtg_showtitles[RT_SHOW_COUNT] =
     "View: direct light only",
     "View: bounce light only, four times as bright",
     "View: albedo",
-    "View: normals",
+    "View: normals, with the relief",
     "View: shadow rays, lit or blocked",
     "View: light picks near the pixel, a heat map",
     "View: fill occlusion",
+    "View: relief, its shape and cavities",
 };
 
 static rt_showcase_t	rtg_show;

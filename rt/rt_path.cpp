@@ -52,7 +52,8 @@ constexpr float kGridShare = 1.0f / kCandidates;
 static_assert(PT_SHOW_FINAL == RT_SHOW_FINAL && PT_SHOW_RAW == RT_SHOW_RAW && PT_SHOW_PATH == RT_SHOW_PATH
 	&& PT_SHOW_FILL == RT_SHOW_FILL && PT_SHOW_DIRECT == RT_SHOW_DIRECT && PT_SHOW_BOUNCE == RT_SHOW_BOUNCE
 	&& PT_SHOW_ALBEDO == RT_SHOW_ALBEDO && PT_SHOW_NORMALS == RT_SHOW_NORMALS && PT_SHOW_SHADOW == RT_SHOW_SHADOW
-	&& PT_SHOW_PICKS == RT_SHOW_PICKS && PT_SHOW_AO == RT_SHOW_AO && RT_SHOW_COUNT == 11);
+	&& PT_SHOW_PICKS == RT_SHOW_PICKS && PT_SHOW_AO == RT_SHOW_AO && PT_SHOW_RELIEF == RT_SHOW_RELIEF
+	&& RT_SHOW_COUNT == 12);
 
 struct Path
 {
@@ -64,7 +65,7 @@ struct Path
 	VkPipeline gbuffer = VK_NULL_HANDLE, light = VK_NULL_HANDLE, accum = VK_NULL_HANDLE;
 	VkPipeline resolve = VK_NULL_HANDLE, nrdPack = VK_NULL_HANDLE, ao = VK_NULL_HANDLE;
 	Image lightImage, viewZ, motion, normal, denoised, history[2], ref, aoImages[2], halfViewZ, halfMotion;
-	Buffer gbuffers[2], overlay;
+	Buffer gbuffers[2], overlay, shading;
 	uint32_t current = 0;
 	uint64_t lastSerial = ~0ull;
 	bool restart = true;
@@ -202,7 +203,8 @@ bool PathCreate(VkExtent2D maxSize)
 		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao0")
 		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao1")
 		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu, "path.gbuffer0")
-		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu, "path.overlay");
+		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu, "path.overlay")
+		&& CreateBuffer(p.shading, pixels * 4, usage, Memory::Gpu, "path.shading");
 	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	if (ok && p.nrd)
 		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
@@ -265,7 +267,7 @@ void PathDestroy()
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.normal, &p.denoised, &p.history[0], &p.history[1], &p.ref,
 			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
 			DestroyImage(*img);
-		for (Buffer *b : { &p.gbuffers[0], &p.gbuffers[1], &p.overlay })
+		for (Buffer *b : { &p.gbuffers[0], &p.gbuffers[1], &p.overlay, &p.shading })
 			DestroyBuffer(*b);
 	}
 	LightsDestroy();
@@ -385,6 +387,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.gbuffer = p.gbuffers[accumulate ? cur : 0].address;
 	pd.prevGbuffer = accumulate ? p.gbuffers[prev].address : 0;
 	pd.overlay = p.overlay.address;
+	pd.shading = p.shading.address;
 	pd.lights = lights.lights;
 	pd.entries = lights.entries;
 	pd.materialEntry = lights.materialEntry;
