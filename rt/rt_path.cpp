@@ -57,7 +57,7 @@ struct Path
 	VkExtent2D maxSize = {};
 	VkPipeline gbuffer = VK_NULL_HANDLE, light = VK_NULL_HANDLE, accum = VK_NULL_HANDLE;
 	VkPipeline resolve = VK_NULL_HANDLE, nrdPack = VK_NULL_HANDLE, ao = VK_NULL_HANDLE;
-	Image lightImage, viewZ, motion, normal, denoised, history[2], ref, aoImages[2];
+	Image lightImage, viewZ, motion, normal, denoised, history[2], ref, aoImages[2], halfViewZ, halfMotion;
 	Buffer gbuffers[2], overlay;
 	uint32_t current = 0;
 	uint64_t lastSerial = ~0ull;
@@ -190,8 +190,12 @@ bool PathCreate(VkExtent2D maxSize)
 		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
 		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu)
 		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu);
+	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	if (ok && p.nrd)
 		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize);
+	if (ok && p.nrd && p.options.denoise == RT_DENOISE_HALF)
+		ok = CreateStorage(p.halfViewZ, VK_FORMAT_R32_SFLOAT, halfSize)
+			&& CreateStorage(p.halfMotion, VK_FORMAT_R16G16_SFLOAT, halfSize);
 	if (ok && !p.nrd && !ref)
 		ok = CreateStorage(p.history[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
 			&& CreateStorage(p.history[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize)
@@ -203,7 +207,7 @@ bool PathCreate(VkExtent2D maxSize)
 	if (cmd)
 	{
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.denoised, &p.normal, &p.history[0], &p.history[1], &p.ref,
-			&p.aoImages[0], &p.aoImages[1] })
+			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
 			if (img->image)
 				ImageBarrier(cmd, img->image, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -244,7 +248,7 @@ void PathDestroy()
 			if (pipeline)
 				vkDestroyPipeline(ctx.device, pipeline, nullptr);
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.normal, &p.denoised, &p.history[0], &p.history[1], &p.ref,
-			&p.aoImages[0], &p.aoImages[1] })
+			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
 			DestroyImage(*img);
 		for (Buffer *b : { &p.gbuffers[0], &p.gbuffers[1], &p.overlay })
 			DestroyBuffer(*b);
@@ -342,6 +346,9 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	const bool refRun = p.options.refsamples > 0;
 	const bool ref = refRun && (screen.capture || p.calibration == PathCalibration::Path);
 	const bool accumulate = !refRun && !p.nrd;
+	// Half size needs NRD: the accumulation and -rtref stay at the render size.
+	const bool half = !refRun && p.nrd && p.halfViewZ.image;
+	const uint32_t lw = half ? (w + 1) / 2 : w, lh = half ? (h + 1) / 2 : h;
 	if (accumulate)
 		p.current ^= 1;
 	const uint32_t cur = p.current, prev = cur ^ 1;
@@ -398,7 +405,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.denoisingRange = 100000.0f;
 	pd.flags = (!restart && accumulate ? PT_F_HISTORY : 0u)
 		| (f.world->view && f.world->view->fixedcolormap == 32 ? PT_F_INVERSE : 0u)
-		| (ref ? PT_F_REF : 0u) | (refRun && !ref ? PT_F_RAW : 0u);
+		| (ref ? PT_F_REF : 0u) | (refRun && !ref ? PT_F_RAW : 0u) | (half ? PT_F_HALF : 0u);
 	pd.show = show;
 	pd.signal = signal;
 	pd.splitX = INT32_MIN;
@@ -423,6 +430,8 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	pd.gridWidth = lights.gridWidth;
 	pd.gridHeight = lights.gridHeight;
 	pd.gridShare = kGridShare;
+	pd.halfViewZImage = half ? p.halfViewZ.imageSlot : ~0u;
+	pd.halfMotionImage = half ? p.halfMotion.imageSlot : ~0u;
 	const VkDeviceAddress data = upload.Push(&pd, sizeof(pd));
 	if (!data)
 		return false;
@@ -448,7 +457,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	}
 	else
 	{
-		Dispatch(cmd, p.light, data, w, h);
+		Dispatch(cmd, p.light, data, lw, lh);
 		ComputeBarrier(cmd);
 	}
 	StatsMark(cmd, f.frame, "pt light");
@@ -461,12 +470,12 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	}
 	else if (p.nrd && !refRun)
 	{
-		Dispatch(cmd, p.nrdPack, data, w, h, 0, p.normal.imageSlot);
+		Dispatch(cmd, p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
 		ComputeBarrier(cmd);
 		NrdInputs in;
-		in.motion = p.motion.view;
+		in.motion = half ? p.halfMotion.view : p.motion.view;
 		in.normalRoughness = p.normal.view;
-		in.viewZ = p.viewZ.view;
+		in.viewZ = half ? p.halfViewZ.view : p.viewZ.view;
 		in.diffuse = p.lightImage.view;
 		in.output = p.denoised.view;
 		NrdSettings settings;
@@ -474,8 +483,11 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		ViewMatrix(vd.previous, settings.worldToViewPrev);
 		ClipMatrix(vd.camera, { w, h }, settings.viewToClip);
 		ClipMatrix(vd.previous, { w, h }, settings.viewToClipPrev);
-		settings.width = w;
-		settings.height = h;
+		settings.width = lw;
+		settings.height = lh;
+		// A half size texel's centre is its pixel's, half a pixel up and left of the 2x2's.
+		if (half)
+			settings.jitter[0] = settings.jitter[1] = settings.jitterPrev[0] = settings.jitterPrev[1] = -0.25f;
 		settings.frameMs = screen.frametics > 0 ? screen.frametics / 65536.0f * 1000.0f / 35.0f : 1000.0f / 35.0f;
 		settings.denoisingRange = pd.denoisingRange;
 		settings.restart = restart;

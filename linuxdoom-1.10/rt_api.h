@@ -41,7 +41,8 @@ enum
 enum
 {
     RT_DENOISE_FULL	= 0,	// NRD's defaults: 5 a-trous passes, the pre-pass blur
-    RT_DENOISE_FAST	= 1	// 3 a-trous passes, no pre-pass
+    RT_DENOISE_FAST	= 1,	// 3 a-trous passes, no pre-pass
+    RT_DENOISE_HALF	= 2	// light and NRD at half size, upsampled by depth and normal
 };
 
 typedef struct

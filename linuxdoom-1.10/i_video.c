@@ -696,8 +696,10 @@ static void I_InitPathOptions (void)
 	o.denoise = RT_DENOISE_FULL;
     else if (p && p < myargc-1 && !strcmp (myargv[p+1], "fast"))
 	o.denoise = RT_DENOISE_FAST;
+    else if (p && p < myargc-1 && !strcmp (myargv[p+1], "half"))
+	o.denoise = RT_DENOISE_HALF;
     else if (p)
-	I_Error ("I_InitGraphics: -rtdenoise full|fast");
+	I_Error ("I_InitGraphics: -rtdenoise full|fast|half");
     p = M_CheckParm ("-rtref");
     if (p && (p == myargc-1 || atoi (myargv[p+1]) < 1 || atoi (myargv[p+1]) > 65536))
 	I_Error ("I_InitGraphics: -rtref <samples, 1 to 65536>");

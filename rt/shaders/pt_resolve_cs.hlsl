@@ -8,11 +8,51 @@
 
 #include "path.hlsli"
 
+// PT_F_HALF: the light of the four half size texels around p, each standing for its 2x2's top left
+// pixel, by distance and by how alike their surfaces are; the likest of nine where none is alike
+// (a sprite's edge thinner than two pixels).
+float3 HalfLight(uint image, int2 p, Surface s)
+{
+	const int2 half = int2((P.width + 1) / 2, (P.height + 1) / 2);
+	const int2 q0 = p >> 1;
+	const float2 f = float2(p & 1) * 0.5;
+	float3 sum = 0;
+	float weight = 0, best = 1.0e30;
+	int2 bestQ = q0;
+	const float3 xs = SurfacePosition(p, s.viewZ);
+	for (int y = -1; y <= 1; y++)
+		for (int x = -1; x <= 1; x++)
+		{
+			const int2 q = clamp(q0 + int2(x, y), int2(0, 0), half - 1);
+			const Surface t = LoadSurfaceAt(P.gbuffer, q * 2);
+			if ((t.flags & PT_G_HIT) == 0 || (t.flags & PT_G_SKY) != 0)
+				continue;
+			// Off p's plane, not apart in depth: a floor far away steps a lot of depth a row.
+			const float dz = abs(dot(SurfacePosition(q * 2, t.viewZ) - xs, s.normal)) / (0.01 * s.viewZ + 2.0);
+			const float dn = 1.0 - dot(t.normal, s.normal);
+			const float unlike = dz + 8.0 * dn + (t.thing != s.thing ? 4.0 : 0.0);
+			if (unlike < best)
+			{
+				best = unlike;
+				bestQ = q;
+			}
+			if (x < 0 || y < 0)
+				continue;
+			const float bilinear = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
+			const float w = bilinear * max(1.0 - unlike, 0.0);
+			sum += g_images[image][q].rgb * w;
+			weight += w;
+		}
+	return weight > 1.0e-3 ? sum / weight : g_images[image][bestQ].rgb;
+}
+
 float3 PathLight(int2 p, Surface s)
 {
 	if ((P.flags & PT_F_REF) != 0)
 		return g_images[P.refImage][p].rgb / (float)max(P.samples, 1u);
 	const uint image = (P.flags & PT_F_RAW) != 0 || P.show == PT_SHOW_RAW ? P.lightImage : P.denoisedImage;
+	if ((P.flags & PT_F_HALF) != 0)
+		return HalfLight(image, p, s);
 	return g_images[image][p].rgb;
 }
 

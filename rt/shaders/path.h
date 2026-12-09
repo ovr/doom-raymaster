@@ -172,12 +172,15 @@ struct PathData
 	float2 gridOrigin;	// the lowest corner, map units
 	uint gridWidth, gridHeight;
 	float gridShare;	// the chance a candidate comes from the whole level's table
+	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
+	uint halfMotionImage;
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid
 #define PT_F_INVERSE		2u	// invulnerability: inverted grey, sky excepted
 #define PT_F_REF		4u	// -rtref: the light pass adds into refImage
 #define PT_F_RAW		8u	// the resolve reads lightImage: neither NRD nor the accumulation ran
+#define PT_F_HALF		16u	// -rtdenoise half: light and NRD at half size, from each 2x2's top left
 
 // The shadow signal's colours: lit, blocked.
 #define PT_SHADOW_LIT		float3(1.0, 0.9, 0.7)

@@ -17,9 +17,13 @@
 void main(uint3 id : SV_DispatchThreadID)
 {
 	LoadPath();
-	const int2 p = int2(id.xy);
-	if (p.x >= (int)P.width || p.y >= (int)P.height)
+	// At half size a texel traces its 2x2's top left pixel, which NRD's guides also take.
+	const bool halfSize = (P.flags & PT_F_HALF) != 0;
+	const int2 o = int2(id.xy);
+	if (halfSize ? o.x >= (int)(P.width + 1) / 2 || o.y >= (int)(P.height + 1) / 2
+		: o.x >= (int)P.width || o.y >= (int)P.height)
 		return;
+	const int2 p = halfSize ? o * 2 : o;
 	const Surface s = LoadSurfaceAt(P.gbuffer, p);
 	float3 direct = 0, bounce = 0;
 	float hitDistance = 0, visible = -1, near = 0;
@@ -81,5 +85,5 @@ void main(uint3 id : SV_DispatchThreadID)
 		g_images[P.refImage][p] = sum + float4(light, hitDistance);
 	}
 	else
-		g_images[P.lightImage][p] = float4(light, hitDistance);
+		g_images[P.lightImage][o] = float4(light, hitDistance);
 }
