@@ -18,7 +18,7 @@
 // $Log:$
 //
 // DESCRIPTION:
-//	System interface: time, memory, quit and errors, on Windows.
+//	System interface: time, memory, quit and errors, on SDL3.
 //
 //-----------------------------------------------------------------------------
 
@@ -27,9 +27,13 @@
 #include <string.h>
 #include <stdarg.h>
 
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
-#include <mmsystem.h>
+#ifdef _WIN32
+#include <io.h>
+#define isatty _isatty
+#define fileno _fileno
+#else
+#include <unistd.h>
+#endif
 
 #include "doomdef.h"
 #include "m_fixed.h"
@@ -42,6 +46,9 @@
 #include "d_harness.h"
 
 #include "i_system.h"
+
+// After the game's headers: SDL's stdbool.h would break doomtype.h's boolean.
+#include <SDL3/SDL.h>
 
 
 // The DOS game had 6 MB; 64-bit structs and big PWADs need more.
@@ -97,25 +104,23 @@ void I_AdvanceFrameTime (void)
 
 int64_t I_GetTimeFixed (void)
 {
-    static LARGE_INTEGER	freq;
-    static LARGE_INTEGER	base;
-    LARGE_INTEGER		now;
-    int64_t			ticks;
+    static uint64_t	freq;
+    static uint64_t	base;
+    int64_t		ticks;
 
     if (fixedfps)
 	return virtualclock * TICRATE * FRACUNIT / (1000 * (int64_t) fixedfps);
 
-    if (!freq.QuadPart)
+    if (!freq)
     {
-	QueryPerformanceFrequency (&freq);
-	QueryPerformanceCounter (&base);
+	freq = SDL_GetPerformanceFrequency ();
+	base = SDL_GetPerformanceCounter ();
     }
-    QueryPerformanceCounter (&now);
 
     // Whole seconds apart, or counter * 35 * 65536 overflows after days.
-    ticks = now.QuadPart - base.QuadPart;
-    return ticks / freq.QuadPart * TICRATE * FRACUNIT
-	+ ticks % freq.QuadPart * TICRATE * FRACUNIT / freq.QuadPart;
+    ticks = (int64_t) (SDL_GetPerformanceCounter () - base);
+    return ticks / (int64_t) freq * TICRATE * FRACUNIT
+	+ ticks % (int64_t) freq * TICRATE * FRACUNIT / (int64_t) freq;
 }
 
 int  I_GetTime (void)
@@ -128,51 +133,36 @@ void I_Sleep (int ms)
     if (fixedfps)
 	virtualclock += (int64_t) ms * fixedfps;
     else
-	Sleep (ms);
+	SDL_Delay (ms);
 }
-
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION	0x00000002
-#endif
 
 void I_LimitFrameRate (int fps)
 {
-    static HANDLE		timer;
-    static LARGE_INTEGER	freq;
-    static int64_t		next;	// counter value the next frame may start at
-    LARGE_INTEGER		now;
-    LARGE_INTEGER		due;
-    int64_t			period;
+    static uint64_t	freq;
+    static int64_t	next;	// counter value the next frame may start at
+    int64_t		now;
+    int64_t		period;
 
     if (fixedfps || fps <= 0)
     {
 	next = 0;
 	return;
     }
-    if (!timer)
-    {
-	QueryPerformanceFrequency (&freq);
-	// High resolution since Windows 10 1803; an older one gets the plain timer.
-	timer = CreateWaitableTimerExW (NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-	if (!timer)
-	    timer = CreateWaitableTimerW (NULL, TRUE, NULL);
-	if (!timer)
-	    return;
-    }
+    if (!freq)
+	freq = SDL_GetPerformanceFrequency ();
 
-    period = freq.QuadPart / fps;
-    QueryPerformanceCounter (&now);
-    if (next && now.QuadPart < next)
+    period = (int64_t) freq / fps;
+    now = (int64_t) SDL_GetPerformanceCounter ();
+    if (next && now < next)
     {
-	due.QuadPart = -((next - now.QuadPart) * 10000000 / freq.QuadPart);
-	if (due.QuadPart < 0 && SetWaitableTimer (timer, &due, 0, NULL, NULL, FALSE))
-	    WaitForSingleObject (timer, INFINITE);
+	// Sleeps most of the wait and spins the rest: a plain sleep overshoots by up to a ms.
+	SDL_DelayPrecise ((uint64_t) ((next - now) * 1000000000 / (int64_t) freq));
 	next += period;
     }
-    else if (next && now.QuadPart - next < period)
+    else if (next && now - next < period)
 	next += period;
     else
-	next = now.QuadPart + period;
+	next = now + period;
 }
 
 
@@ -182,8 +172,6 @@ void I_LimitFrameRate (int fps)
 //
 void I_Init (void)
 {
-    // Sleep(1) sleeps 1 ms, not a 15.6 ms scheduler quantum.
-    timeBeginPeriod (1);
     I_GetTime ();
     I_InitSound();
 }
@@ -199,12 +187,13 @@ void I_Quit (void)
     I_ShutdownMusic();
     M_SaveDefaults ();
     I_ShutdownGraphics();
+    SDL_Quit ();
     exit(0);
 }
 
 void I_WaitVBL(int count)
 {
-    Sleep (count * 1000 / 70);
+    SDL_Delay (count * 1000 / 70);
 }
 
 void I_BeginRead(void)
@@ -235,10 +224,7 @@ extern boolean timingdemo;
 // goes to a file or a pipe: scripts and the harness wait for the exit, not for a click.
 static boolean I_ErrorBox (void)
 {
-    DWORD	type;
-
-    type = GetFileType (GetStdHandle (STD_ERROR_HANDLE));
-    return !timingdemo && type != FILE_TYPE_DISK && type != FILE_TYPE_PIPE;
+    return !timingdemo && isatty (fileno (stderr));
 }
 
 void I_Error (char *error, ...)
@@ -263,6 +249,7 @@ void I_Error (char *error, ...)
     I_ShutdownGraphics();
 
     if (I_ErrorBox ())
-	MessageBoxA (NULL, text, "DOOM", MB_OK | MB_ICONERROR);
+	SDL_ShowSimpleMessageBox (SDL_MESSAGEBOX_ERROR, "DOOM", text, NULL);
+    SDL_Quit ();
     exit(-1);
 }

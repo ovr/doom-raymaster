@@ -11,7 +11,16 @@
 #include <string.h>
 #include <ctype.h>
 #include <math.h>
-#include <direct.h>	// not i_port.h: io.h's open and close clash with p_spec.h
+// Not i_port.h: its io.h and fcntl.h declare open and close, which clash with p_spec.h.
+#ifdef _WIN32
+#include <direct.h>
+#define mkdir(path, mode)	_mkdir (path)
+#define strcasecmp		_stricmp
+#define strdup			_strdup
+#else
+#include <sys/stat.h>
+#include <strings.h>
+#endif
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -140,10 +149,10 @@ static void MakeDir (char* path)
 	    continue;
 	*p = 0;
 	if (p[-1] != ':')
-	    _mkdir (buf);
+	    mkdir (buf, 0777);
 	*p = '/';
     }
-    _mkdir (buf);
+    mkdir (buf, 0777);
 }
 
 static void ParseCaptures (char* list)
@@ -272,7 +281,7 @@ static int KeyByName (char* name)
     int		i;
 
     for (i = 0 ; i < sizeof(keynames)/sizeof(keynames[0]) ; i++)
-	if (!_stricmp (name, keynames[i].name))
+	if (!strcasecmp (name, keynames[i].name))
 	    return keynames[i].key;
     if (strlen (name) == 1 && isprint ((unsigned char) name[0]))
 	return tolower ((unsigned char) name[0]);
@@ -379,7 +388,7 @@ static void LoadScript (char* name)
 	if (ntok <= first)
 	    I_Error ("%s:%d: no command", name, lineno);
 	for (c->argc = 0 ; first + c->argc < ntok ; c->argc++)
-	    c->argv[c->argc] = _strdup (tok[first + c->argc]);
+	    c->argv[c->argc] = strdup (tok[first + c->argc]);
 	CheckCommand (c);
 	scriptlength++;
     }

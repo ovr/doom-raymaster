@@ -8,6 +8,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strcasecmp	_stricmp
+#else
+#include <strings.h>
+#endif
 
 #include "doomdef.h"
 #include "doomstat.h"
@@ -578,7 +583,7 @@ static int RTG_ShowByName (char* name)
     int		i;
 
     for (i = 0 ; i < RT_SHOW_COUNT ; i++)
-	if (!_stricmp (name, rtg_shownames[i]))
+	if (!strcasecmp (name, rtg_shownames[i]))
 	    return i;
     return -1;
 }

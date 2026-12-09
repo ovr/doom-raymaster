@@ -5,11 +5,12 @@
 cmake_minimum_required(VERSION 3.20)
 project(doom C CXX)
 
-if(NOT WIN32)
-	message(FATAL_ERROR "This build is for Windows; linuxdoom-1.10/Makefile was the X11 one")
+if(NOT WIN32 AND NOT APPLE)
+	message(FATAL_ERROR "This build is for Windows and macOS; linuxdoom-1.10/Makefile was the X11 one")
 endif()
 
 option(DOOM_RT "Vulkan renderer" ON)
+option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
 
 # NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there.
 set(DOOM_NRD_DEFAULT OFF)
@@ -93,21 +94,41 @@ add_executable(doom
 
 target_include_directories(doom PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
 
-target_compile_definitions(doom PRIVATE
-	_CRT_SECURE_NO_WARNINGS
-	_CRT_NONSTDC_NO_WARNINGS
-	_WINSOCK_DEPRECATED_NO_WARNINGS
-)
+if(WIN32)
+	target_compile_definitions(doom PRIVATE
+		_CRT_SECURE_NO_WARNINGS
+		_CRT_NONSTDC_NO_WARNINGS
+		_WINSOCK_DEPRECATED_NO_WARNINGS
+	)
+endif()
 
+# info.c fills the state table's action union with handlers of every
+# signature: hundreds of warnings of one harmless kind would bury the rest.
 if(MSVC)
 	target_compile_options(doom PRIVATE /W3 /MP)
-	# info.c fills the state table's action union with handlers of every
-	# signature: 448 warnings of one harmless kind would bury the rest.
 	set_source_files_properties(${GAME_DIR}/info.c PROPERTIES COMPILE_OPTIONS /wd4113)
+else()
+	set_source_files_properties(${GAME_DIR}/info.c PROPERTIES COMPILE_OPTIONS
+		-Wno-incompatible-function-pointer-types)
+endif()
+
+# SDL3: the window, input, sound and timing. Static from the submodule, so a build needs nothing
+# installed; DOOM_SYSTEM_SDL takes an installed one (Homebrew's, say).
+if(DOOM_SYSTEM_SDL)
+	find_package(SDL3 REQUIRED CONFIG)
+else()
+	set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+	set(SDL_STATIC ON CACHE BOOL "" FORCE)
+	set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+	set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+	add_subdirectory(third_party/SDL EXCLUDE_FROM_ALL)
 endif()
 
 # A console program: the startup log and errors go to the terminal.
-target_link_libraries(doom PRIVATE user32 gdi32 winmm ws2_32)
+target_link_libraries(doom PRIVATE SDL3::SDL3)
+if(WIN32)
+	target_link_libraries(doom PRIVATE ws2_32)
+endif()
 
 if(DOOM_RT)
 	add_subdirectory(rt)

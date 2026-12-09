@@ -690,7 +690,6 @@ void IdentifyVersion (void)
     char*	plutoniawad;
     char*	tntwad;
 
-    char *home;
     char *doomwaddir;
     int p;
 
@@ -727,16 +726,8 @@ void IdentifyVersion (void)
     doom2fwad = malloc(strlen(doomwaddir)+1+10+1);
     sprintf(doom2fwad, "%s/doom2f.wad", doomwaddir);
 
-#ifdef _WIN32
     // As on DOS: the config sits in the current directory, by the savegames.
-    home = NULL;
     strcpy (basedefault, "default.cfg");
-#else
-    home = getenv("HOME");
-    if (!home)
-      I_Error("Please set $HOME to your home directory");
-    sprintf(basedefault, "%s/.doomrc", home);
-#endif
 
     p = M_CheckParm ("-iwad");
     if (p && p < myargc-1)

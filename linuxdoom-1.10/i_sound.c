@@ -18,11 +18,11 @@
 // $Log:$
 //
 // DESCRIPTION:
-//	System interface for sound: the id mixer, played through waveOut.
+//	System interface for sound: the id mixer, played through SDL3.
 //
 //	The game thread starts, moves and stops sounds in the channels;
-//	an audio thread mixes them into a short queue of waveOut buffers
-//	whenever the device hands one back. One lock guards the channels.
+//	SDL's audio thread mixes them whenever its stream runs low, and
+//	resamples them to the device. One lock guards the channels.
 //
 //-----------------------------------------------------------------------------
 
@@ -31,9 +31,10 @@
 #include <string.h>
 #include <math.h>
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <mmsystem.h>
+#endif
 
 #include "z_zone.h"
 
@@ -46,6 +47,9 @@
 #include "doomdef.h"
 #include "doomstat.h"
 
+// After the game's headers: SDL's stdbool.h would break doomtype.h's boolean.
+#include <SDL3/SDL.h>
+
 
 // Sound effects are padded to whole SAMPLECOUNT blocks.
 #define SAMPLECOUNT		512
@@ -53,8 +57,7 @@
 
 #define SAMPLERATE		11025	// Hz
 
-// The waveOut queue: OUT_BUFFERS of OUT_FRAMES stereo frames, 23 ms each.
-#define OUT_BUFFERS		4
+// The mixer's chunk: SDL asks for some bytes, they are mixed this many frames at a time.
 #define OUT_FRAMES		256
 
 // The actual lengths of all sound effects.
@@ -98,21 +101,16 @@ int*		channelleftvol_lookup[NUM_CHANNELS];
 int*		channelrightvol_lookup[NUM_CHANNELS];
 
 
-static HWAVEOUT		out_device;
-static WAVEHDR		out_headers[OUT_BUFFERS];
-static short		out_samples[OUT_BUFFERS][OUT_FRAMES*2];
-static int		out_next;
-static HANDLE		out_event;
-static HANDLE		out_thread;
-static volatile LONG	out_quit;
+static SDL_AudioStream*	out_stream;
 
-static CRITICAL_SECTION	sound_lock;
+static SDL_Mutex*	sound_lock;
 static boolean		sound_ready;
 
 // For the shutdown log: buffers mixed, and how many carried any sound.
 static int		mixed_buffers;
 static int		audible_buffers;
 
+#ifdef _WIN32
 // -soundpipe <name>: the mix as raw s16le stereo into \\.\pipe\<name> for a recorder.
 // A thread of its own writes it, so a slow reader drops whole buffers, never stalls the mix.
 #define PIPE_RING		256
@@ -123,7 +121,9 @@ static short		pipe_ring[PIPE_RING][OUT_FRAMES*2];
 static volatile LONG	pipe_head;
 static volatile LONG	pipe_tail;
 static volatile LONG	pipe_connected;
+static volatile LONG	pipe_quit;
 static int		pipe_dropped;
+#endif
 
 
 
@@ -430,9 +430,9 @@ I_StartSound
     if (!sound_ready)
 	return 0;
 
-    EnterCriticalSection (&sound_lock);
+    SDL_LockMutex (sound_lock);
     handle = addsfx( id, vol, steptable[pitch], sep );
-    LeaveCriticalSection (&sound_lock);
+    SDL_UnlockMutex (sound_lock);
 
     return handle;
 }
@@ -446,11 +446,11 @@ void I_StopSound (int handle)
     if (!sound_ready)
 	return;
 
-    EnterCriticalSection (&sound_lock);
+    SDL_LockMutex (sound_lock);
     slot = findchannel (handle);
     if (slot >= 0)
 	channels[slot] = 0;
-    LeaveCriticalSection (&sound_lock);
+    SDL_UnlockMutex (sound_lock);
 }
 
 
@@ -461,9 +461,9 @@ int I_SoundIsPlaying(int handle)
     if (!sound_ready)
 	return 0;
 
-    EnterCriticalSection (&sound_lock);
+    SDL_LockMutex (sound_lock);
     slot = findchannel (handle);
-    LeaveCriticalSection (&sound_lock);
+    SDL_UnlockMutex (sound_lock);
 
     return slot >= 0;
 }
@@ -574,7 +574,8 @@ static void I_MixSound (signed short* out, int frames)
 }
 
 
-// The sound thread's side: a copy of the buffer just mixed, if a reader is there.
+#ifdef _WIN32
+// The audio thread's side: a copy of the chunk just mixed, if a reader is there.
 static void I_PipePush (const short* samples)
 {
     LONG	head = pipe_head;
@@ -596,7 +597,7 @@ static DWORD WINAPI I_PipeThread (LPVOID unused)
 {
     DWORD	written;
 
-    while (!out_quit)
+    while (!pipe_quit)
     {
 	if (!ConnectNamedPipe (pipe_handle, NULL) && GetLastError () != ERROR_PIPE_CONNECTED)
 	{
@@ -607,7 +608,7 @@ static DWORD WINAPI I_PipeThread (LPVOID unused)
 	}
 	InterlockedExchange (&pipe_tail, pipe_head);
 	InterlockedExchange (&pipe_connected, 1);
-	while (!out_quit)
+	while (!pipe_quit)
 	{
 	    if (pipe_tail == pipe_head)
 	    {
@@ -640,16 +641,19 @@ static void I_StartPipe (void)
 	fprintf (stderr, "I_InitSound: can't make %s (%lu)\n", name, GetLastError ());
 	return;
     }
+    pipe_quit = 0;
     pipe_event = CreateEvent (NULL, FALSE, FALSE, NULL);
     pipe_thread = CreateThread (NULL, 0, I_PipeThread, NULL, 0, NULL);
     fprintf (stderr, "I_InitSound: the mix also goes to %s (s16le, %d Hz, stereo)\n", name, SAMPLERATE);
 }
 
+// After the audio stream is gone: nothing pushes any more.
 static void I_StopPipe (void)
 {
     if (pipe_handle == INVALID_HANDLE_VALUE)
 	return;
-    // out_quit is set: wake the thread from a wait for a reader or a blocked write.
+    // Wake the thread from a wait for a reader or a blocked write.
+    InterlockedExchange (&pipe_quit, 1);
     SetEvent (pipe_event);
     CancelSynchronousIo (pipe_thread);
     if (WaitForSingleObject (pipe_thread, 1000) != WAIT_OBJECT_0)
@@ -661,34 +665,35 @@ static void I_StopPipe (void)
     if (pipe_dropped)
 	printf ("I_ShutdownSound: the sound pipe dropped %d buffers\n", pipe_dropped);
 }
-
-// Refills every buffer the device has handed back, oldest first.
-static DWORD WINAPI I_SoundThread (LPVOID unused)
+#else
+static void I_StartPipe (void)
 {
-    WAVEHDR*	header;
+    if (M_CheckParm ("-soundpipe"))
+	fprintf (stderr, "I_InitSound: -soundpipe is Windows only\n");
+}
 
-    while (!out_quit)
+static void I_StopPipe (void)
+{
+}
+#endif
+
+// SDL's audio thread: mixes what the stream needs, in chunks.
+static void SDLCALL I_SoundCallback (void* unused, SDL_AudioStream* stream, int additional, int total)
+{
+    static short	samples[OUT_FRAMES*2];
+    int			frames;
+
+    for (frames = additional / (int) sizeof(samples[0]) / 2 ; frames > 0 ; frames -= OUT_FRAMES)
     {
-	WaitForSingleObject (out_event, INFINITE);
-
-	for (;;)
-	{
-	    header = &out_headers[out_next];
-	    if (!(header->dwFlags & WHDR_DONE) || out_quit)
-		break;
-	    header->dwFlags &= ~WHDR_DONE;
-
-	    EnterCriticalSection (&sound_lock);
-	    I_MixSound (out_samples[out_next], OUT_FRAMES);
-	    LeaveCriticalSection (&sound_lock);
-
-	    if (pipe_handle != INVALID_HANDLE_VALUE)
-		I_PipePush (out_samples[out_next]);
-	    waveOutWrite (out_device, header, sizeof(*header));
-	    out_next = (out_next + 1) % OUT_BUFFERS;
-	}
+	SDL_LockMutex (sound_lock);
+	I_MixSound (samples, OUT_FRAMES);
+	SDL_UnlockMutex (sound_lock);
+#ifdef _WIN32
+	if (pipe_handle != INVALID_HANDLE_VALUE)
+	    I_PipePush (samples);
+#endif
+	SDL_PutAudioStreamData (stream, samples, sizeof(samples));
     }
-    return 0;
 }
 
 
@@ -716,14 +721,14 @@ I_UpdateSoundParams
     if (!sound_ready)
 	return;
 
-    EnterCriticalSection (&sound_lock);
+    SDL_LockMutex (sound_lock);
     slot = findchannel (handle);
     if (slot >= 0)
     {
 	setchannelvolume (slot, vol, sep);
 	channelstep[slot] = steptable[pitch];
     }
-    LeaveCriticalSection (&sound_lock);
+    SDL_UnlockMutex (sound_lock);
 }
 
 
@@ -731,24 +736,16 @@ I_UpdateSoundParams
 
 void I_ShutdownSound(void)
 {
-    int		i;
-
     if (!sound_ready)
 	return;
     sound_ready = false;
 
-    InterlockedExchange (&out_quit, 1);
-    SetEvent (out_event);
-    WaitForSingleObject (out_thread, INFINITE);
-    CloseHandle (out_thread);
+    // Stops the audio thread before the lock goes.
+    SDL_DestroyAudioStream (out_stream);
+    out_stream = NULL;
     I_StopPipe ();
-
-    waveOutReset (out_device);
-    for (i=0 ; i<OUT_BUFFERS ; i++)
-	waveOutUnprepareHeader (out_device, &out_headers[i], sizeof(out_headers[i]));
-    waveOutClose (out_device);
-    CloseHandle (out_event);
-    DeleteCriticalSection (&sound_lock);
+    SDL_DestroyMutex (sound_lock);
+    SDL_QuitSubSystem (SDL_INIT_AUDIO);
 
     printf ("I_ShutdownSound: mixed %d buffers, %d with sound\n",
 	    mixed_buffers, audible_buffers);
@@ -760,8 +757,7 @@ void I_ShutdownSound(void)
 void
 I_InitSound()
 {
-    WAVEFORMATEX	format;
-    MMRESULT		rc;
+    SDL_AudioSpec	spec;
     int			i;
 
     // Initialize external data (all sounds) at start, keep static.
@@ -792,45 +788,30 @@ I_InitSound()
 	return;
     }
 
-    memset (&format, 0, sizeof(format));
-    format.wFormatTag = WAVE_FORMAT_PCM;
-    format.nChannels = 2;
-    format.nSamplesPerSec = SAMPLERATE;
-    format.wBitsPerSample = 16;
-    format.nBlockAlign = format.nChannels * format.wBitsPerSample / 8;
-    format.nAvgBytesPerSec = format.nSamplesPerSec * format.nBlockAlign;
-
-    out_event = CreateEvent (NULL, FALSE, FALSE, NULL);
-    rc = waveOutOpen (&out_device, WAVE_MAPPER, &format,
-		      (DWORD_PTR) out_event, 0, CALLBACK_EVENT);
-    if (rc != MMSYSERR_NOERROR)
+    if (!SDL_InitSubSystem (SDL_INIT_AUDIO))
     {
-	fprintf (stderr, "I_InitSound: no audio device (waveOutOpen %u), no sound effects\n", rc);
-	CloseHandle (out_event);
+	fprintf (stderr, "I_InitSound: no audio (%s), no sound effects\n", SDL_GetError ());
 	return;
     }
-
-    // The thread fills all buffers first: they start out as done.
-    for (i=0 ; i<OUT_BUFFERS ; i++)
+    spec.format = SDL_AUDIO_S16;
+    spec.channels = 2;
+    spec.freq = SAMPLERATE;
+    sound_lock = SDL_CreateMutex ();
+    out_stream = SDL_OpenAudioDeviceStream (SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
+					    I_SoundCallback, NULL);
+    if (!out_stream)
     {
-	memset (&out_headers[i], 0, sizeof(out_headers[i]));
-	out_headers[i].lpData = (LPSTR) out_samples[i];
-	out_headers[i].dwBufferLength = sizeof(out_samples[i]);
-	waveOutPrepareHeader (out_device, &out_headers[i], sizeof(out_headers[i]));
-	out_headers[i].dwFlags |= WHDR_DONE;
+	fprintf (stderr, "I_InitSound: no audio device (%s), no sound effects\n", SDL_GetError ());
+	SDL_DestroyMutex (sound_lock);
+	SDL_QuitSubSystem (SDL_INIT_AUDIO);
+	return;
     }
-
-    InitializeCriticalSection (&sound_lock);
-    out_quit = 0;
-    out_next = 0;
-    I_StartPipe ();
-    out_thread = CreateThread (NULL, 0, I_SoundThread, NULL, 0, NULL);
-    SetThreadPriority (out_thread, THREAD_PRIORITY_ABOVE_NORMAL);
     sound_ready = true;
-    SetEvent (out_event);
+    I_StartPipe ();
+    SDL_ResumeAudioStreamDevice (out_stream);
 
-    fprintf(stderr, "I_InitSound: %d Hz stereo, %d buffers of %d frames\n",
-	    SAMPLERATE, OUT_BUFFERS, OUT_FRAMES);
+    fprintf(stderr, "I_InitSound: %d Hz stereo, mixed %d frames at a time, through %s\n",
+	    SAMPLERATE, OUT_FRAMES, SDL_GetCurrentAudioDriver ());
 }
 
 
