@@ -210,6 +210,7 @@ struct WorldHit
 // reads in classic light too.
 #define RELIEF_CAVITY_MAPS	2.0
 #define RELIEF_CAVITY_DEPTH	4.0
+#define RELIEF_HALVINGS		5
 
 float3 Facing(float3 n, RayDesc ray)
 {
@@ -239,8 +240,9 @@ bool Relief(uint material, RayDesc ray, float t, float3 T, float3 B, float3 n, i
 	const float into = -dot(dir, n);
 	if (depth < 0.05 || into <= 0.0)
 		return false;
-	// The texels the ray crosses from the top of the relief to its bottom; grazing angles are cut.
-	const float2 shift = float2(dot(dir, T), dot(dir, B)) / max(into, 0.25) * depth;
+	// The texels the ray crosses from the top of the relief to its bottom; grazing angles are cut
+	// at 2.5 depths: DOOM's details are a few texels, and shifted further they melt into waves.
+	const float2 shift = float2(dot(dir, T), dot(dir, B)) / max(into, 0.4) * depth;
 	const uint steps = (uint)lerp(24.0, 8.0, into);
 	const float layer = 1.0 / (float)steps;
 	float dPrev = 0.0, hPrev = ReliefHeight(r, uv), dCur = 0.0, hCur = hPrev;
@@ -251,7 +253,23 @@ bool Relief(uint material, RayDesc ray, float t, float3 T, float3 B, float3 n, i
 		dCur += layer;
 		hCur = ReliefHeight(r, uv + shift * dCur);
 	}
-	// Between the last two steps, where the ray's depth meets the heights'.
+	// Halving between the last two steps first (the last layer is the bottom, so they straddle the
+	// heights): a straight line between layers a slope apart cut saw teeth along the rims.
+	[unroll] for (uint j = 0; j < RELIEF_HALVINGS; j++)
+	{
+		const float dMid = 0.5 * (dPrev + dCur), hMid = ReliefHeight(r, uv + shift * dMid);
+		if (dMid >= 1.0 - hMid)
+		{
+			dCur = dMid;
+			hCur = hMid;
+		}
+		else
+		{
+			dPrev = dMid;
+			hPrev = hMid;
+		}
+	}
+	// Then where the ray's depth meets the heights', on the line between the two.
 	const float a = dPrev - (1.0 - hPrev), b = dCur - (1.0 - hCur);
 	const float dHit = b > a ? lerp(dPrev, dCur, saturate(a / (a - b))) : dCur;
 	uv += shift * dHit;

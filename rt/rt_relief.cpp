@@ -30,6 +30,7 @@ constexpr float kLow = 0.02f, kHigh = 0.98f;	// the percentiles that span the de
 constexpr float kBottom = 0.1f, kTop = 0.6f;
 constexpr int kMeanRadius = 4;		// two box passes: about 17 texels across
 constexpr float kMeanShare = 0.85f;
+constexpr int kBlurs = 2;		// a third changed nothing the eye sees
 
 struct Rule
 {
@@ -162,8 +163,11 @@ void Heights(const uint8_t *indices, uint32_t w, uint32_t h, const float luma[25
 	std::vector<float> l((size_t)w * h), b, mean;
 	for (size_t i = 0; i < l.size(); i++)
 		l[i] = luma[indices[i]];
-	Blur(l, w, h, b);
-	Blur(b, w, h, l);
+	for (int i = 0; i < kBlurs; i++)
+	{
+		Blur(l, w, h, b);
+		l.swap(b);
+	}
 	BoxMean(l, w, h, kMeanRadius, b);
 	BoxMean(b, w, h, kMeanRadius, mean);
 	for (size_t i = 0; i < l.size(); i++)

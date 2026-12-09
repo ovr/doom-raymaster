@@ -25,6 +25,9 @@ wall FIREBLU* 0
 wall FIRELAV* 0
 wall FIREMAG* 0
 wall FIREWAL* 0
+# Tech panels and computers: fine light and dark that is paint, not shape; at full depth it melted.
+wall TEKWALL* 0.5
+wall COMP*    0.5
 # The sky is never a surface, but a map may paint it on one.
 flat F_SKY*   0
 wall SKY*     0
