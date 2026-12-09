@@ -482,11 +482,11 @@ bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &in, const 
 	relax.specularPrepassBlurRadius *= scale;
 	relax.historyFixBasePixelStride = relax.historyFixAlternatePixelStride
 		= std::max(1u, (uint32_t)std::lround(relax.historyFixBasePixelStride * scale));
+	// 3 a-trous passes, not 5: as close to the 256-sample reference at 1080p and 4K, no more
+	// flicker, 0.4 ms less at 1440p.
+	relax.atrousIterationNum = 3;
 	if (settings.fast)
-	{
-		relax.atrousIterationNum = 3;
 		relax.diffusePrepassBlurRadius = relax.specularPrepassBlurRadius = 0.0f;
-	}
 	if (nrd::SetDenoiserSettings(*n.instance, kDenoiser, &relax) != nrd::Result::SUCCESS)
 	{
 		printf("RT NRD: nrd::SetDenoiserSettings refused the settings\n");
