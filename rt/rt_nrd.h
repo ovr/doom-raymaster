@@ -48,6 +48,7 @@ struct NrdSettings
 	float frameMs = 1000.0f / 35.0f;	// since the last frame: the history holds half a second
 	float denoisingRange = 100000.0f;	// world units
 	bool restart = false;			// a camera cut or a new level: the history starts again
+	bool fast = false;			// fewer a-trous passes and no prepass blur: cheaper, a little noisier
 };
 
 #ifdef DOOM_NRD

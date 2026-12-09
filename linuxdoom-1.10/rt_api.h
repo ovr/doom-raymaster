@@ -37,16 +37,58 @@ enum
     RT_LIGHT_PATH	= 1	// path traced: emitters, sky, shadows, a bounce, over a fill from the sector light
 };
 
+// How the path tracer's denoiser trades time for quality (-rtdenoise).
+enum
+{
+    RT_DENOISE_FULL	= 0,	// NRD's defaults: 5 a-trous passes, the pre-pass blur
+    RT_DENOISE_FAST	= 1	// 3 a-trous passes, no pre-pass
+};
+
 typedef struct
 {
-    int32_t	lighting;	// RT_LIGHT_*
+    int32_t	lighting;	// RT_LIGHT_* at start; RT_SetShowcase switches it live
     int32_t	refsamples;	// -rtref N: no denoiser; frames the harness captures take N samples a pixel
     const char	*lightsfile;	// -rtlights: a table read instead of the built-in rt/data/lights.txt; NULL
     float	fill, emit, sky;	// -rtfill, -rtemit, -rtsky: k_f, the emitters' and the sky's scale; 0 default
+    int32_t	lightgrid;	// -rtgrid 0: lights picked from the whole level, not from the 128-unit grid
+    int32_t	denoise;	// RT_DENOISE_*
 } rt_path_options_t;
 
 // Before RT_Init.
 void RT_SetPathOptions (const rt_path_options_t *options);
+
+// What the modern view shows (the showcase keys, -rtsplit, -rtshow, -rtao): set every frame,
+// it changes nothing in the game.
+enum
+{
+    RT_SHOW_FINAL,	// the lit view
+    RT_SHOW_RAW,	// one path a pixel, as traced: no denoiser
+    RT_SHOW_PATH,	// the path traced light alone: no sector fill
+    RT_SHOW_FILL,	// the sector light's fill alone, occlusion included
+    RT_SHOW_DIRECT,	// direct light alone, denoised
+    RT_SHOW_BOUNCE,	// the bounce alone, denoised
+    RT_SHOW_ALBEDO,	// the texels' colour, unlit
+    RT_SHOW_NORMALS,	// world normals as colour
+    RT_SHOW_SHADOW,	// shadow rays: warm where the picked light is seen, blue where blocked
+    RT_SHOW_PICKS,	// how many lights a pixel picks from, a heat map
+    RT_SHOW_AO,		// the fill's occlusion
+    RT_SHOW_COUNT
+};
+
+typedef struct
+{
+    int32_t	lighting;	// RT_LIGHT_*
+    int32_t	split;		// 1: id's lighting left of the divider, path traced right of it
+    float	divider;	// where, 0..1 of the 3D view's width
+    int32_t	show;		// RT_SHOW_*, right of the divider
+    float	ao;		// the fill's occlusion: 0 none, 1 full
+    float	aorange;	// its rays' length, map units
+} rt_showcase_t;
+
+void RT_SetShowcase (const rt_showcase_t *showcase);
+
+// 1 when the modern view can path trace: the showcase's switches have something to show.
+int RT_PathReady (void);
 
 // The modern view's render size: width x height, or 0x0 to follow the window. Its targets are made
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.

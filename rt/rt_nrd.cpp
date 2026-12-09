@@ -477,6 +477,11 @@ bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &in, const 
 	relax.specularPrepassBlurRadius *= scale;
 	relax.historyFixBasePixelStride = relax.historyFixAlternatePixelStride
 		= std::max(1u, (uint32_t)std::lround(relax.historyFixBasePixelStride * scale));
+	if (settings.fast)
+	{
+		relax.atrousIterationNum = 3;
+		relax.diffusePrepassBlurRadius = relax.specularPrepassBlurRadius = 0.0f;
+	}
 	if (nrd::SetDenoiserSettings(*n.instance, kDenoiser, &relax) != nrd::Result::SUCCESS)
 	{
 		printf("RT NRD: nrd::SetDenoiserSettings refused the settings\n");

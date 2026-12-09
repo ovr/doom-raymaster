@@ -686,14 +686,18 @@ static void I_InitPathOptions (void)
     int			p;
 
     memset (&o, 0, sizeof(o));
-    o.lighting = rt_lighting ? RT_LIGHT_PATH : RT_LIGHT_CLASSIC;
-    p = M_CheckParm ("-rtlight");
-    if (p && p < myargc-1 && !strcmp (myargv[p+1], "classic"))
-	o.lighting = RT_LIGHT_CLASSIC;
-    else if (p && p < myargc-1 && !strcmp (myargv[p+1], "path"))
-	o.lighting = RT_LIGHT_PATH;
+    o.lighting = RTG_StartLighting () ? RT_LIGHT_PATH : RT_LIGHT_CLASSIC;
+    p = M_CheckParm ("-rtgrid");
+    if (p && (p == myargc-1 || (strcmp (myargv[p+1], "0") && strcmp (myargv[p+1], "1"))))
+	I_Error ("I_InitGraphics: -rtgrid 0|1");
+    o.lightgrid = p ? atoi (myargv[p+1]) : 1;
+    p = M_CheckParm ("-rtdenoise");
+    if (p && p < myargc-1 && !strcmp (myargv[p+1], "full"))
+	o.denoise = RT_DENOISE_FULL;
+    else if (p && p < myargc-1 && !strcmp (myargv[p+1], "fast"))
+	o.denoise = RT_DENOISE_FAST;
     else if (p)
-	I_Error ("I_InitGraphics: -rtlight classic|path");
+	I_Error ("I_InitGraphics: -rtdenoise full|fast");
     p = M_CheckParm ("-rtref");
     if (p && (p == myargc-1 || atoi (myargv[p+1]) < 1 || atoi (myargv[p+1]) > 65536))
 	I_Error ("I_InitGraphics: -rtref <samples, 1 to 65536>");

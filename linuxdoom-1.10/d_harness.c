@@ -23,6 +23,7 @@
 #include "g_game.h"
 
 #include "d_harness.h"
+#include "rt_game.h"
 
 extern int	prndindex;
 extern int	screenblocks;
@@ -319,6 +320,12 @@ static void CheckCommand (scriptcmd_t* c)
 			     && (sscanf (c->argv[1], "%dx%d", &w, &h) != 2 || w < 64 || h < 64)))
 	    I_Error ("%s:%d: window fullscreen|<width>x<height>", scriptname, c->line);
     }
+    else if (!strcmp (cmd, "rt"))
+    {
+	if (!RTG_ScriptCommand (c->argc - 1, c->argv + 1, false))
+	    I_Error ("%s:%d: rt light classic|path, split off|on|sweep|<0..1>, show <view>, "
+		     "ao <0..1> or aorange <8..1024>", scriptname, c->line);
+    }
     else
 	I_Error ("%s:%d: unknown command \"%s\"", scriptname, c->line, cmd);
 }
@@ -431,6 +438,8 @@ static void RunCommand (scriptcmd_t* c)
 	else if (sscanf (c->argv[1], "%dx%d", &w, &h) == 2)
 	    I_SetWindow (false, w, h);
     }
+    else if (!strcmp (cmd, "rt"))
+	RTG_ScriptCommand (c->argc - 1, c->argv + 1, true);
     else if (!strcmp (cmd, "quit"))
 	pendingquit = true;
 }

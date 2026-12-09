@@ -6,11 +6,14 @@
 // frame's light list with its alias table.
 
 #include "rt_light.h"
+#include "rt_stats.h"
 #include "rt_world.h"
 
 #include "lights_txt.h"
 
 #include <algorithm>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <string>
@@ -72,8 +75,9 @@ struct Seg
 
 struct Tri
 {
-	float x[3], y[3];
+	float x[3], y[3];	// a square: its corner, then the corners along x and along y
 	float area;
+	bool square;		// a whole 64x64 square of the flat grid
 };
 
 struct Tiles
@@ -97,7 +101,8 @@ struct Lights
 	std::vector<int32_t> widthmask, heightfixed;
 	uint8_t playpal[768] = {};		// palette 0 as in the WAD, for lum>= masks
 	double linear[256][3] = {};
-	Buffer entryBuffer, materialBuffer, frameBuffer;
+	Buffer entryBuffer, materialBuffer, frameBuffer, flatTexelBuffer;
+	std::vector<uint32_t> flatTexelFirst, flatTexelCount;	// per flat, in flatTexelBuffer
 
 	bool sprites = false;
 	std::vector<SpriteEmit> frames;
@@ -107,9 +112,25 @@ struct Lights
 	std::vector<Tiles> tiles;
 
 	std::vector<GpuLight> list;
-	std::vector<double> power;
+	std::vector<double> power, steady;	// steady: power without the sector light
 	uint64_t frameCount = 0, lightSum = 0;
 	uint32_t lightMax = 0;
+
+	// The light grid: the map's box in cells; live where a floor is.
+	double gridX0 = 0, gridY0 = 0;
+	int32_t gridW = 0, gridH = 0;
+	std::vector<uint8_t> live;
+	std::vector<uint32_t> cellOf, order, cellFirst, cellCount;
+	std::vector<double> cellPower, cellX, cellY;
+	std::vector<uint32_t> sources;		// the cells holding lights
+	std::vector<GpuGridLight> gridLights;
+	std::vector<uint32_t> gridCells;	// uint4 per cell
+	std::vector<GpuGridEntry> gridEntries;	// kGridSources slots per live cell
+	std::vector<int32_t> liveRank;		// a live cell's slots; -1 for the others
+	std::vector<double> prevPower, prevX, prevY;
+	std::vector<int32_t> changed;		// prefix sums of the source cells that changed
+	uint64_t gridFrames = 0, gridEntrySum = 0, gridRebuilt = 0;
+	double gridMs = 0;
 };
 
 Lights L;
@@ -357,9 +378,28 @@ void AddTiles(const Poly2 &poly)
 		for (double cy = std::floor(y0 / kFlatCell) * kFlatCell; cy < y1; cy += kFlatCell)
 		{
 			const Poly2 cell = Clip(Clip(column, 1, cy, true), 1, cy + kFlatCell, false);
+			double cellArea = 0;
+			for (size_t i = 0; i < cell.size(); i++)
+			{
+				const auto &a = cell[i], &b = cell[(i + 1) % cell.size()];
+				cellArea += a.first * b.second - b.first * a.second;
+			}
+			if (std::abs(cellArea) / 2 > kFlatCell * kFlatCell - 0.01)
+			{
+				Tri t;
+				t.x[0] = t.x[2] = (float)cx;
+				t.x[1] = (float)(cx + kFlatCell);
+				t.y[0] = t.y[1] = (float)cy;
+				t.y[2] = (float)(cy + kFlatCell);
+				t.area = (float)(kFlatCell * kFlatCell);
+				t.square = true;
+				L.tris.push_back(t);
+				continue;
+			}
 			for (size_t i = 1; i + 1 < cell.size(); i++)
 			{
 				Tri t;
+				t.square = false;
 				const std::pair<double, double> *p[3] = { &cell[0], &cell[i], &cell[i + 1] };
 				for (int k = 0; k < 3; k++)
 				{
@@ -380,12 +420,15 @@ double Lum(float r, float g, float b)
 	return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-void Add(const GpuLight &light, double power)
+// level: the sector light's part of the power, which the grid's tables leave out so that a
+// flickering sector does not rebuild them every tic.
+void Add(const GpuLight &light, double power, double level)
 {
-	if (power <= 0 || L.list.size() >= kMaxLights)
+	if (power <= 0 || level <= 0 || L.list.size() >= kMaxLights)
 		return;
 	L.list.push_back(light);
 	L.power.push_back(power);
+	L.steady.push_back(power / level);
 }
 
 // Vose's alias table over the lights' power.
@@ -428,6 +471,208 @@ void BuildAlias()
 	}
 }
 
+// Vose over weights[0..n): pdf, prob and alias (counted from 0) per item.
+template <typename Out>
+void Vose(const double *weights, uint32_t n, Out out)
+{
+	double total = 0;
+	for (uint32_t i = 0; i < n; i++)
+		total += weights[i];
+	static std::vector<double> scaled;
+	static std::vector<uint32_t> small, large;
+	scaled.resize(n);
+	small.clear();
+	large.clear();
+	for (uint32_t i = 0; i < n; i++)
+	{
+		out(i).pdf = (float)(weights[i] / total);
+		scaled[i] = weights[i] / total * n;
+		(scaled[i] < 1 ? small : large).push_back(i);
+	}
+	while (!small.empty() && !large.empty())
+	{
+		const uint32_t s = small.back(), l = large.back();
+		small.pop_back();
+		out(s).prob = (float)scaled[s];
+		out(s).alias = l;
+		scaled[l] -= 1 - scaled[s];
+		if (scaled[l] < 1)
+		{
+			large.pop_back();
+			small.push_back(l);
+		}
+	}
+	for (uint32_t i : large)
+		out(i).prob = 1, out(i).alias = i;
+	for (uint32_t i : small)
+		out(i).prob = 1, out(i).alias = i;
+}
+
+// Cells further than this from a source cell leave it to the level's table.
+constexpr int32_t kGridReach = 8;
+// The most source cells a cell lists: the strongest by power over distance.
+constexpr uint32_t kGridSources = 48;
+
+// The light grid (path.h): the lights sorted by source cell, each cell's table of source cells.
+void BuildGrid()
+{
+	const uint32_t n = (uint32_t)L.list.size();
+	const int32_t W = L.gridW, H = L.gridH;
+	const uint32_t cells = (uint32_t)(W * H);
+	L.cellOf.resize(n);
+	L.cellCount.assign(cells, 0);
+	L.cellPower.assign(cells, 0);
+	L.cellX.assign(cells, 0);
+	L.cellY.assign(cells, 0);
+	for (uint32_t i = 0; i < n; i++)
+	{
+		const GpuLight &l = L.list[i];
+		double x = l.p0.x, y = l.p0.y;
+		if (l.kind == PT_LIGHT_WALL)
+			x += 0.5 * l.e1.x, y += 0.5 * l.e1.y;
+		else if (l.kind == PT_LIGHT_FLOOR_SQUARE || l.kind == PT_LIGHT_CEILING_SQUARE)
+			x += 0.5 * (l.e1.x + l.e2.x), y += 0.5 * (l.e1.y + l.e2.y);
+		else if (l.kind != PT_LIGHT_SPHERE)
+			x += (l.e1.x + l.e2.x) / 3.0, y += (l.e1.y + l.e2.y) / 3.0;
+		const int32_t cx = std::clamp((int32_t)std::floor((x - L.gridX0) / PT_GRID_CELL), 0, W - 1);
+		const int32_t cy = std::clamp((int32_t)std::floor((y - L.gridY0) / PT_GRID_CELL), 0, H - 1);
+		const uint32_t c = (uint32_t)(cy * W + cx);
+		L.cellOf[i] = c;
+		L.cellCount[c]++;
+		L.cellPower[c] += L.steady[i];
+		L.cellX[c] += L.steady[i] * x;
+		L.cellY[c] += L.steady[i] * y;
+	}
+
+	// The lights in cell order; the level's table is built over them afterwards.
+	L.cellFirst.assign(cells, 0);
+	L.sources.clear();
+	for (uint32_t c = 0, first = 0; c < cells; c++)
+	{
+		L.cellFirst[c] = first;
+		first += L.cellCount[c];
+		if (L.cellCount[c])
+		{
+			L.sources.push_back(c);
+			L.cellX[c] /= L.cellPower[c];
+			L.cellY[c] /= L.cellPower[c];
+		}
+	}
+	L.order.resize(n);
+	{
+		std::vector<uint32_t> next(L.cellFirst);
+		for (uint32_t i = 0; i < n; i++)
+			L.order[next[L.cellOf[i]]++] = i;
+	}
+	std::vector<GpuLight> sorted(n);
+	std::vector<double> power(n);
+	for (uint32_t i = 0; i < n; i++)
+	{
+		sorted[i] = L.list[L.order[i]];
+		power[i] = L.power[L.order[i]];
+	}
+	L.list.swap(sorted);
+	L.power.swap(power);
+
+	L.gridLights.resize(n);
+	for (uint32_t c : L.sources)
+	{
+		const uint32_t first = L.cellFirst[c];
+		Vose(&L.power[first], L.cellCount[c], [&](uint32_t i) -> GpuGridLight & { return L.gridLights[first + i]; });
+		for (uint32_t i = 0; i < L.cellCount[c]; i++)
+		{
+			L.gridLights[first + i].alias += first;
+			L.gridLights[first + i].cell = c;
+		}
+	}
+
+	// A cell's table is rebuilt only when a source cell within reach gains or loses its lights,
+	// changes its power by 30 % or moves 16 units (a flickering sector, a fireball): counted in a
+	// prefix sum over the grid. A table with older weights still gives every pick its true chance.
+	const bool all = L.prevPower.size() != cells;
+	if (all)
+	{
+		L.prevPower.assign(cells, -1);
+		L.prevX.assign(cells, 0);
+		L.prevY.assign(cells, 0);
+		L.gridCells.assign((size_t)cells * 4, 0);
+	}
+	L.changed.assign((size_t)(W + 1) * (H + 1), 0);
+	for (int32_t cy = 0; cy < H; cy++)
+		for (int32_t cx = 0; cx < W; cx++)
+		{
+			const uint32_t c = (uint32_t)(cy * W + cx);
+			const double pw = L.cellPower[c], before = L.prevPower[c];
+			const bool moved = (pw > 0) != (before > 0) || std::abs(pw - before) > 0.3 * std::max(pw, before)
+				|| std::abs(L.cellX[c] - L.prevX[c]) > 16 || std::abs(L.cellY[c] - L.prevY[c]) > 16;
+			if (moved)
+			{
+				L.prevPower[c] = pw;
+				L.prevX[c] = L.cellX[c];
+				L.prevY[c] = L.cellY[c];
+			}
+			const size_t at = (size_t)(cy + 1) * (W + 1) + cx + 1;
+			L.changed[at] = (moved ? 1 : 0) + L.changed[at - 1] + L.changed[at - (W + 1)] - L.changed[at - (W + 1) - 1];
+		}
+	auto changedIn = [&](int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
+		return L.changed[(size_t)(y1 + 1) * (W + 1) + x1 + 1] - L.changed[(size_t)y0 * (W + 1) + x1 + 1]
+			- L.changed[(size_t)(y1 + 1) * (W + 1) + x0] + L.changed[(size_t)y0 * (W + 1) + x0];
+	};
+
+	// Per live cell, the source cells within reach by power over the squared distance to their
+	// centroid, no nearer than half a cell; the strongest kGridSources, in cell order.
+	struct Candidate { uint32_t cell; double weight; };
+	static std::vector<Candidate> found;
+	static std::vector<double> weights;
+	for (int32_t cy = 0; cy < H; cy++)
+		for (int32_t cx = 0; cx < W; cx++)
+		{
+			const uint32_t c = (uint32_t)(cy * W + cx);
+			uint32_t *cell = &L.gridCells[(size_t)c * 4];
+			cell[2] = L.cellFirst[c];
+			cell[3] = L.cellCount[c];
+			if (L.liveRank[c] < 0)
+				continue;
+			const int32_t x0 = std::max(cx - kGridReach, 0), x1 = std::min(cx + kGridReach, W - 1);
+			const int32_t y0 = std::max(cy - kGridReach, 0), y1 = std::min(cy + kGridReach, H - 1);
+			if (!all && changedIn(x0, y0, x1, y1) == 0)
+				continue;
+			L.gridRebuilt++;
+			cell[0] = (uint32_t)L.liveRank[c] * kGridSources;
+			cell[1] = 0;
+			const double px = L.gridX0 + (cx + 0.5) * PT_GRID_CELL, py = L.gridY0 + (cy + 0.5) * PT_GRID_CELL;
+			found.clear();
+			for (int32_t sy = std::max(cy - kGridReach, 0); sy <= std::min(cy + kGridReach, H - 1); sy++)
+				for (int32_t sx = std::max(cx - kGridReach, 0); sx <= std::min(cx + kGridReach, W - 1); sx++)
+				{
+					const uint32_t s = (uint32_t)(sy * W + sx);
+					if (!L.cellCount[s])
+						continue;
+					const double dx = L.cellX[s] - px, dy = L.cellY[s] - py;
+					const double d2 = std::max(dx * dx + dy * dy, 0.25 * PT_GRID_CELL * PT_GRID_CELL);
+					found.push_back({ s, L.cellPower[s] / d2 });
+				}
+			if (found.empty())
+				continue;
+			if (found.size() > kGridSources)
+			{
+				std::nth_element(found.begin(), found.begin() + kGridSources, found.end(),
+					[](const Candidate &a, const Candidate &b) { return a.weight > b.weight; });
+				found.resize(kGridSources);
+				std::sort(found.begin(), found.end(), [](const Candidate &a, const Candidate &b) { return a.cell < b.cell; });
+			}
+			const uint32_t first = cell[0];
+			weights.resize(found.size());
+			for (size_t i = 0; i < found.size(); i++)
+			{
+				weights[i] = found[i].weight;
+				L.gridEntries[first + i] = GpuGridEntry{ found[i].cell, 0, 0, 0 };
+			}
+			Vose(weights.data(), (uint32_t)found.size(), [&](uint32_t i) -> GpuGridEntry & { return L.gridEntries[first + i]; });
+			cell[1] = (uint32_t)found.size();
+		}
+}
+
 }
 
 bool LightsCreate(const char *lightsfile, const LightScales &scales)
@@ -464,7 +709,7 @@ bool LightsCreate(const char *lightsfile, const LightScales &scales)
 
 void LightsDestroy()
 {
-	for (Buffer *b : { &L.entryBuffer, &L.materialBuffer, &L.frameBuffer })
+	for (Buffer *b : { &L.entryBuffer, &L.materialBuffer, &L.frameBuffer, &L.flatTexelBuffer })
 		DestroyBuffer(*b);
 	L = Lights();
 	ruleEntry.clear();
@@ -506,6 +751,23 @@ void LightsLoadResources(const rt_resources_t &r)
 		lit += e != 0;
 		MeanColours(r.flats + (size_t)i * 4096, 4096, 1, e, L.materialEmit[m], L.materialMean[m]);
 	}
+	// Each emitting flat's emitting texels, v * 64 + u: a whole square of it is sampled on them.
+	L.flatTexelFirst.assign(r.numflats, 0);
+	L.flatTexelCount.assign(r.numflats, 0);
+	std::vector<uint32_t> flatTexels;
+	for (int32_t i = 0; i < r.numflats; i++)
+	{
+		const uint32_t e = L.materialEntry[(size_t)r.numtextures + i];
+		if (!e)
+			continue;
+		L.flatTexelFirst[i] = (uint32_t)flatTexels.size();
+		for (uint32_t t = 0; t < 4096; t++)
+			if (Emits(e, r.flats[(size_t)i * 4096 + t]))
+				flatTexels.push_back(t);
+		L.flatTexelCount[i] = (uint32_t)flatTexels.size() - L.flatTexelFirst[i];
+	}
+	if (!flatTexels.empty() && !UploadTable(L.flatTexelBuffer, flatTexels.data(), flatTexels.size() * 4))
+		return;
 	std::vector<GpuLightEntry> entries(L.entries.size());
 	for (size_t i = 0; i < entries.size(); i++)
 	{
@@ -623,6 +885,45 @@ void LightsLoadLevel(const rt_level_t &level, const LevelGeometry &g)
 		if (t.count)
 			L.tiles.push_back(t);
 	}
+
+	// The grid's box: the floors'; a cell is live where a floor reaches into it.
+	double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+	for (const Tri &t : L.tris)
+		for (int k = 0; k < 3; k++)
+		{
+			x0 = std::min(x0, (double)t.x[k]);
+			y0 = std::min(y0, (double)t.y[k]);
+			x1 = std::max(x1, (double)t.x[k]);
+			y1 = std::max(y1, (double)t.y[k]);
+		}
+	L.gridW = L.gridH = 0;
+	L.live.clear();
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	L.gridX0 = std::floor(x0 / PT_GRID_CELL) * PT_GRID_CELL;
+	L.gridY0 = std::floor(y0 / PT_GRID_CELL) * PT_GRID_CELL;
+	L.gridW = (int32_t)std::floor((x1 - L.gridX0) / PT_GRID_CELL) + 1;
+	L.gridH = (int32_t)std::floor((y1 - L.gridY0) / PT_GRID_CELL) + 1;
+	L.live.assign((size_t)L.gridW * L.gridH, 0);
+	for (const Tri &t : L.tris)
+	{
+		const float tx0 = std::min({ t.x[0], t.x[1], t.x[2] }), tx1 = std::max({ t.x[0], t.x[1], t.x[2] });
+		const float ty0 = std::min({ t.y[0], t.y[1], t.y[2] }), ty1 = std::max({ t.y[0], t.y[1], t.y[2] });
+		const int32_t cx0 = std::clamp((int32_t)std::floor((tx0 - L.gridX0) / PT_GRID_CELL), 0, L.gridW - 1);
+		const int32_t cx1 = std::clamp((int32_t)std::floor((tx1 - L.gridX0) / PT_GRID_CELL), 0, L.gridW - 1);
+		const int32_t cy0 = std::clamp((int32_t)std::floor((ty0 - L.gridY0) / PT_GRID_CELL), 0, L.gridH - 1);
+		const int32_t cy1 = std::clamp((int32_t)std::floor((ty1 - L.gridY0) / PT_GRID_CELL), 0, L.gridH - 1);
+		for (int32_t cy = cy0; cy <= cy1; cy++)
+			for (int32_t cx = cx0; cx <= cx1; cx++)
+				L.live[(size_t)cy * L.gridW + cx] = 1;
+	}
+	L.liveRank.assign(L.live.size(), -1);
+	int32_t rank = 0;
+	for (size_t c = 0; c < L.live.size(); c++)
+		if (L.live[c])
+			L.liveRank[c] = rank++;
+	L.gridEntries.assign((size_t)rank * kGridSources, GpuGridEntry{});
+	L.prevPower.clear();
 }
 
 float LightsEmitScale()
@@ -644,6 +945,7 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 	const rt_view_t &v = *f.view;
 	L.list.clear();
 	L.power.clear();
+	L.steady.clear();
 	auto material = [&](int32_t texture) { return (uint32_t)f.translation[texture]; };
 	auto F = [&](const rt_sector_state_t &s) { return LightsLevelFactor(v, s.lightlevel >> 4); };
 
@@ -710,7 +1012,7 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 					l.widthmask = tex.widthmask;
 					l.u0 = (float)(u0 + du * i);
 					l.vtop = (float)((tier.peg + side.rowoffset) / 65536.0);
-					Add(l, kPi * du * dv * scale * meanLum);
+					Add(l, kPi * du * dv * scale * meanLum, F(front));
 				}
 		}
 	}
@@ -733,8 +1035,8 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 		{
 			const int32_t pic = ceiling ? s.ceilingpic : s.floorpic;
 			const float z = (float)((ceiling ? s.ceilingheight : s.floorheight) / 65536.0);
-			uint32_t kind, entry = 0, slot = 0;
-			float scale;
+			uint32_t kind, entry = 0, slot = 0, texelFirst = 0, texelCount = 0;
+			float scale, level = 1;
 			double lum;
 			if (pic == v.skyflatnum)
 			{
@@ -758,8 +1060,11 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 					continue;
 				kind = ceiling ? PT_LIGHT_CEILING : PT_LIGHT_FLOOR;
 				slot = WorldFlatTexture((int32_t)flat);
-				scale = L.entries[entry].strength * F(s) * L.emit;
+				level = F(s);
+				scale = L.entries[entry].strength * level * L.emit;
 				lum = L.materialEmit[m].Lum();
+				texelFirst = L.flatTexelFirst[flat];
+				texelCount = L.flatTexelCount[flat];
 			}
 			if (scale <= 0 || lum <= 0)
 				continue;
@@ -775,7 +1080,25 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 				l.slot = slot;
 				l.entry = entry;
 				l.widthmask = 63;
-				Add(l, kPi * tri.area * scale * lum);
+				if (!tri.square)
+				{
+					Add(l, kPi * tri.area * scale * lum, level);
+					continue;
+				}
+				if (kind != PT_LIGHT_SKY && texelCount && L.flatTexelBuffer.address)
+				{
+					l.kind = ceiling ? PT_LIGHT_CEILING_SQUARE : PT_LIGHT_FLOOR_SQUARE;
+					l.u0 = std::bit_cast<float>(texelFirst);
+					l.vtop = std::bit_cast<float>(texelCount);
+					Add(l, kPi * tri.area * scale * lum, level);
+					continue;
+				}
+				// The sky, or no texel list: the square's two triangles.
+				Add(l, kPi * tri.area / 2 * scale * lum, level);
+				l.p0 = { tri.x[1], tri.y[2], z };
+				l.e1 = { -l.e1.x, -l.e1.y, 0 };
+				l.e2 = { -l.e2.x, -l.e2.y, 0 };
+				Add(l, kPi * tri.area / 2 * scale * lum, level);
 			}
 		}
 	}
@@ -796,22 +1119,51 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 		l.kind = PT_LIGHT_SPHERE;
 		l.slot = i;
 		l.entry = e.entry;
-		Add(l, 4 * kPi * kPi * e.radius * e.radius * Lum(l.color.x, l.color.y, l.color.z));
+		Add(l, 4 * kPi * kPi * e.radius * e.radius * Lum(l.color.x, l.color.y, l.color.z), level);
 	}
 
 	out.entries = L.entryBuffer.address;
 	out.materialEntry = L.materialBuffer.address;
 	out.frameEntry = L.frameBuffer.address;
+	out.flatTexels = L.flatTexelBuffer.address;
 	L.frameCount++;
 	L.lightSum += L.list.size();
 	L.lightMax = std::max(L.lightMax, (uint32_t)L.list.size());
 	if (L.list.empty())
 		return true;
+	const bool grid = f.grid && L.gridW > 0;
+	if (grid)
+	{
+		const auto start = std::chrono::steady_clock::now();
+		BuildGrid();
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		StatsCpu("cpu lightgrid", ms);
+		L.gridMs += ms;
+	}
 	BuildAlias();
 	out.lights = upload.Push(L.list.data(), L.list.size() * sizeof(GpuLight));
 	if (!out.lights)
 		return false;
 	out.count = (uint32_t)L.list.size();
+	if (grid && !L.gridEntries.empty())
+	{
+		out.gridCells = upload.Push(L.gridCells.data(), L.gridCells.size() * 4);
+		out.gridEntries = upload.Push(L.gridEntries.data(), L.gridEntries.size() * sizeof(GpuGridEntry));
+		out.gridLights = upload.Push(L.gridLights.data(), L.gridLights.size() * sizeof(GpuGridLight));
+		// Without all three the level's table alone serves.
+		if (!out.gridCells || !out.gridEntries || !out.gridLights)
+			out.gridCells = out.gridEntries = out.gridLights = 0;
+		else
+		{
+			out.gridX0 = (float)L.gridX0;
+			out.gridY0 = (float)L.gridY0;
+			out.gridWidth = (uint32_t)L.gridW;
+			out.gridHeight = (uint32_t)L.gridH;
+			L.gridFrames++;
+			for (size_t c = 0; c < L.gridCells.size(); c += 4)
+				L.gridEntrySum += L.gridCells[c + 1];
+		}
+	}
 	return true;
 }
 
@@ -820,6 +1172,10 @@ void LightsReport()
 	if (L.frameCount)
 		printf("RT lights: %.0f lights a frame on average, %u at most\n",
 			(double)L.lightSum / L.frameCount, L.lightMax);
+	if (L.gridFrames)
+		printf("RT lights: grid %dx%d cells, %.0f entries, %.0f cells rebuilt a frame, %.3f ms a frame on the CPU\n",
+			L.gridW, L.gridH, (double)L.gridEntrySum / L.gridFrames, (double)L.gridRebuilt / L.gridFrames,
+			L.gridMs / L.gridFrames);
 }
 
 }

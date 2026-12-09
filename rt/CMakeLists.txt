@@ -93,6 +93,7 @@ rt_shader(pt_gbuffer_cs cs)
 rt_shader(pt_light_cs cs)
 rt_shader(pt_accum_cs cs)
 rt_shader(pt_resolve_cs cs)
+rt_shader(pt_ao_cs cs)
 
 # rt/data/lights.txt built in as the string g_lights_txt; -rtlights reads another.
 set(RT_LIGHTS_TXT ${CMAKE_CURRENT_SOURCE_DIR}/data/lights.txt)

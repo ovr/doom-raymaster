@@ -234,6 +234,102 @@ uint PickLight(inout uint rng)
 	return frac(u) < pa.x ? i : asuint(pa.y);
 }
 
+float LightPdf(uint light)
+{
+	return vk::RawBufferLoad<float>(P.lights + (uint64_t)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
+}
+
+// ---- the light grid: a cell's table picks a source cell near it by power over distance, then
+// a light of that source cell by power.
+
+// Cell c: uint4(first entry, entries, first light, lights).
+uint4 GridCellAt(uint c)
+{
+	return vk::RawBufferLoad<uint4>(P.gridCells + (uint64_t)c * 16u);
+}
+
+// The cell under x; 0 outside the grid or without it.
+uint4 GridCell(float3 x)
+{
+	if (P.gridCells == 0)
+		return 0;
+	const int2 c = int2(floor((x.xy - P.gridOrigin) / PT_GRID_CELL));
+	if (c.x < 0 || c.y < 0 || c.x >= (int)P.gridWidth || c.y >= (int)P.gridHeight)
+		return 0;
+	return GridCellAt((uint)c.y * P.gridWidth + (uint)c.x);
+}
+
+GpuGridEntry LoadGridEntry(uint i)
+{
+	return vk::RawBufferLoad<GpuGridEntry>(P.gridEntries + (uint64_t)i * 16u);
+}
+
+GpuGridLight LoadGridLight(uint light)
+{
+	return vk::RawBufferLoad<GpuGridLight>(P.gridLights + (uint64_t)light * 16u);
+}
+
+// The chance the cell's table picks this light: 0 when its source cell is not listed.
+float CellPdf(uint4 cell, uint light)
+{
+	const GpuGridLight g = LoadGridLight(light);
+	uint lo = 0, hi = cell.y;
+	while (lo < hi)
+	{
+		const uint mid = (lo + hi) >> 1;
+		if (vk::RawBufferLoad<uint>(P.gridEntries + (uint64_t)(cell.x + mid) * 16u) < g.cell)
+			lo = mid + 1;
+		else
+			hi = mid;
+	}
+	if (lo < cell.y)
+	{
+		const GpuGridEntry e = LoadGridEntry(cell.x + lo);
+		if (e.cell == g.cell)
+			return e.pdf * g.pdf;
+	}
+	return 0;
+}
+
+// A light from the cell's table, or with gridShare's chance from the level's (so no light is
+// ever out of reach); pmf: the chance of this pick by either.
+uint PickLightAt(uint4 cell, inout uint rng, out float pmf)
+{
+	if (cell.y == 0)
+	{
+		const uint light = PickLight(rng);
+		pmf = LightPdf(light);
+		return light;
+	}
+	const float share = P.gridShare;
+	if (Random(rng) < share)
+	{
+		const uint light = PickLight(rng);
+		pmf = share * LightPdf(light) + (1.0 - share) * CellPdf(cell, light);
+		return light;
+	}
+	const float u = Random(rng) * (float)cell.y;
+	GpuGridEntry e = LoadGridEntry(cell.x + min((uint)u, cell.y - 1u));
+	if (frac(u) >= e.prob)
+		e = LoadGridEntry(cell.x + e.alias);
+	const uint4 source = GridCellAt(e.cell);
+	if (source.w == 0)
+	{
+		pmf = 0;	// can't happen: a cell that loses its lights leaves every table
+		return 0;
+	}
+	const float v = Random(rng) * (float)source.w;
+	uint light = source.z + min((uint)v, source.w - 1u);
+	GpuGridLight g = LoadGridLight(light);
+	if (frac(v) >= g.prob)
+	{
+		light = g.alias;
+		g = LoadGridLight(light);
+	}
+	pmf = share * LightPdf(light) + (1.0 - share) * e.pdf * g.pdf;
+	return light;
+}
+
 struct LightSample
 {
 	bool valid;
@@ -244,9 +340,9 @@ struct LightSample
 	bool sphere;
 };
 
-// A point on light l as seen from x, its radiance and pdf in solid angle (the alias table's
-// pick included).
-LightSample SampleLight(uint index, float3 x, inout uint rng)
+// A point on light l as seen from x, its radiance and pdf in solid angle, times pmf: the chance
+// the light was picked.
+LightSample SampleLight(uint index, float pmf, float3 x, inout uint rng)
 {
 	LightSample s = (LightSample)0;
 	s.thing = ~0u;
@@ -272,7 +368,7 @@ LightSample SampleLight(uint index, float3 x, inout uint rng)
 		const float hit = dist * cosT - sqrt(max(r * r - dist2 * sinT * sinT, 0.0));
 		s.position = x + dir * hit;
 		s.radiance = l.color;
-		s.pdf = l.pdf / (2.0 * kPi * (1.0 - cosMax));
+		s.pdf = pmf / (2.0 * kPi * (1.0 - cosMax));
 		s.thing = l.slot;
 		s.sphere = true;
 		s.valid = true;
@@ -282,11 +378,25 @@ LightSample SampleLight(uint index, float3 x, inout uint rng)
 	float a = u1, b = u2;
 	float area;
 	float3 n;
+	float3 y;
 	const float3 c = cross(l.e1, l.e2);
 	if (l.kind == PT_LIGHT_WALL)
 	{
 		area = length(c);
 		n = c / area;
+		y = l.p0 + a * l.e1 + b * l.e2;
+	}
+	else if (l.kind == PT_LIGHT_FLOOR_SQUARE || l.kind == PT_LIGHT_CEILING_SQUARE)
+	{
+		// One of the flat's emitting texels, a point in it: the texel (u, v) covers x in
+		// [x0 + u, x0 + u + 1) and y in (y0 + 63 - v, y0 + 64 - v] (id's flats run down in y).
+		const uint count = asuint(l.vtop);
+		if (P.flatTexels == 0 || count == 0)
+			return s;
+		const uint t = vk::RawBufferLoad<uint>(P.flatTexels + ((uint64_t)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
+		y = float3(l.p0.x + (float)(t & 63u) + Random(rng), l.p0.y + 64.0 - (float)(t >> 6) - Random(rng), l.p0.z);
+		area = (float)count;
+		n = float3(0, 0, l.kind == PT_LIGHT_FLOOR_SQUARE ? 1.0 : -1.0);
 	}
 	else
 	{
@@ -297,8 +407,8 @@ LightSample SampleLight(uint index, float3 x, inout uint rng)
 		}
 		area = 0.5 * length(c);
 		n = float3(0, 0, l.kind == PT_LIGHT_FLOOR ? 1.0 : -1.0);
+		y = l.p0 + a * l.e1 + b * l.e2;
 	}
-	const float3 y = l.p0 + a * l.e1 + b * l.e2;
 	const float3 toward = y - x;
 	const float dist2 = dot(toward, toward);
 	const float3 w = toward * rsqrt(dist2);
@@ -322,26 +432,43 @@ LightSample SampleLight(uint index, float3 x, inout uint rng)
 	}
 	s.position = y;
 	s.radiance = radiance;
-	s.pdf = l.pdf / area * dist2 / cosY;
+	s.pdf = pmf / area * dist2 / cosY;
 	s.valid = true;
 	return s;
 }
 
-// Direct light at x with RIS over count candidates from the alias table, then one shadow ray:
-// the irradiance over pi, so the albedo times it is what x sends on. normalisation estimates
-// the RIS target's integral, which MIS with the bounce needs.
-float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count, inout uint rng,
-	out float normalisation)
+// The chance DirectLight would have picked a light this bright in this direction: its RIS
+// target over the target's integral, for MIS with a bounce that hit an emitter.
+float DirectPdf(float3 radiance, float cosX, float normalisation)
+{
+	return normalisation > 0.0 ? Luminance(radiance) * cosX / normalisation : 0.0;
+}
+
+// Direct light at x by RIS over count candidates from x's grid cell and one shadow ray, over pi;
+// normalisation (the RIS target's integral) is for MIS with the bounce. visible: 1 lit, 0 blocked,
+// -1 no pick; near: the share of picks within PT_PICK_NEAR (PT_SIGNAL_PICKS only).
+float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count, bool mis, inout uint rng,
+	out float normalisation, out float visible, out float near)
 {
 	normalisation = 0;
+	visible = -1;
+	near = 0;
 	if (P.numlights == 0 || P.lights == 0 || count == 0)
 		return 0;
+	const uint4 cell = GridCell(x);
 	float wsum = 0, chosenTarget = 0;
 	LightSample chosen = (LightSample)0;
 	float3 chosenDir = 0;
 	for (uint i = 0; i < count; i++)
 	{
-		const LightSample s = SampleLight(PickLight(rng), x, rng);
+		float pmf;
+		const uint light = PickLightAt(cell, rng, pmf);
+		const LightSample s = SampleLight(light, pmf, x, rng);
+		if (P.signal == PT_SIGNAL_PICKS)
+		{
+			const float3 at = LoadLight(light).p0 - x;
+			near += dot(at, at) < PT_PICK_NEAR * PT_PICK_NEAR ? 1.0 / (float)count : 0.0;
+		}
 		if (!s.valid)
 			continue;
 		const float3 w = normalize(s.position - x);
@@ -366,19 +493,24 @@ float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count
 
 	// Off the surface toward the light; a card is lit from either side.
 	float3 origin = x + n * (dot(n, chosenDir) >= 0.0 ? 0.25 : -0.25);
+	visible = 0;
 	if (!Visible(origin, chosen.position, selfThing, chosen.thing))
 		return 0;
+	visible = 1;
 	float cosX = dot(n, chosenDir);
 	if (twoSided)
 		cosX = abs(cosX);
-	return chosen.radiance * (cosX / chosenTarget * normalisation / kPi);
-}
-
-// The chance DirectLight would have picked a light this bright in this direction: its RIS
-// target over the target's integral, for MIS with a bounce that hit an emitter.
-float DirectPdf(float3 radiance, float cosX, float normalisation)
-{
-	return normalisation > 0.0 ? Luminance(radiance) * cosX / normalisation : 0.0;
+	float3 result = chosen.radiance * (cosX / chosenTarget * normalisation / kPi);
+	// Where pt_light's bounce can reach the light too (not a sprite: the bounce skips things), the
+	// two share it by the power heuristic; unweighted, it counted 1-5 % twice. The RIS estimate in
+	// both weights leaves about 1 % too little.
+	if (mis && !chosen.sphere && dot(n, chosenDir) > 0.0)
+	{
+		const float lightPdf = DirectPdf(chosen.radiance, cosX, normalisation);
+		const float bsdfPdf = dot(n, chosenDir) / kPi;
+		result *= lightPdf * lightPdf / (lightPdf * lightPdf + bsdfPdf * bsdfPdf);
+	}
+	return result;
 }
 
 float3 CosineDirection(float3 n, inout uint rng)
@@ -392,21 +524,70 @@ float3 CosineDirection(float3 n, inout uint rng)
 
 // ---- the finish
 
-// Khronos PBR Neutral.
+// Khronos PBR Neutral's shoulder, scaling all three channels by the peak's so the hue stays.
 float3 Tonemap(float3 color)
 {
-	// PBR Neutral's shoulder without its toe: the toe takes up to 0.04 off every channel,
-	// which sinks the palette's dark ramps (a 0.01 grey to 0.0006) and turns dim rooms black.
+	// Without the toe: it takes up to 0.04 off every channel, which sinks the palette's dark
+	// ramps (a 0.01 grey to 0.0006) and turns dim rooms black.
 	const float startCompression = 0.8 - 0.04;
-	const float desaturation = 0.15;
 	const float peak = max(color.r, max(color.g, color.b));
 	if (peak < startCompression)
 		return color;
 	const float dd = 1.0 - startCompression;
 	const float newPeak = 1.0 - dd * dd / (peak + dd - startCompression);
 	color *= newPeak / peak;
-	const float g = 1.0 - 1.0 / (desaturation * (peak - newPeak) + 1.0);
+	// PBR Neutral's 0.15 desaturation washed red and blue lamps close up to pink and white;
+	// only far past the shoulder does a light whiten a little.
+	const float g = 1.0 - 1.0 / (0.03 * max(peak - 2.0, 0.0) + 1.0);
 	return lerp(color, newPeak.xxx, g);
+}
+
+// ---- the fill's occlusion
+
+// How open x is within range: a hit at t closes by (1 - t / range)^2 on average. Each ray is
+// range (1 - sqrt(v)) long, which a hit at t outreaches with that chance, so any hit ends it.
+// Walls, masked texels and things' cards turned toward x occlude.
+float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inout uint rng)
+{
+	float closed = 0;
+	const uint mask = RT_MASK_WORLD | RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
+	for (uint i = 0; i < rays; i++)
+	{
+		RayDesc ray;
+		ray.Origin = x + n * 0.5;
+		ray.Direction = CosineDirection(n, rng);
+		ray.TMin = 0.0;
+		ray.TMax = range * (1.0 - sqrt(Random(rng)));
+		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+		while (q.Proceed())
+		{
+			if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
+			{
+				const uint k = q.CandidatePrimitiveIndex();
+				if (k == selfThing || d.numthings == 0)
+					continue;
+				const Thing t = LoadThing(d.things, k);
+				float tcard;
+				uint index;
+				if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, ray.Origin, ray.Direction, tcard, index)
+					&& tcard > 0.0 && tcard < ray.TMax)
+					q.CommitProceduralPrimitiveHit(tcard);
+			}
+			else
+			{
+				const float t = q.CandidateTriangleRayT();
+				const uint surface = vk::RawBufferLoad<uint>(d.maskedTriSurface + q.CandidatePrimitiveIndex() * 4u);
+				uint texel, material;
+				int lightnum;
+				if (MaskedTexelRaw(surface, ray.Origin, ray.Origin + t * ray.Direction, false, texel, lightnum, material))
+					q.CommitNonOpaqueTriangleHit();
+			}
+		}
+		if (q.CommittedStatus() != COMMITTED_NOTHING)
+			closed += 1.0;
+	}
+	return 1.0 - closed / (float)max(rays, 1u);
 }
 
 #endif

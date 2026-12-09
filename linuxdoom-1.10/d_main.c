@@ -179,6 +179,8 @@ void D_ProcessEvents (void)
     for ( ; eventtail != eventhead ; eventtail = (++eventtail)&(MAXEVENTS-1) )
     {
 	ev = &events[eventtail];
+	if (RTG_Responder (ev))
+	    continue;		// the modern view's showcase keys
 	if (M_Responder (ev))
 	    continue;               // menu ate the event
 	G_Responder (ev);

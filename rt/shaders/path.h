@@ -19,6 +19,10 @@ namespace rt {
 #define PT_LIGHT_CEILING	2	// a triangle of a ceiling, facing down
 #define PT_LIGHT_SKY		3	// a triangle of a sky ceiling, facing down: the sky by direction
 #define PT_LIGHT_SPHERE		4	// an emitting sprite
+// A whole 64x64 square of a flat, one repeat of its texture: sampled on its emitting texels only
+// (u0, vtop: the first of the flat's emitting texels in PathData::flatTexels and their count).
+#define PT_LIGHT_FLOOR_SQUARE	5
+#define PT_LIGHT_CEILING_SQUARE	6
 
 // Emitters' level: id's zlight column (distance / 16 units) of the sector light; the fill takes
 // id's diminishing from the pixel's distance, never brighter than at this one.
@@ -43,6 +47,7 @@ struct GpuLight
 };
 
 #define PT_LIGHT_BYTES		84
+#define PT_LIGHT_PDF		72
 #define PT_LIGHT_PROB		76	// prob, then alias
 
 // A lights.txt entry: the texels whose palette index has its bit set emit, strength x colour.
@@ -51,6 +56,50 @@ struct GpuLightEntry
 	float strength;
 	uint mask[8];
 };
+
+// The light grid over the map, 128-unit cells. A cell lists the source cells near it (the cells
+// holding lights) by their power over distance, sorted by cell so that a light picked from the
+// whole level finds its chance by a binary search; a source cell's lights are picked by power.
+struct GpuGridEntry
+{
+	uint cell;		// the source cell
+	float pdf;		// the chance this cell's table picks it
+	float prob;		// Vose: keep this entry with this chance, else take alias
+	uint alias;		// an entry of the same cell, counted from its first
+};
+
+// Per light, in the order of the lights: they are sorted by source cell.
+struct GpuGridLight
+{
+	float pdf;		// the chance a pick in its source cell lands here
+	float prob;
+	uint alias;		// a light of the same source cell
+	uint cell;		// its source cell
+};
+
+#define PT_GRID_CELL		128.0
+
+// What the view shows (rt_api.h's RT_SHOW_*).
+#define PT_SHOW_FINAL		0
+#define PT_SHOW_RAW		1
+#define PT_SHOW_PATH		2
+#define PT_SHOW_FILL		3
+#define PT_SHOW_DIRECT		4
+#define PT_SHOW_BOUNCE		5
+#define PT_SHOW_ALBEDO		6
+#define PT_SHOW_NORMALS		7
+#define PT_SHOW_SHADOW		8
+#define PT_SHOW_PICKS		9
+#define PT_SHOW_AO		10
+
+// What pt_light writes for the denoiser.
+#define PT_SIGNAL_LIGHT		0	// direct light and the bounce
+#define PT_SIGNAL_DIRECT	1
+#define PT_SIGNAL_BOUNCE	2
+#define PT_SIGNAL_SHADOW	3	// the shadow ray: PT_SHADOW_LIT or _BLOCKED, 0 without a light
+#define PT_SIGNAL_PICKS		4	// the share of direct light's candidates within PT_PICK_NEAR, in r
+
+#define PT_PICK_NEAR		512.0
 
 // The G-buffer: a uint4 per pixel.
 //   x  palette index (bits 0-7) | PT_G_* flags (8-15) | light entry (16-31)
@@ -105,12 +154,34 @@ struct PathData
 	float exposure;
 	float denoisingRange;
 	uint flags;		// PT_F_*
+
+	uint show;		// PT_SHOW_*
+	uint signal;		// PT_SIGNAL_*
+	int splitX;		// pt_resolve leaves the pixels left of it to view_cs; INT_MIN for none
+	int dividerWidth;	// pixels of the divider right of splitX
+	float ao;		// the fill's occlusion strength; 0: pt_ao did not run
+	float aoRange;		// its rays' length, map units
+	uint aoRays;		// a pixel's rays a frame
+	uint aoMaxHistory;
+	uint aoImage;		// RGBA16F: occlusion (1 open), frames, viewZ
+	uint aoHistory;		// the frame before's; ~0u: none
+	uint64_t gridCells;	// uint4 per cell: first entry, entries, first light, lights; 0: no grid
+	uint64_t gridEntries;	// GpuGridEntry
+	uint64_t gridLights;	// GpuGridLight per light
+	uint64_t flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
+	float2 gridOrigin;	// the lowest corner, map units
+	uint gridWidth, gridHeight;
+	float gridShare;	// the chance a candidate comes from the whole level's table
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid
 #define PT_F_INVERSE		2u	// invulnerability: inverted grey, sky excepted
 #define PT_F_REF		4u	// -rtref: the light pass adds into refImage
 #define PT_F_RAW		8u	// the resolve reads lightImage: neither NRD nor the accumulation ran
+
+// The shadow signal's colours: lit, blocked.
+#define PT_SHADOW_LIT		float3(1.0, 0.9, 0.7)
+#define PT_SHADOW_BLOCKED	float3(0.05, 0.12, 0.45)
 
 struct PathPush
 {

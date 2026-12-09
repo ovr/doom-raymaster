@@ -4,11 +4,12 @@
 
 // One path per pixel from the G-buffer's surface, its albedo divided out (the denoiser's input):
 //
-//   direct     RIS over the alias table's lights, one shadow ray (walls, masked texels, cards)
+//   direct     RIS over the light grid's cell, one shadow ray (walls, masked texels, cards)
 //   bounce     a cosine ray; an emitter or the sky it hits counts with MIS against direct;
 //              where it lands, direct light again times that albedo (no fill: it does not bounce)
 //
-// The sector light's fill is not here: pt_resolve_cs adds it, noise-free.
+// The sector light's fill is not here: pt_resolve_cs adds it, noise-free. P.signal picks what the
+// denoiser gets: both, one of them, or the shadow ray's outcome for the showcase's views.
 
 #include "path.hlsli"
 
@@ -20,8 +21,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (p.x >= (int)P.width || p.y >= (int)P.height)
 		return;
 	const Surface s = LoadSurfaceAt(P.gbuffer, p);
-	float3 light = 0;
-	float hitDistance = 0;
+	float3 direct = 0, bounce = 0;
+	float hitDistance = 0, visible = -1, near = 0;
 	if ((s.flags & PT_G_HIT) != 0 && (s.flags & PT_G_SKY) == 0)
 	{
 		uint rng = Hash((uint)p.x + Hash((uint)p.y + Hash(P.frameIndex * 977u + pc.pass)));
@@ -29,7 +30,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		const bool card = (s.flags & PT_G_CARD) != 0;
 		const uint self = s.thing != 0 ? s.thing - 1u : ~0u;
 		float normalisation;
-		light = DirectLight(x, s.normal, card, self, P.candidates, rng, normalisation);
+		direct = DirectLight(x, s.normal, card, self, P.candidates, true, rng, normalisation, visible, near);
 
 		// The bounce leaves the side the eye sees; things are left out of it.
 		const float3 dir = CosineDirection(s.normal, rng);
@@ -47,17 +48,25 @@ void main(uint3 id : SV_DispatchThreadID)
 			float3 emitted = h.sky ? SkyRadiance(dir) : HitEmission(h);
 			if (any(emitted > 0.0))
 			{
+				// The emitter reached by the bounce is direct light, MIS-weighted.
 				const float lightPdf = DirectPdf(emitted, cosX, normalisation);
-				light += emitted * (bsdfPdf * bsdfPdf / (bsdfPdf * bsdfPdf + lightPdf * lightPdf));
+				direct += emitted * (bsdfPdf * bsdfPdf / (bsdfPdf * bsdfPdf + lightPdf * lightPdf));
 			}
 			if (!h.sky)
 			{
-				float ignored;
-				const float3 there = DirectLight(h.position, h.normal, false, ~0u, P.bounceCandidates, rng, ignored);
-				light += Linear(h.texel) * there;
+				float ignored, seen, nearThere;
+				const float3 there = DirectLight(h.position, h.normal, false, ~0u, P.bounceCandidates, false, rng, ignored,
+					seen, nearThere);
+				bounce = Linear(h.texel) * there;
 			}
 		}
 	}
+
+	float3 light = P.signal == PT_SIGNAL_DIRECT ? direct : P.signal == PT_SIGNAL_BOUNCE ? bounce : direct + bounce;
+	if (P.signal == PT_SIGNAL_SHADOW)
+		light = visible > 0.5 ? PT_SHADOW_LIT : visible > -0.5 ? PT_SHADOW_BLOCKED : float3(0, 0, 0);
+	else if (P.signal == PT_SIGNAL_PICKS)
+		light = float3(near, 0, 0);
 
 	// Fireflies: a rare light seen through a crack can't be averaged away in time.
 	const float peak = max(light.r, max(light.g, light.b));

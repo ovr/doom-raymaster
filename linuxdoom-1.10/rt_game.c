@@ -4,6 +4,7 @@
 
 // The bridge from the game to the Vulkan renderer: rt_game.h, rt_api.h.
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,33 @@
 int		aspect_correct = 1;
 // The config's rtlight: the modern view path traced (1) or lit by id's COLORMAP (0).
 int		rt_lighting = 1;
+
+// The showcase's config: its state at start and its keys.
+int		rt_split = 0;
+int		rt_splitpos = 50;
+int		rt_show = 0;
+int		rt_ao = 60;
+int		rt_aorange = 96;
+int		key_rtlight = KEY_INS;
+int		key_rtsplit = KEY_HOME;
+int		key_rtshow = '\\';
+int		key_rtao = ';';
+int		key_rtsplitleft = '[';
+int		key_rtsplitright = ']';
+
+int RTG_StartLighting (void)
+{
+    int		p;
+
+    p = M_CheckParm ("-rtlight");
+    if (p && p < myargc-1 && !strcmp (myargv[p+1], "classic"))
+	return 0;
+    if (p && p < myargc-1 && !strcmp (myargv[p+1], "path"))
+	return 1;
+    if (p)
+	I_Error ("-rtlight classic|path");
+    return rt_lighting != 0;
+}
 
 #ifdef DOOM_RT
 
@@ -498,6 +526,291 @@ static void RTG_ExportScreen (void)
     RT_SetScreen (&screen);
 }
 
+// ---- The showcase: what the modern view shows, switched live by keys, options and -script.
+
+extern boolean	message_dontfuckwithme;
+extern boolean	chat_on;
+extern boolean	gamekeydown[];
+
+#define RTG_SWEEPSECONDS	8.0
+#define RTG_SWEEPSPAN		0.42
+#define RTG_DIVIDERSTEP		0.025
+
+static char*	rtg_shownames[RT_SHOW_COUNT] =
+{
+    "final", "raw", "path", "fill", "direct", "bounce", "albedo", "normals", "shadow", "picks", "ao"
+};
+
+static char*	rtg_showtitles[RT_SHOW_COUNT] =
+{
+    "View: final",
+    "View: raw, one path a pixel, no denoiser",
+    "View: path traced light only, no fill",
+    "View: sector fill only",
+    "View: direct light only",
+    "View: bounce light only, four times as bright",
+    "View: albedo",
+    "View: normals",
+    "View: shadow rays, lit or blocked",
+    "View: light picks near the pixel, a heat map",
+    "View: fill occlusion",
+};
+
+static rt_showcase_t	rtg_show;
+static boolean		rtg_showinit;
+static boolean		rtg_sweep;
+static double		rtg_sweepphase;
+static int64_t		rtg_sweepstart;
+static float		rtg_aoon;		// the strength the ao key gives back
+
+static float RTG_Clamp (double v, double lo, double hi)
+{
+    return (float) (v < lo ? lo : v > hi ? hi : v);
+}
+
+static int RTG_ShowByName (char* name)
+{
+    int		i;
+
+    for (i = 0 ; i < RT_SHOW_COUNT ; i++)
+	if (!_stricmp (name, rtg_shownames[i]))
+	    return i;
+    return -1;
+}
+
+static boolean RTG_Number (char* s, double* v)
+{
+    char*	end;
+
+    *v = strtod (s, &end);
+    return end != s && *end == 0;
+}
+
+// The divider runs 0.5 -+ RTG_SWEEPSPAN, starting where it stands.
+static void RTG_StartSweep (void)
+{
+    double	c;
+
+    c = (0.5 - rtg_show.divider) / RTG_SWEEPSPAN;
+    rtg_sweep = true;
+    rtg_sweepphase = acos (c < -1 ? -1 : c > 1 ? 1 : c);
+    rtg_sweepstart = I_GetTimeFixed ();
+}
+
+static void RTG_ShowcaseInit (void)
+{
+    double	v;
+    int		p;
+    boolean	sweep;
+
+    if (rtg_showinit)
+	return;
+    rtg_showinit = true;
+    rtg_show.lighting = RTG_StartLighting () ? RT_LIGHT_PATH : RT_LIGHT_CLASSIC;
+    rtg_show.split = rt_split != 0;
+    sweep = rt_split == 2;
+    rtg_show.divider = RTG_Clamp (rt_splitpos / 100.0, 0, 1);
+    rtg_show.show = rt_show >= 0 && rt_show < RT_SHOW_COUNT ? rt_show : RT_SHOW_FINAL;
+    rtg_show.ao = RTG_Clamp (rt_ao / 100.0, 0, 1);
+    rtg_show.aorange = RTG_Clamp (rt_aorange, 8, 1024);
+
+    // -rtsplit [<0..1>|sweep]
+    p = M_CheckParm ("-rtsplit");
+    if (p)
+    {
+	rtg_show.split = 1;
+	if (p < myargc-1 && !strcmp (myargv[p+1], "sweep"))
+	    sweep = true;
+	else if (p < myargc-1 && RTG_Number (myargv[p+1], &v))
+	{
+	    if (v < 0 || v > 1)
+		I_Error ("-rtsplit [<0..1>|sweep]");
+	    rtg_show.divider = (float) v;
+	    sweep = false;
+	}
+    }
+    p = M_CheckParm ("-rtshow");
+    if (p)
+    {
+	if (p == myargc-1 || RTG_ShowByName (myargv[p+1]) < 0)
+	    I_Error ("-rtshow final|raw|path|fill|direct|bounce|albedo|normals|shadow|picks|ao");
+	rtg_show.show = RTG_ShowByName (myargv[p+1]);
+    }
+    p = M_CheckParm ("-rtao");
+    if (p)
+    {
+	if (p == myargc-1 || !RTG_Number (myargv[p+1], &v) || v < 0 || v > 1)
+	    I_Error ("-rtao <strength, 0 to 1>");
+	rtg_show.ao = (float) v;
+    }
+    p = M_CheckParm ("-rtaorange");
+    if (p)
+    {
+	if (p == myargc-1 || !RTG_Number (myargv[p+1], &v) || v < 8 || v > 1024)
+	    I_Error ("-rtaorange <map units, 8 to 1024>");
+	rtg_show.aorange = (float) v;
+    }
+    rtg_aoon = rtg_show.ao > 0 ? rtg_show.ao : rt_ao > 0 ? rt_ao / 100.0f : 0.6f;
+    if (rtg_show.split && sweep)
+	RTG_StartSweep ();
+}
+
+static void RTG_ExportShowcase (void)
+{
+    double	t;
+
+    RTG_ShowcaseInit ();
+    if (rtg_sweep)
+    {
+	t = (I_GetTimeFixed () - rtg_sweepstart) / (double) FRACUNIT / TICRATE;
+	rtg_show.divider = (float) (0.5 - RTG_SWEEPSPAN * cos (rtg_sweepphase + 6.283185307179586 * t / RTG_SWEEPSECONDS));
+    }
+    RT_SetShowcase (&rtg_show);
+}
+
+static void RTG_Message (char* text)
+{
+    static char	buf[80];
+
+    strncpy (buf, text, sizeof(buf) - 1);
+    players[consoleplayer].message = buf;
+    message_dontfuckwithme = true;
+}
+
+boolean RTG_Responder (event_t* ev)
+{
+    char	buf[80];
+    int		key;
+
+    if (ev->type != ev_keydown || menuactive || chat_on || !RTG_ModernView ())
+	return false;
+    key = ev->data1;
+    if (key != key_rtlight && key != key_rtsplit && key != key_rtshow && key != key_rtao
+	&& key != key_rtsplitleft && key != key_rtsplitright)
+	return false;
+    RTG_ShowcaseInit ();
+    if (!RT_PathReady ())
+    {
+	RTG_Message ("Path tracing is not available");
+	return true;
+    }
+
+    if (key == key_rtlight)
+    {
+	rtg_show.lighting = rtg_show.lighting == RT_LIGHT_PATH ? RT_LIGHT_CLASSIC : RT_LIGHT_PATH;
+	RTG_Message (rtg_show.lighting == RT_LIGHT_PATH ? "Lighting: path traced" : "Lighting: classic, id's colormap");
+    }
+    else if (key == key_rtsplit)
+    {
+	// off, a fixed divider, a sweeping one
+	if (!rtg_show.split)
+	{
+	    rtg_show.split = 1;
+	    rtg_sweep = false;
+	    RTG_Message ("Split: classic left, path traced right");
+	}
+	else if (!rtg_sweep)
+	{
+	    RTG_StartSweep ();
+	    RTG_Message ("Split: sweeping");
+	}
+	else
+	{
+	    rtg_show.split = 0;
+	    rtg_sweep = false;
+	    RTG_Message ("Split: off");
+	}
+    }
+    else if (key == key_rtshow)
+    {
+	rtg_show.show = (rtg_show.show + (gamekeydown[KEY_RSHIFT] ? RT_SHOW_COUNT - 1 : 1)) % RT_SHOW_COUNT;
+	if (!rtg_show.split)
+	    rtg_show.lighting = RT_LIGHT_PATH;
+	RTG_Message (rtg_showtitles[rtg_show.show]);
+    }
+    else if (key == key_rtao)
+    {
+	if (rtg_show.ao > 0)
+	{
+	    rtg_aoon = rtg_show.ao;
+	    rtg_show.ao = 0;
+	    RTG_Message ("Fill occlusion: off");
+	}
+	else
+	{
+	    rtg_show.ao = rtg_aoon;
+	    sprintf (buf, "Fill occlusion: on, %d%%", (int) (rtg_show.ao * 100 + 0.5f));
+	    RTG_Message (buf);
+	}
+    }
+    else
+    {
+	rtg_show.split = 1;
+	rtg_sweep = false;
+	rtg_show.divider = RTG_Clamp (rtg_show.divider + (key == key_rtsplitleft ? -RTG_DIVIDERSTEP : RTG_DIVIDERSTEP), 0, 1);
+    }
+    return true;
+}
+
+boolean RTG_ScriptCommand (int argc, char** argv, boolean run)
+{
+    double	v;
+    int		show;
+
+    if (argc != 2)
+	return false;
+    if (!strcmp (argv[0], "light"))
+    {
+	if (strcmp (argv[1], "classic") && strcmp (argv[1], "path"))
+	    return false;
+	if (!run)
+	    return true;
+	RTG_ShowcaseInit ();
+	rtg_show.lighting = argv[1][0] == 'p' ? RT_LIGHT_PATH : RT_LIGHT_CLASSIC;
+    }
+    else if (!strcmp (argv[0], "split"))
+    {
+	if (strcmp (argv[1], "off") && strcmp (argv[1], "on") && strcmp (argv[1], "sweep")
+	    && (!RTG_Number (argv[1], &v) || v < 0 || v > 1))
+	    return false;
+	if (!run)
+	    return true;
+	RTG_ShowcaseInit ();
+	rtg_show.split = strcmp (argv[1], "off") != 0;
+	rtg_sweep = false;
+	if (!strcmp (argv[1], "sweep"))
+	    RTG_StartSweep ();
+	else if (RTG_Number (argv[1], &v))
+	    rtg_show.divider = (float) v;
+    }
+    else if (!strcmp (argv[0], "show"))
+    {
+	show = RTG_ShowByName (argv[1]);
+	if (show < 0)
+	    return false;
+	if (!run)
+	    return true;
+	RTG_ShowcaseInit ();
+	rtg_show.show = show;
+    }
+    else if (!strcmp (argv[0], "ao") || !strcmp (argv[0], "aorange"))
+    {
+	if (!RTG_Number (argv[1], &v) || (argv[0][2] ? v < 8 || v > 1024 : v < 0 || v > 1))
+	    return false;
+	if (!run)
+	    return true;
+	RTG_ShowcaseInit ();
+	if (argv[0][2])
+	    rtg_show.aorange = (float) v;
+	else
+	    rtg_show.ao = (float) v;
+    }
+    else
+	return false;
+    return true;
+}
+
+
 void RTG_LevelLoaded (void)
 {
     if (!RT_Active ())
@@ -527,6 +840,7 @@ void RTG_Frame (boolean viewdrawn)
     if (!RT_Active ())
 	return;
     RTG_ExportScreen ();
+    RTG_ExportShowcase ();
     if (!viewdrawn)
     {
 	RT_SetFrame (NULL);
@@ -612,6 +926,16 @@ boolean RTG_ModernView (void)
 }
 
 #else
+
+boolean RTG_Responder (event_t* ev)
+{
+    return false;
+}
+
+boolean RTG_ScriptCommand (int argc, char** argv, boolean run)
+{
+    return argc == 2;
+}
 
 void RTG_LevelLoaded (void)
 {

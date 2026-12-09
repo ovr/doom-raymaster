@@ -4,7 +4,8 @@
 
 // The path tracer's emitters: rt/data/lights.txt gives textures, flats and sprites an entry at
 // load; each frame lists the lights as they stand (wall pieces up to 64x128, flats and sky ceilings
-// in triangles of a 64 grid, spheres for sprites) into a power alias table.
+// in squares or triangles of a 64 grid, spheres for sprites) into a power alias table and a grid
+// of 128-unit cells that picks by power over distance.
 
 #pragma once
 
@@ -41,15 +42,20 @@ struct LightsFrame
 	const int32_t *translation = nullptr;	// textures, then flats
 	const rt_thing_t *things = nullptr;	// in the things BLAS's order
 	uint32_t numthings = 0;
+	bool grid = true;			// the light grid; else only the level's table
 };
 
 struct LightsOutput
 {
-	VkDeviceAddress lights = 0, entries = 0, materialEntry = 0, frameEntry = 0;
+	VkDeviceAddress lights = 0, entries = 0, materialEntry = 0, frameEntry = 0, flatTexels = 0;
 	uint32_t count = 0;
 	uint32_t skySlot = 0;
 	int32_t skyWidthmask = 0;
 	bool sky = false;	// some light comes from the sky
+	// The light grid (path.h); gridCells 0 without it.
+	VkDeviceAddress gridCells = 0, gridEntries = 0, gridLights = 0;
+	float gridX0 = 0, gridY0 = 0;
+	uint32_t gridWidth = 0, gridHeight = 0;
 };
 
 // The frame's lights into the upload ring.

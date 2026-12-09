@@ -267,7 +267,10 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 	if (!data || !d.palette || vw.rect.z <= vw.rect.x || vw.rect.w <= vw.rect.y)
 		return false;
 
-	if (path)
+	// The split view: id's lighting over the whole view first, with the flash's palette; the
+	// path tracer then draws right of the divider.
+	const bool split = path && PathSplit();
+	if (path && !split)
 	{
 		PathFrame f;
 		f.viewData = data;
@@ -282,16 +285,40 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 		return PathRecord(cmd, upload, f);
 	}
 
+	VkDeviceAddress classicData = data;
+	if (split)
+	{
+		ViewData c = d;
+		c.palette = palette;
+		classicData = upload.Push(&c, sizeof(c));
+		if (!classicData)
+			return false;
+	}
+
 	// The frame before's composite may still read the image.
 	ImageBarrier(cmd, vw.image.image,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vw.view);
-	Push(cmd, ViewPush{ data });
+	Push(cmd, ViewPush{ classicData });
 	vkCmdDispatch(cmd, (uint32_t)(vw.rect.z - vw.rect.x + 7) / 8, (uint32_t)(vw.rect.w - vw.rect.y + 7) / 8, 1);
 	ImageBarrier(cmd, vw.image.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_READ_BIT, VK_IMAGE_LAYOUT_GENERAL);
+	if (split)
+	{
+		PathFrame f;
+		f.viewData = data;
+		f.view = &d;
+		f.things = &things;
+		f.world = &world;
+		f.screen = &vw.screen;
+		f.size = layout.size;
+		f.dst = &vw.image;
+		f.frame = frame;
+		f.serial = serial;
+		return PathRecord(cmd, upload, f);
+	}
 	return true;
 }
 

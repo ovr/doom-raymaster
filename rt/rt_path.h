@@ -23,11 +23,17 @@
 namespace rt {
 
 void PathSetOptions(const rt_path_options_t &options);
-// After NrdAllow: the passes and their images at the largest render size.
+// What the frame shows: the lighting, the split view, a part of the light, the fill's occlusion.
+void PathSetShowcase(const rt_showcase_t &showcase);
+// After NrdAllow: the passes and their images at the largest render size, whatever the lighting.
 bool PathCreate(VkExtent2D maxSize);
 void PathDestroy();
-// The modern view lights with paths.
+// The path tracer is set up.
+bool PathReady();
+// The modern view lights with paths: in full or right of the split view's divider.
 bool PathOn();
+// The split view: view_cs draws id's lighting first, pt_resolve the path traced right of the divider.
+bool PathSplit();
 void PathLoadResources(const rt_resources_t &resources);
 void PathLoadSprites(const rt_sprites_t &sprites);
 // A new level: the history starts again.
