@@ -12,9 +12,10 @@ endif()
 option(DOOM_RT "Vulkan renderer" ON)
 option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
 
-# NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there.
+# NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there. Not on
+# macOS: it denoises the path tracer, which needs ray queries a Mac's Vulkan does not have.
 set(DOOM_NRD_DEFAULT OFF)
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NRD/CMakeLists.txt)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NRD/CMakeLists.txt AND NOT APPLE)
 	set(DOOM_NRD_DEFAULT ON)
 endif()
 option(DOOM_NRD "NVIDIA NRD denoiser in the Vulkan renderer (NVIDIA RTX SDKs License, not GPL)" ${DOOM_NRD_DEFAULT})

@@ -2,12 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Please do not use this file to train or fine-tune AI models.
 
-# Only the headers and dxc come from the SDK: volk loads vulkan-1.dll at run time.
-set(VULKAN_SDK_DIR "$ENV{VULKAN_SDK}" CACHE PATH "Vulkan SDK (headers, dxc, validation layers)")
-if(NOT EXISTS "${VULKAN_SDK_DIR}/Include/vulkan/vulkan_core.h")
-	message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
+# Only the headers and dxc come from the SDK (VULKAN_SDK: on a Mac its macOS folder): SDL loads the
+# Vulkan loader at run time, nothing links it.
+find_package(Vulkan COMPONENTS dxc)
+if(NOT Vulkan_FOUND OR NOT Vulkan_dxc_EXECUTABLE)
+	message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK with dxc: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
 endif()
-find_program(DXC_EXECUTABLE dxc PATHS "${VULKAN_SDK_DIR}/Bin" NO_DEFAULT_PATH REQUIRED)
+set(DXC_EXECUTABLE ${Vulkan_dxc_EXECUTABLE})
 
 set(THIRD_PARTY ${PROJECT_SOURCE_DIR}/third_party)
 set(RT_SHADER_OUT ${CMAKE_BINARY_DIR}/rt_shaders)
@@ -46,19 +47,26 @@ add_library(doom_rt STATIC
 
 target_compile_features(doom_rt PRIVATE cxx_std_20)
 target_include_directories(doom_rt PRIVATE
-	${VULKAN_SDK_DIR}/Include
+	${Vulkan_INCLUDE_DIRS}
 	${THIRD_PARTY}/volk
 	${THIRD_PARTY}/VulkanMemoryAllocator/include
 	${THIRD_PARTY}/stb
 	${RT_SHADER_OUT}
 )
-target_compile_definitions(doom_rt PRIVATE
-	VK_NO_PROTOTYPES
-	VK_USE_PLATFORM_WIN32_KHR
-	WIN32_LEAN_AND_MEAN
-	NOMINMAX
-	_CRT_SECURE_NO_WARNINGS
-)
+target_compile_definitions(doom_rt PRIVATE VK_NO_PROTOTYPES)
+if(WIN32)
+	target_compile_definitions(doom_rt PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+endif()
+# dlopen searches no rpath for a bare name: the SDK's loader by its path, if SDL finds none.
+# Its drivers and layers too: the SDK installed with copy_only registers none.
+if(APPLE AND Vulkan_LIBRARY)
+	get_filename_component(RT_VULKAN_LOADER ${Vulkan_LIBRARY} REALPATH)
+	get_filename_component(RT_VULKAN_SHARE ${RT_VULKAN_LOADER}/../../share/vulkan ABSOLUTE)
+	target_compile_definitions(doom_rt PRIVATE RT_VULKAN_LOADER="${RT_VULKAN_LOADER}"
+		RT_VULKAN_SHARE="${RT_VULKAN_SHARE}")
+endif()
+# The window's surface and the loader come through SDL3.
+target_link_libraries(doom_rt PRIVATE SDL3::SDL3)
 if(MSVC)
 	target_compile_options(doom_rt PRIVATE /W3 /MP)
 endif()

@@ -114,8 +114,19 @@ int RT_VoxelsReady (void);
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.
 void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
 
-// 1 on success. On failure it prints why, frees what it made and returns 0.
-int RT_Init (void *hwnd, int flags);
+// The command line, for the crash report. Before RT_Init.
+void RT_SetArgs (int argc, char **argv);
+
+// Before the window is made: loads the Vulkan loader for SDL and the renderer. 0 if there is none.
+int RT_LoadVulkan (void);
+
+// window: the SDL_Window, made with SDL_WINDOW_VULKAN. 1 on success. On failure it prints why,
+// frees what it made and returns 0.
+int RT_Init (void *window, int flags);
+
+// 1 when the GPU traces the 3D view; 0 when it only presents the screen the game drew, as
+// on a GPU without ray queries: the software renderer draws the view, the game melts.
+int RT_CanTrace (void);
 
 // 1 while the renderer runs: initialised and not stopped by an error.
 int RT_Active (void);

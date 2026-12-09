@@ -468,7 +468,11 @@ std::string Now(const char *fmt)
 {
 	const time_t t = time(nullptr);
 	struct tm local;
+#ifdef _WIN32
 	localtime_s(&local, &t);
+#else
+	localtime_r(&t, &local);
+#endif
 	char text[64];
 	strftime(text, sizeof(text), fmt, &local);
 	return text;
@@ -490,7 +494,10 @@ void WriteReport(const char *what)
 	else if (dg.lost && ctx.options.breadcrumbs && ctx.bufferMarker)
 		text += "The GPU stopped in: no pass. A page fault does not stop the commands that make it: the driver "
 			"loses the device later, so the fault may lie in a frame finished before (below).\n";
-	text += Format("Command line: %s\n", GetCommandLineA());
+	std::string args;
+	for (int i = 0; i < g_argc; i++)
+		args += (i ? " " : "") + std::string(g_argv[i]);
+	text += Format("Command line: %s\n", args.c_str());
 	text += Format("GPU: %s, %s %s, Vulkan %u.%u.%u\n", ctx.properties.deviceName, ctx.driver.driverName,
 		ctx.driver.driverInfo, VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api));
 	text += Format("Options: %u frames in flight; validation %s%s%s; shader checks %s; robustness2 %s; "

@@ -12,6 +12,7 @@
 //                the screen and the border flat beside it, transparent where the view shows;
 //                composite_cs -> the frame at the render size, which present fits to the window
 //   melt:        palette_cs (the menu only) and composite_cs over the melt of two kept frames
+//   2D only:     without ray tracing palette_cs -> s.screen, the whole screen as the game drew it
 //
 // -rtnrdtest gives present another image: its NRD frame (rt_nrd_test.cpp).
 
@@ -166,8 +167,8 @@ bool CreateResources()
 	max.height = std::max(max.height, s.fixedSize.height);
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
 	s.presentPipeline = CreateGraphicsPipeline(RT_SPIRV(present_vs), RT_SPIRV(present_ps), swap.format.format);
-	return s.palettePipeline && s.presentPipeline && WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max)
-		&& FaultCreate();
+	return s.palettePipeline && s.presentPipeline
+		&& (!ctx.rayTracing || (WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max) && FaultCreate()));
 }
 
 void DestroyResources()
@@ -207,6 +208,7 @@ void Destroy()
 	DestroyDevice();
 	DestroySurface();
 	DestroyInstance();
+	UnloadVulkan();
 	s = State();
 }
 
@@ -227,7 +229,7 @@ void DescribeFrame(uint32_t slot, bool keep)
 	char text[256];
 	int n = snprintf(text, sizeof(text), "frame %llu%s, tic %d, map %s, %s view %ux%u", (unsigned long long)s.presented,
 		keep ? " (a melt's end, not presented)" : "", WorldTic(), WorldMapName(),
-		!s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
+		!ctx.rayTracing ? "no" : !s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
 		s.renderSize.width, s.renderSize.height);
 	if (v && n > 0 && n < (int)sizeof(text))
 		snprintf(text + n, sizeof(text) - n, ", camera (%.1f, %.1f, %.1f) angle %.1f pitch %d", v->x / 65536.0,
@@ -284,6 +286,18 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 	pp.screen = screenAddress;
 	pp.palette = paletteAddress;
 	pp.mask = maskAddress;
+
+	if (!ctx.rayTracing)
+	{
+		// The game drew all of it, melt included.
+		pp.mask = 0;
+		pp.dstImage = s.screen.imageSlot;
+		pp.canvasWidth = RT_SCREEN_WIDTH;
+		RecordPalettePass(cmd, s.screen, pp);
+		StatsMark(cmd, s.frame, "palette");
+		s.lastMasked = s.lastTraced = false;
+		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
+	}
 
 	if (s.melting)
 	{
@@ -630,7 +644,18 @@ void RT_SetRenderSize(int width, int height, int maxwidth, int maxheight)
 		s.maxSize = {};
 }
 
-int RT_Init(void *hwnd, int flags)
+void RT_SetArgs(int argc, char **argv)
+{
+	g_argc = argc;
+	g_argv = argv;
+}
+
+int RT_LoadVulkan(void)
+{
+	return LoadVulkan() ? 1 : 0;
+}
+
+int RT_Init(void *window, int flags)
 {
 	if (s.ready)
 		return 1;
@@ -645,9 +670,11 @@ int RT_Init(void *hwnd, int flags)
 	o.checks = o.checks || (flags & (RT_INIT_CHECKS | RT_INIT_DEBUG));
 	o.breadcrumbs = !(flags & RT_INIT_NOBREADCRUMBS);
 	o.shaderStats = (flags & RT_INIT_STATS) != 0;
-	if (!CreateInstance(flags & RT_INIT_DEBUG)
-		|| !CreateSurface((HWND)hwnd)
-		|| !CreateDevice(swap.surface)
+	bool ok = CreateInstance(flags & RT_INIT_DEBUG) && CreateSurface(window) && CreateDevice(swap.surface);
+	// Without ray tracing the views are the software renderer's: the frame is the screen alone.
+	s.modern = s.modern && ctx.rayTracing;
+	s.compare = s.compare && ctx.rayTracing;
+	if (!ok
 		|| !ChooseSurfaceFormat(flags & RT_INIT_NOVSYNC)
 		|| !CreateBindless()
 		|| !StatsCreate((flags & RT_INIT_STATS) != 0)
@@ -660,7 +687,7 @@ int RT_Init(void *hwnd, int flags)
 	s.resize = !swap.swapchain;
 	s.check = (flags & RT_INIT_CHECK) != 0;
 	s.ready = true;
-	NrdAllow(!(flags & RT_INIT_NONRD));
+	NrdAllow(ctx.rayTracing && !(flags & RT_INIT_NONRD));
 	if (s.modern)
 		PathCreate(ViewMaxSize());
 	if (flags & RT_INIT_NRDTEST)
@@ -673,7 +700,8 @@ int RT_Init(void *hwnd, int flags)
 	printf("RT_Init: %s, %s %s, Vulkan %u.%u.%u, %s, %s view\n", ctx.properties.deviceName,
 		ctx.driver.driverName, ctx.driver.driverInfo,
 		VK_API_VERSION_MAJOR(api), VK_API_VERSION_MINOR(api), VK_API_VERSION_PATCH(api),
-		PresentModeName(swap.presentMode), !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
+		PresentModeName(swap.presentMode), !ctx.rayTracing ? "no 3D" : !s.modern ? "classic" : PathOn()
+		? "modern, path-traced" : "modern");
 	printf("RT_Init: crash diagnostics: breadcrumbs %s, device fault %s, binding reports %s, shader checks %s%s\n",
 		!o.breadcrumbs ? "off" : !ctx.bufferMarker ? "unavailable" : ctx.coherentMemory ? "on (device-coherent)" : "on",
 		ctx.deviceFault ? "on" : "unavailable", ctx.bindingReport ? "on" : "unavailable", DiagChecks() ? "on" : "off",
@@ -682,10 +710,16 @@ int RT_Init(void *hwnd, int flags)
 	return 1;
 }
 
+int RT_CanTrace(void)
+{
+	return s.ready && ctx.rayTracing;
+}
+
 void RT_Resize(int width, int height)
 {
 	s.minimized = width <= 0 || height <= 0;
 	s.resize = true;
+	swap.windowSize = { (uint32_t)std::max(width, 0), (uint32_t)std::max(height, 0) };
 }
 
 void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
@@ -697,7 +731,7 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 
 void RT_WipeStart(void)
 {
-	if (!s.ready || s.failed || !s.shown.image)
+	if (!s.ready || s.failed || !s.shown.image || !ctx.rayTracing)
 		return;
 	VkCommandBuffer cmd = BeginOneShot();
 	if (!cmd)
@@ -914,7 +948,7 @@ int RT_Active(void)
 
 void RT_LoadResources(const rt_resources_t *resources)
 {
-	if (s.ready && !s.failed)
+	if (s.ready && !s.failed && ctx.rayTracing)
 	{
 		WorldLoadResources(*resources);
 		PathLoadResources(*resources);
@@ -924,7 +958,7 @@ void RT_LoadResources(const rt_resources_t *resources)
 
 void RT_LoadSprites(const rt_sprites_t *sprites)
 {
-	if (s.ready && !s.failed)
+	if (s.ready && !s.failed && ctx.rayTracing)
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
@@ -941,7 +975,7 @@ void RT_SetLevelFrames(const int32_t *frames, int32_t count)
 
 void RT_LoadLevel(const rt_level_t *level)
 {
-	if (s.ready && !s.failed)
+	if (s.ready && !s.failed && ctx.rayTracing)
 	{
 		WorldLoadLevel(*level);
 		PathLevelLoaded();
@@ -950,7 +984,7 @@ void RT_LoadLevel(const rt_level_t *level)
 
 void RT_SetFrame(const rt_frame_t *frame)
 {
-	if (s.ready && !s.failed)
+	if (s.ready && !s.failed && ctx.rayTracing)
 		WorldSetFrame(frame);
 }
 

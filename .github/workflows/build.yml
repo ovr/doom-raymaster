@@ -1,0 +1,93 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time), plays Freedoom's
+# demo1 under the harness with sw and swsplit, and checks that both platforms give the same game
+# state every tic and the same frames.
+name: build
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+            exe: build/Release/doom.exe
+          - os: macos-latest
+            name: macos
+            exe: build/doom
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.1
+          cache: true
+
+      - name: Configure
+        run: |
+          # The macOS SDK keeps its headers, libraries and dxc in a folder of its own.
+          if [ -d "$VULKAN_SDK/macOS" ]; then export VULKAN_SDK="$VULKAN_SDK/macOS"; fi
+          echo "VULKAN_SDK=$VULKAN_SDK"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cmake -S . -B build -A x64 -DDOOM_NRD=OFF
+          else
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDOOM_NRD=OFF
+          fi
+
+      - name: Build
+        run: |
+          cmake --build build --config Release > build.log 2>&1 || { grep -E "error" build.log; exit 1; }
+          grep -E "warning" build.log | grep -v third_party | sort -u || true
+
+      - name: Freedoom
+        run: |
+          curl -sL -o freedoom.zip https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+          # windows-latest has no unzip any more; Python is on both runners.
+          python3 -m zipfile -e freedoom.zip . 2>/dev/null || python -m zipfile -e freedoom.zip .
+
+      - name: Demo under the harness
+        run: |
+          mkdir -p run && cd run
+          for r in sw swsplit; do
+            "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -renderer $r -playdemo demo1 \
+              -fixedfps 35 -capture $r -captureat tic:100,tic:500,tic:1000 -captureexit \
+              -statehash $r/statehash.txt -nosound -nomouse -noactivate > $r.log 2>&1 \
+              || { cat $r.log; exit 1; }
+            tail -n 3 $r.log
+          done
+          cmp sw/statehash.txt swsplit/statehash.txt
+          for f in sw/*.png; do cmp "$f" "swsplit/$(basename "$f")"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: run-${{ matrix.name }}
+          path: run
+
+  compare:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Windows and macOS give the same tics and frames
+        run: |
+          for r in sw swsplit; do
+            cmp run-windows/$r/statehash.txt run-macos/$r/statehash.txt
+            for f in run-windows/$r/*.png; do cmp "$f" "run-macos/$r/$(basename "$f")"; done
+          done
+          wc -l run-windows/sw/statehash.txt

@@ -13,7 +13,6 @@
 #define VMA_STATIC_VULKAN_FUNCTIONS 0
 #define VMA_DYNAMIC_VULKAN_FUNCTIONS 0
 
-#include <windows.h>
 #include <volk.h>
 #include <vk_mem_alloc.h>
 
@@ -82,6 +81,8 @@ struct Context
 	bool faultBinary = false;	// its vendor binary
 	bool bindingReport = false;	// VK_EXT_device_address_binding_report
 	bool robust = false;		// robustness2 is on
+	// Acceleration structures and ray queries: without them only the 2D presenter runs.
+	bool rayTracing = false;
 	bool lost = false;		// VK_ERROR_DEVICE_LOST was seen
 	bool pipelineStats = false;	// VK_KHR_pipeline_executable_properties, with -rtstats
 
@@ -112,6 +113,9 @@ bool Check(VkResult r, const char *what);
 const char *ResultName(VkResult r);
 
 bool CreateInstance(bool debug);
+// The game's command line, for the crash report.
+extern int g_argc;
+extern char **g_argv;
 bool CreateDevice(VkSurfaceKHR surface);
 bool CreateBindless();
 void DestroyDevice();
@@ -177,13 +181,18 @@ struct Swapchain
 	std::vector<VkImageView> views;
 	// Per image, not per frame: the frame's fence does not say when the present stops waiting.
 	std::vector<VkSemaphore> presentReady;
+	// The window's size in pixels, for a surface that leaves the swapchain's to the program.
+	VkExtent2D windowSize = {};
 };
 
 extern Swapchain swap;
 
 enum class SwapStatus { Ok, Empty, Failed };
 
-bool CreateSurface(HWND hwnd);
+bool LoadVulkan();
+void UnloadVulkan();
+// window: the game's SDL_Window, made with SDL_WINDOW_VULKAN.
+bool CreateSurface(void *window);
 bool ChooseSurfaceFormat(bool novsync);
 SwapStatus RecreateSwapchain();
 void DestroySwapchain();
