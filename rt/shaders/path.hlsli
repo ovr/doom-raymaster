@@ -318,9 +318,9 @@ float CellPdf(uint4 cell, uint light)
 	return 0;
 }
 
-// A light from the cell's table, or with gridShare's chance from the level's (so no light is
-// ever out of reach); pmf: the chance of this pick by either.
-uint PickLightAt(uint4 cell, inout uint rng, out float pmf)
+// A light from the level's table (so no light is ever out of reach) or the cell's; pmf: the
+// chance of this pick in the mixture that takes share from the level's.
+uint PickLightAt(uint4 cell, bool fromLevel, float share, inout uint rng, out float pmf)
 {
 	if (cell.y == 0)
 	{
@@ -328,8 +328,7 @@ uint PickLightAt(uint4 cell, inout uint rng, out float pmf)
 		pmf = LightPdf(light);
 		return light;
 	}
-	const float share = P.gridShare;
-	if (Random(rng) < share)
+	if (fromLevel)
 	{
 		const uint light = PickLight(rng);
 		pmf = share * LightPdf(light) + (1.0 - share) * CellPdf(cell, light);
@@ -486,10 +485,18 @@ float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count
 	float wsum = 0, chosenTarget = 0;
 	LightSample chosen = (LightSample)0;
 	float3 chosenDir = 0;
+	// Only the first candidate may come from the level's table, by the chance that keeps gridShare
+	// of the picks; a choice per candidate ran both paths in a wave. RIS over the mixture's pdf
+	// (the balance heuristic) stays unbiased.
+	const float levelChance = min(P.gridShare * (float)count, 1.0);
+	const float share = levelChance / (float)count;
 	for (uint i = 0; i < count; i++)
 	{
 		float pmf;
-		const uint light = PickLightAt(cell, rng, pmf);
+		bool fromLevel = false;
+		if (i == 0)
+			fromLevel = Random(rng) < levelChance;
+		const uint light = PickLightAt(cell, fromLevel, share, rng, pmf);
 		const LightSample s = SampleLight(light, pmf, x, rng);
 		if (P.signal == PT_SIGNAL_PICKS)
 		{

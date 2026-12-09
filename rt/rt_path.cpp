@@ -42,8 +42,9 @@ constexpr float kCut = 128.0f;		// a camera jump this far restarts the history
 constexpr float kNear = 1.0f, kFar = 65536.0f;
 // The fill's occlusion: rays a pixel a frame and the frames averaged.
 constexpr uint32_t kAoRays = 1, kAoHistory = 32;
-// The light grid: the chance a candidate comes from the whole level's table instead of the cell's.
-constexpr float kGridShare = 0.1f;
+// The light grid: the share of candidates from the whole level's table instead of the cell's;
+// with 8 candidates, always the first.
+constexpr float kGridShare = 1.0f / kCandidates;
 
 static_assert(PT_SHOW_FINAL == RT_SHOW_FINAL && PT_SHOW_RAW == RT_SHOW_RAW && PT_SHOW_PATH == RT_SHOW_PATH
 	&& PT_SHOW_FILL == RT_SHOW_FILL && PT_SHOW_DIRECT == RT_SHOW_DIRECT && PT_SHOW_BOUNCE == RT_SHOW_BOUNCE

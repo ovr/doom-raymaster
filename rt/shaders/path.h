@@ -171,7 +171,7 @@ struct PathData
 	uint64_t flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
 	float2 gridOrigin;	// the lowest corner, map units
 	uint gridWidth, gridHeight;
-	float gridShare;	// the chance a candidate comes from the whole level's table
+	float gridShare;	// the share of candidates from the whole level's table
 	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
 	uint halfMotionImage;
 	uint gridEntryCount;	// the entries gridEntries holds, for the shader checks
