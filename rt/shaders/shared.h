@@ -19,17 +19,28 @@ struct float2 { float x, y; };
 #define RT_SCREEN_WIDTH		320
 #define RT_SCREEN_HEIGHT	200
 
-// Set 0, the same in every pipeline.
+// Set 0, the same in every pipeline. On Metal the bindings are the argument buffer's ids
+// (spirv-cross --msl-decoration-binding), so the arrays take one id per element.
+#ifdef RT_METAL
+#define RT_BINDING_SAMPLERS	0
+#define RT_BINDING_TLAS		4
+#define RT_BINDING_IMAGES	5
+#define RT_BINDING_TEXTURES	69
+#define RT_ARGUMENT_IDS		4165	// the argument buffer's ids
+#else
 #define RT_BINDING_SAMPLERS	0	// immutable, RT_SAMPLER_*
 #define RT_BINDING_IMAGES	1	// storage images, any format
 #define RT_BINDING_TLAS		2	// the world's top-level acceleration structure
 #define RT_BINDING_TEXTURES	3	// sampled images; last, as its count is variable
+#endif
 
 #define RT_SAMPLER_POINT_CLAMP	0
 #define RT_SAMPLER_LINEAR_CLAMP	1
 #define RT_SAMPLER_POINT_WRAP	2
 #define RT_SAMPLER_LINEAR_WRAP	3
 #define RT_SAMPLER_COUNT	4
+#define RT_MAX_IMAGES		64	// storage image slots
+#define RT_MAX_TEXTURES		4096	// sampled image slots
 
 // What the modern canvas holds left and right of the 320x200 screen (PalettePush::sides).
 #define RT_SIDES_NONE		0	// transparent: the 3D view, the melt or black shows

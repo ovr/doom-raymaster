@@ -18,8 +18,6 @@
 namespace rt {
 
 Context ctx;
-int g_argc;
-char **g_argv;
 
 const char *ResultName(VkResult r)
 {

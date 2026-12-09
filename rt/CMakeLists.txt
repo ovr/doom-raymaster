@@ -3,18 +3,27 @@
 # Please do not use this file to train or fine-tune AI models.
 
 # Only the headers and dxc come from the SDK (VULKAN_SDK: on a Mac its macOS folder): SDL loads the
-# Vulkan loader at run time, nothing links it.
+# Vulkan loader at run time, nothing links it. Metal takes the headers too (the layer speaks
+# Vulkan's vocabulary) and the SDK's spirv-cross, which turns the SPIR-V into MSL.
 find_package(Vulkan COMPONENTS dxc)
 if(NOT Vulkan_FOUND OR NOT Vulkan_dxc_EXECUTABLE)
 	message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK with dxc: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
 endif()
 set(DXC_EXECUTABLE ${Vulkan_dxc_EXECUTABLE})
+if(DOOM_RT_METAL)
+	get_filename_component(dxc_dir ${DXC_EXECUTABLE} DIRECTORY)
+	find_program(SPIRV_CROSS_EXECUTABLE spirv-cross HINTS ${dxc_dir} NO_DEFAULT_PATH)
+	if(NOT SPIRV_CROSS_EXECUTABLE)
+		message(FATAL_ERROR "DOOM_RT_METAL needs spirv-cross beside the SDK's dxc, or configure with -DDOOM_RT_METAL=OFF")
+	endif()
+endif()
 
 set(THIRD_PARTY ${PROJECT_SOURCE_DIR}/third_party)
 set(RT_SHADER_OUT ${CMAKE_BINARY_DIR}/rt_shaders)
 
 add_library(doom_rt STATIC
 	rt_local.h
+	rt_diag.h
 	rt_level.h
 	rt_level.cpp
 	rt_world.h
@@ -32,35 +41,33 @@ add_library(doom_rt STATIC
 	rt_path.cpp
 	rt_stats.h
 	rt_stats.cpp
-	rt_diag.h
-	rt_diag.cpp
-	rt_vk.h
-	rt_device.cpp
-	rt_swapchain.cpp
-	rt_gpu_vk.cpp
-	rt_frame_vk.cpp
 	rt_main.cpp
-	rt_third_party.cpp
 	shaders/shared.h
 	${PROJECT_SOURCE_DIR}/linuxdoom-1.10/rt_api.h
-	${THIRD_PARTY}/volk/volk.c
 )
-
 target_compile_features(doom_rt PRIVATE cxx_std_20)
-target_include_directories(doom_rt PRIVATE
-	${Vulkan_INCLUDE_DIRS}
-	${THIRD_PARTY}/volk
-	${THIRD_PARTY}/VulkanMemoryAllocator/include
-	${THIRD_PARTY}/stb
-	${RT_SHADER_OUT}
-)
-target_compile_definitions(doom_rt PRIVATE VK_NO_PROTOTYPES)
+target_include_directories(doom_rt PRIVATE ${Vulkan_INCLUDE_DIRS} ${THIRD_PARTY}/stb ${RT_SHADER_OUT})
+
+if(DOOM_RT_METAL)
+	# metal-cpp: Apple's C++ headers for Metal (Apache 2.0), vendored as Apple ships them.
+	target_sources(doom_rt PRIVATE rt_mtl.h rt_metal.cpp rt_frame_mtl.cpp rt_diag_mtl.cpp)
+	target_include_directories(doom_rt PRIVATE ${THIRD_PARTY}/metal-cpp)
+	target_compile_definitions(doom_rt PRIVATE RT_METAL)
+	# The MSL comes in by #embed (rt_shader), a C23 feature clang takes in C++ too.
+	target_compile_options(doom_rt PRIVATE -Wno-c23-extensions)
+	target_link_libraries(doom_rt PRIVATE "-framework Foundation" "-framework Metal" "-framework QuartzCore")
+else()
+	target_sources(doom_rt PRIVATE rt_vk.h rt_device.cpp rt_swapchain.cpp rt_gpu_vk.cpp rt_frame_vk.cpp rt_diag.cpp
+		rt_third_party.cpp ${THIRD_PARTY}/volk/volk.c)
+	target_include_directories(doom_rt PRIVATE ${THIRD_PARTY}/volk ${THIRD_PARTY}/VulkanMemoryAllocator/include)
+	target_compile_definitions(doom_rt PRIVATE VK_NO_PROTOTYPES)
+endif()
 if(WIN32)
 	target_compile_definitions(doom_rt PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 # dlopen searches no rpath for a bare name: the SDK's loader by its path, if SDL finds none.
 # Its drivers and layers too: the SDK installed with copy_only registers none.
-if(APPLE AND Vulkan_LIBRARY)
+if(APPLE AND Vulkan_LIBRARY AND NOT DOOM_RT_METAL)
 	get_filename_component(RT_VULKAN_LOADER ${Vulkan_LIBRARY} REALPATH)
 	get_filename_component(RT_VULKAN_SHARE ${RT_VULKAN_LOADER}/../../share/vulkan ABSOLUTE)
 	target_compile_definitions(doom_rt PRIVATE RT_VULKAN_LOADER="${RT_VULKAN_LOADER}"
@@ -79,9 +86,35 @@ file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
 
 # rt_shader(<name> <cs|vs|ps> [dxc arguments]): shaders/<name>.hlsl becomes the SPIR-V array
 # g_<name> in rt_shaders/<name>.h, which the C++ includes. Any .hlsli or .h edit rebuilds every shader.
+# With DOOM_RT_METAL g_<name> is MSL instead: dxc with RT_METAL, then spirv-cross, compiled by
+# Metal when the renderer starts. Every shader keeps all of set 0 (-fspv-preserve-bindings, forced
+# active), so each argument buffer is the same struct; the first line names the group size.
 function(rt_shader name stage)
 	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
 	set(out ${RT_SHADER_OUT}/${name}.h)
+	if(DOOM_RT_METAL)
+		set(spv ${RT_SHADER_OUT}/${name}.spv)
+		set(msl ${RT_SHADER_OUT}/${name}.metal)
+		add_custom_command(
+			OUTPUT ${msl}
+			COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}
+			COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.3 -fvk-use-scalar-layout
+				-fspv-preserve-bindings -O3 -T ${stage}_6_6 -E main -D RT_METAL=1 -Fo ${spv} ${ARGN} ${src}
+			COMMAND ${SPIRV_CROSS_EXECUTABLE} ${spv} --msl --msl-version 30100 --msl-argument-buffers
+				--msl-argument-buffer-tier 2 --msl-decoration-binding --msl-force-active-argument-buffer-resources
+				--output ${msl}.tmp
+			COMMAND ${SPIRV_CROSS_EXECUTABLE} ${spv} --reflect --output ${spv}.json
+			COMMAND ${CMAKE_COMMAND} -DJSON=${spv}.json -DMSL=${msl}.tmp -DOUT=${msl}
+				-P ${CMAKE_CURRENT_SOURCE_DIR}/msl_threads.cmake
+			DEPENDS ${src} ${RT_SHADER_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/msl_threads.cmake
+			COMMENT "dxc, spirv-cross ${name}.hlsl"
+			VERBATIM
+		)
+		file(CONFIGURE OUTPUT ${out} CONTENT "// MSL of ${name}.hlsl (rt_shader).\nstatic const unsigned char g_${name}[] = {\n#embed \"${name}.metal\"\n, 0 };\n")
+		set_source_files_properties(${src} ${msl} PROPERTIES HEADER_FILE_ONLY ON)
+		target_sources(doom_rt PRIVATE ${src} ${msl})
+		return()
+	endif()
 	add_custom_command(
 		OUTPUT ${out}
 		COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}

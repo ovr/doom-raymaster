@@ -11,7 +11,9 @@
 
 #define RT_FILE RT_FILE_TRACE_CS
 
+#ifndef RT_METAL
 [[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
+#endif
 [[vk::push_constant]] TracePush pc;
 
 [numthreads(RT_SCREEN_WIDTH, 1, 1)]

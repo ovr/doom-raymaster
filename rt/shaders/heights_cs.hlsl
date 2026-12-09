@@ -46,7 +46,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		else
 			z = max(min(b.floorheight, a.ceilingheight), a.floorheight);
 	}
-	RT_STORE(float3, pc.vertices + id.x * 12u, float3(xy, z / 65536.0));
+	RT_STORE3(pc.vertices + id.x * 12u, float3(xy, z / 65536.0));
 }
 
 #undef RT_FILE
