@@ -194,8 +194,15 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 	ray.Direction = b - a;
 	ray.TMin = 0.0;
 	ray.TMax = 0.999;
+	// The world first, opaque: a ray it blocks never runs the card and masked texel tests of the
+	// candidates the traversal meets before its first wall.
+	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> world;
+	world.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD, ray);
+	world.Proceed();
+	if (world.CommittedStatus() != COMMITTED_NOTHING)
+		return false;
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-	const uint mask = RT_MASK_WORLD | RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
+	const uint mask = RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
 	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
 	uint visits = 0;
 	while (q.Proceed())
