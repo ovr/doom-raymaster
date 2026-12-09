@@ -689,7 +689,7 @@ static float I_FloatParm (char* name)
     return p ? (float) atof (myargv[p+1]) : 0.0f;
 }
 
-// -rtlight classic|path (else the config's rtlight), -rtref N, -rtlights and -rtrelief <file>, the scales.
+// -rtlight classic|path (else the config's rtlight), -rtref N, -rtlights, -rtrelief, -rtreliefdir, the scales.
 static void I_InitPathOptions (void)
 {
     rt_path_options_t	o;
@@ -724,6 +724,10 @@ static void I_InitPathOptions (void)
     if (p && p == myargc-1)
 	I_Error ("I_InitGraphics: -rtrelief <file>");
     o.relieffile = p ? myargv[p+1] : NULL;
+    p = M_CheckParm ("-rtreliefdir");
+    if (p && p == myargc-1)
+	I_Error ("I_InitGraphics: -rtreliefdir <folder>");
+    o.reliefdir = p ? myargv[p+1] : NULL;
     o.fill = I_FloatParm ("-rtfill");
     o.emit = I_FloatParm ("-rtemit");
     o.sky = I_FloatParm ("-rtsky");

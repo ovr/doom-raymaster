@@ -202,7 +202,7 @@ struct WorldHit
 	int lightnum;	// id's light number with extralight and the walls' fake contrast; not clamped
 	uint material;	// translated texture, or numtextures + translated flat
 	uint plane;	// PLANE_*: a floor or ceiling of sector, which may move
-	float height;	// 1 at the relief's top (and without relief), 0 RELIEF_CAVITY_DEPTH below it
+	float height;	// 1 down to the relief's median (and without relief), 0 RELIEF_CAVITY_DEPTH below it
 	float3 shading;	// the relief's normal, toward the ray's side; normal without relief
 };
 
@@ -230,7 +230,7 @@ bool Relief(uint material, RayDesc ray, float t, float3 T, float3 B, float3 n, i
 {
 	if (d.relief == 0 || d.reliefDepth <= 0.0 || !RT_INDEX(material, d.numtextures + d.numflats, RT_ERR_MATERIAL))
 		return false;
-	const GpuRelief r = RT_LOAD(GpuRelief, d.relief + material * 16u);
+	const GpuRelief r = RT_LOAD(GpuRelief, d.relief + material * 20u);
 	if (r.scale <= 0.0 || !RT_TEXTURE_SLOT(r.slot))
 		return false;
 	// Full while a map unit covers 2 pixels, none at half a pixel, where it would only shimmer.
@@ -273,8 +273,9 @@ bool Relief(uint material, RayDesc ray, float t, float3 T, float3 B, float3 n, i
 	const float a = dPrev - (1.0 - hPrev), b = dCur - (1.0 - hCur);
 	const float dHit = b > a ? lerp(dPrev, dCur, saturate(a / (a - b))) : dCur;
 	uv += shift * dHit;
-	// In map units below the top, so the cavities fade out with the relief instead of at a line.
-	h.height = 1.0 - saturate(dHit * depth / RELIEF_CAVITY_DEPTH);
+	// In map units below the median, so the cavities fade out with the relief instead of at a line
+	// and the surface at large keeps its light.
+	h.height = 1.0 - saturate((dHit - (1.0 - r.rest)) * depth / RELIEF_CAVITY_DEPTH);
 	// The slope in map units per texel, no steeper than 60 degrees.
 	float2 g = float2(ReliefHeight(r, uv + float2(1, 0)) - ReliefHeight(r, uv - float2(1, 0)),
 		ReliefHeight(r, uv + float2(0, 1)) - ReliefHeight(r, uv - float2(0, 1))) * (0.5 * depth);

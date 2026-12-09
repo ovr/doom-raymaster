@@ -59,6 +59,7 @@ typedef struct
     int32_t	lightgrid;	// -rtgrid 0: lights picked from the whole level, not from the 128-unit grid
     int32_t	denoise;	// RT_DENOISE_*
     const char	*relieffile;	// -rtrelief: a table read instead of the built-in rt/data/relief.txt; NULL
+    const char	*reliefdir;	// -rtreliefdir: height maps <wall|flat>_<NAME>.pgm used over the built ones; NULL
 } rt_path_options_t;
 
 // Before RT_Init.

@@ -40,7 +40,7 @@ static_assert(offsetof(rt_view_t, zlight) == RT_VIEW_ZLIGHT);
 static_assert(sizeof(GpuView) == RT_VIEW_XTOVIEWANGLE);
 static_assert(sizeof(rt_sector_state_t) == 16 && sizeof(rt_side_state_t) == 16);
 static_assert(sizeof(GpuSeg) == 32 && sizeof(GpuSurface) == 16 && sizeof(GpuTexture) == 16);
-static_assert(sizeof(GpuRelief) == 16);
+static_assert(sizeof(GpuRelief) == 20);
 
 namespace {
 
@@ -534,7 +534,7 @@ void WorldLoadResources(const rt_resources_t &r)
 	std::vector<GpuRelief> reliefTable(relief.size());
 	for (size_t i = 0; i < relief.size(); i++)
 		reliefTable[i] = { w.images[firstRelief + i].textureSlot, reliefScale[i], (float)relief[i].width,
-			(float)relief[i].height };
+			(float)relief[i].height, relief[i].rest };
 
 	if (!UploadBuffer(w.textures, table.data(), table.size() * 4, 0, "world.textures")
 		|| !UploadBuffer(w.colormaps, r.colormaps, 34 * 256, 0, "world.colormaps")

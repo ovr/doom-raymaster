@@ -153,6 +153,7 @@ void PathSetOptions(const rt_path_options_t &options)
 	p.options = options;
 	p.show.lighting = options.lighting;
 	ReliefSetFile(options.relieffile);
+	ReliefSetDir(options.reliefdir);
 }
 
 void PathSetShowcase(const rt_showcase_t &show)
