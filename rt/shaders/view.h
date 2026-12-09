@@ -57,6 +57,8 @@ struct ViewData
 	int4 area;		// the 4:3 area the 320x200 screen fills: x, y, width, height
 	uint numthings;
 	uint seed;		// a new one every frame, for the fuzz
+	uint64_t relief;	// GpuRelief per material; 0 for none
+	float reliefDepth;	// parallax depth in map units; 0 off
 };
 
 struct ViewPush

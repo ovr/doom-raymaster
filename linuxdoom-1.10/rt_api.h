@@ -58,6 +58,8 @@ typedef struct
     float	fill, emit, sky;	// -rtfill, -rtemit, -rtsky: k_f, the emitters' and the sky's scale; 0 default
     int32_t	lightgrid;	// -rtgrid 0: lights picked from the whole level, not from the 128-unit grid
     int32_t	denoise;	// RT_DENOISE_*
+    const char	*relieffile;	// -rtrelief: a table read instead of the built-in rt/data/relief.txt; NULL
+    const char	*reliefdir;	// -rtreliefdir: height maps <wall|flat>_<NAME>.pgm used over the built ones; NULL
 } rt_path_options_t;
 
 // Before RT_Init.
@@ -74,10 +76,11 @@ enum
     RT_SHOW_DIRECT,	// direct light alone, denoised
     RT_SHOW_BOUNCE,	// the bounce alone, denoised
     RT_SHOW_ALBEDO,	// the texels' colour, unlit
-    RT_SHOW_NORMALS,	// world normals as colour
+    RT_SHOW_NORMALS,	// world normals as colour, the relief's where it has one
     RT_SHOW_SHADOW,	// shadow rays: warm where the picked light is seen, blue where blocked
     RT_SHOW_PICKS,	// how many lights a pixel picks from, a heat map
     RT_SHOW_AO,		// the fill's occlusion
+    RT_SHOW_RELIEF,	// the relief: its normals lit from the upper left, times its cavities
     RT_SHOW_COUNT
 };
 
@@ -89,6 +92,7 @@ typedef struct
     int32_t	show;		// RT_SHOW_*, right of the divider
     float	ao;		// the fill's occlusion: 0 none, 1 full
     float	aorange;	// its rays' length, map units
+    float	relief;		// parallax depth of walls and flats in map units, both lightings; 0 off
 } rt_showcase_t;
 
 void RT_SetShowcase (const rt_showcase_t *showcase);

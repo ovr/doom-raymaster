@@ -36,21 +36,26 @@ void main(uint3 id : SV_DispatchThreadID)
 		const float3 x = SurfacePosition(p, s.viewZ);
 		const bool card = (s.flags & PT_G_CARD) != 0;
 		const uint self = s.thing != 0 ? s.thing - 1u : ~0u;
+		float height;
+		const float3 ns = LoadShading(p, s, height);
 		float normalisation;
-		direct = DirectLight(x, s.normal, card, self, P.candidates, true, rng, normalisation, visible, near);
+		direct = DirectLight(x, s.normal, ns, card, self, P.candidates, true, rng, normalisation, visible, near);
 
-		// The bounce leaves the side the eye sees; things are left out of it.
-		const float3 dir = CosineDirection(s.normal, rng);
+		// The bounce leaves the side the eye sees, by the relief's cosine; one that would enter the
+		// surface is lost. Things are left out of it.
+		const float3 dir = CosineDirection(ns, rng);
 		RayDesc ray;
 		ray.Origin = x + s.normal * 0.25;
 		ray.Direction = dir;
 		ray.TMin = 0.0;
 		ray.TMax = 1.0e5;
-		const WorldHit h = TraceWorld(ray);
+		WorldHit h = (WorldHit)0;
+		if (dot(dir, s.normal) > 0.0)
+			h = TraceWorld(ray);
 		if (h.hit)
 		{
 			hitDistance = h.t;
-			const float cosX = dot(s.normal, dir);
+			const float cosX = dot(ns, dir);
 			const float bsdfPdf = cosX / kPi;
 			float3 emitted = h.sky ? SkyRadiance(dir) : HitEmission(h);
 			if (any(emitted > 0.0))
@@ -62,7 +67,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			if (!h.sky)
 			{
 				float ignored, seen, nearThere;
-				const float3 there = DirectLight(h.position, h.normal, false, ~0u, P.bounceCandidates, false, rng, ignored,
+				const float3 there = DirectLight(h.position, h.normal, h.normal, false, ~0u, P.bounceCandidates, false, rng, ignored,
 					seen, nearThere);
 				bounce = Linear(h.texel) * there;
 			}

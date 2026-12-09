@@ -25,6 +25,7 @@ void WriteEmpty(int2 p)
 	s.viewZ = 1.0e7;
 	s.normal = float3(0, 0, 1);
 	StoreSurface(p, s);
+	StoreShading(p, s.normal, s.normal, 1.0);
 	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), 0u);
 	g_images[P.viewZImage][p] = float4(1.0e7, 0, 0, 0);
 	g_images[P.motionImage][p] = float4(0, 0, 0, 0);
@@ -46,9 +47,9 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	const float2 pixel = float2(p) + 0.5;
 	const RayDesc ray = ViewRay(d.camera, pixel);
-	WorldHit world = TraceWorld(ray);
+	WorldHit world = TraceWorld(ray, true);
 	if (!world.hit)
-		world = TraceWorld(ViewRay(d.camera, pixel + float2(0.31, 0.27)));
+		world = TraceWorld(ViewRay(d.camera, pixel + float2(0.31, 0.27)), true);
 
 	Surface s = (Surface)0;
 	s.normal = float3(0, 0, 1);
@@ -57,6 +58,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	float3 motion = 0;	// the surface's move since the frame before
 	bool infinite = true;
 	uint overlay = 0;
+	float3 shading = s.normal;	// the world's relief; a card or a masked middle has none
+	float height = 1.0;
 	if (world.hit)
 	{
 		s.flags = PT_G_HIT | (world.sky ? PT_G_SKY : 0u);
@@ -65,6 +68,8 @@ void main(uint3 id : SV_DispatchThreadID)
 		{
 			position = world.position;
 			s.normal = world.normal;
+			shading = world.shading;
+			height = world.height;
 			s.sector = world.sector;
 			s.lightnum = world.lightnum;
 			s.entry = MaterialEntry(world.material);
@@ -153,6 +158,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			s.viewZ = dot(position - ray.Origin, d.camera.forward);
 			infinite = false;
 			motion = P.thingMotion != 0 ? RT_LOAD(float3, P.thingMotion + bestThing * 12u) : 0;
+			shading = s.normal;
+			height = 1.0;
 		}
 		else if (masked)
 		{
@@ -171,6 +178,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			s.viewZ = dot(position - ray.Origin, d.camera.forward);
 			infinite = false;
 			motion = 0;
+			shading = s.normal;
+			height = 1.0;
 		}
 	}
 
@@ -186,6 +195,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 
 	StoreSurface(p, s);
+	StoreShading(p, shading, s.normal, height);
 	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), overlay);
 	const float2 before = PreviousPixel(infinite ? ray.Origin + ray.Direction : position - motion, infinite);
 	const float2 size = float2(P.width, P.height);

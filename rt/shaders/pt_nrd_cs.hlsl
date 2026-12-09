@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// DOOM_NRD only: the G-buffer's normals in NRD's packing, for ReLAX (rt_nrd.h). A diffuse world:
-// roughness 1, material 0. At half size (PT_F_HALF) the viewZ and motion of each 2x2's top left too.
+// DOOM_NRD only: the relief's normals in NRD's packing, for ReLAX (rt_nrd.h): it lights by them,
+// so its edge stops follow them. A diffuse world: roughness 1, material 0. At half size (PT_F_HALF) the viewZ and motion of each 2x2's top left too.
 
 #include "path.hlsli"
 #include "NRD.hlsli"
@@ -22,7 +22,8 @@ void main(uint3 id : SV_DispatchThreadID)
 		return;
 	const int2 p = halfSize ? o * 2 : o;
 	const Surface s = LoadSurfaceAt(P.gbuffer, p);
-	g_images[pc.image][o] = NRD_FrontEnd_PackNormalAndRoughness(s.normal, 1.0, 0.0);
+	float height;
+	g_images[pc.image][o] = NRD_FrontEnd_PackNormalAndRoughness(LoadShading(p, s, height), 1.0, 0.0);
 	if (halfSize)
 	{
 		g_images[P.halfViewZImage][o] = g_images[P.viewZImage][p];

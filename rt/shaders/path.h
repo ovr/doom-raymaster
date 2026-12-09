@@ -94,6 +94,7 @@ struct GpuGridLight
 #define PT_SHOW_SHADOW		8
 #define PT_SHOW_PICKS		9
 #define PT_SHOW_AO		10
+#define PT_SHOW_RELIEF		11
 
 // What pt_light writes for the denoiser.
 #define PT_SIGNAL_LIGHT		0	// direct light and the bounce
@@ -103,6 +104,9 @@ struct GpuGridLight
 #define PT_SIGNAL_PICKS		4	// the share of direct light's candidates within PT_PICK_NEAR, in r
 
 #define PT_PICK_NEAR		512.0
+
+// The share of the fill a relief's cavity takes at its deepest (WorldHit's height 0).
+#define PT_RELIEF_CAVITY	0.5
 
 // The G-buffer: a uint4 per pixel.
 //   x  palette index (bits 0-7) | PT_G_* flags (8-15) | light entry (16-31)
@@ -178,6 +182,7 @@ struct PathData
 	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
 	uint halfMotionImage;
 	uint gridEntryCount;	// the entries gridEntries holds, for the shader checks
+	uint64_t shading;	// uint per pixel beside the G-buffer: the relief's normal and cavity
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid

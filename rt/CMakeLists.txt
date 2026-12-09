@@ -26,6 +26,8 @@ add_library(doom_rt STATIC
 	rt_light.cpp
 	rt_path.h
 	rt_path.cpp
+	rt_relief.h
+	rt_relief.cpp
 	rt_stats.h
 	rt_stats.cpp
 	rt_diag.h
@@ -110,6 +112,19 @@ add_custom_command(
 )
 target_sources(doom_rt PRIVATE ${RT_SHADER_OUT}/lights_txt.h data/lights.txt)
 set_source_files_properties(data/lights.txt PROPERTIES HEADER_FILE_ONLY ON)
+
+# rt/data/relief.txt built in as g_relief_txt; -rtrelief reads another.
+set(RT_RELIEF_TXT ${CMAKE_CURRENT_SOURCE_DIR}/data/relief.txt)
+add_custom_command(
+	OUTPUT ${RT_SHADER_OUT}/relief_txt.h
+	COMMAND ${CMAKE_COMMAND} -DIN=${RT_RELIEF_TXT} -DOUT=${RT_SHADER_OUT}/relief_txt.h -DNAME=g_relief_txt
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	DEPENDS ${RT_RELIEF_TXT} ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	COMMENT "relief.txt"
+	VERBATIM
+)
+target_sources(doom_rt PRIVATE ${RT_SHADER_OUT}/relief_txt.h data/relief.txt)
+set_source_files_properties(data/relief.txt PROPERTIES HEADER_FILE_ONLY ON)
 
 # The denoiser (rt_nrd.h): without it the rt_nrd.h stubs say no and the build stays GPL-clean.
 target_sources(doom_rt PRIVATE rt_nrd.h)

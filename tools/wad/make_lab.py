@@ -65,13 +65,23 @@ sector("cage1", 0, 160, "FLAT20", "CEIL3_5", 176, "STARTAN3", inner=True)
 sector("cage2", 0, 160, "FLAT20", "CEIL3_5", 176, "STARTAN3", inner=True)
 sector("nukeroom", 0, 160, "FLOOR0_6", "CEIL3_5", 160, "BROWN1")
 sector("nukage", -16, 160, "NUKAGE1", "CEIL3_5", 160, "BROWN1", inner=True, own_lower="NUKEDGE1")
+# relief: a hall with deep alcoves of one wall texture and one flat each, for parallax at grazing angles
+sector("relief", 0, 128, "FLAT1_2", "CEIL1_1", 144, "BSTONE2")
+RELIEF_ALCOVES = [   # name, wall, floor, light; north row west to east, then the south row
+    ("brick", "BRICK1", "FLAT1_1", 144), ("stone", "STONE3", "RROCK16", 144),
+    ("rock", "ROCK4", "RROCK09", 80), ("wood", "WOOD10", "FLAT5_2", 144),
+    ("tech", "TEKWALL1", "FLOOR0_7", 144), ("marble", "MARBLE1", "FLAT5_3", 144),
+    ("ash", "ASHWALL2", "GRNROCK", 64), ("liquid", "BRICK10", "NUKAGE1", 144),
+]
+for _name, _wall, _floor, _light in RELIEF_ALCOVES:
+    sector(f"relief_{_name}", 0, 128, _floor, "CEIL1_1", _light, _wall, inner=True)
 
 
 @dataclass
 class Room:
     name: str
     rect: tuple
-    view: tuple     # x, y, angle in degrees (0 east, counter-clockwise)
+    view: tuple     # x, y, angle in degrees (0 east, counter-clockwise)[, z of the feet, pitch up]
     what: str
     captures: str = "tic:35,tic:70"
 
@@ -87,7 +97,15 @@ ROOMS = [
     Room("torches", (-288, -1152, -32, -384), (-160, -416, 270), "dark hall of red, blue and green torches"),
     Room("grates", (-1088, -352, -384, -32), (-432, -176, 180), "two cages of MIDGRATE and MIDBARS1"),
     Room("nukage", (-1024, 32, -384, 704), (-448, 352, 180), "scrolling west wall (48) and a NUKAGE1 pool"),
+    Room("relief", (832, 384, 1600, 960), (848, 672, 0), "hall of 8 alcoves, a wall texture and a flat each"),
+    Room("relief-wall", (864, 768, 992, 960), (984, 776, 110), "along the brick alcove's west wall"),
+    Room("relief-floor", (1056, 384, 1184, 576), (1120, 600, 270, 0, -40), "down at the marble alcove's floor"),
+    Room("relief-close", (1056, 768, 1184, 960), (1104, 912, 30), "the stone alcove's corner, 48 units off"),
+    Room("relief-dark", (1248, 384, 1376, 576), (1312, 640, 270), "the dark ash alcove lit by a red torch"),
 ]
+
+# the alcoves' x ranges along the hall (x 832..1600, y 576..768): north row y 768..960, south 384..576
+RELIEF_X = (864, 1056, 1248, 1440)
 
 
 def paint_layout():
@@ -127,6 +145,11 @@ def paint_layout():
     paint(-384, 96, -256, 224, "corridor")
     paint(-1024, 32, -384, 704, "nukeroom")
     paint(-896, 224, -640, 480, "nukage")
+    paint(704, 608, 832, 736, "corridor")
+    paint(832, 576, 1600, 768, "relief")
+    for i, (name, _, _, _) in enumerate(RELIEF_ALCOVES):
+        x0, y0 = RELIEF_X[i % 4], 768 if i < 4 else 384
+        paint(x0, y0, x0 + 128, y0 + 192, f"relief_{name}")
     return p
 
 
@@ -155,6 +178,7 @@ RULES = [
     Rule("white_panel", None, seg=(-224, 840, -160, 840), side_a=dict(mid="LITE3")),
     # 128 tall: a shorter texture on a taller wall reads past its columns (tutti-frutti), which varies run to run
     Rule("nukeroom", None, seg=(-1024, 32, -1024, 704), special=48, side_a=dict(mid="MARBFACE")),
+    Rule("relief", None, seg=(1600, 640, 1600, 704), side_a=dict(mid="LITE3")),
 ]
 
 SKILLS = 7          # easy, medium and hard
@@ -173,6 +197,8 @@ THINGS = [
     (-264, -992, 0, 57, SKILLS), (-56, -992, 0, 46, SKILLS),
     (-160, -752, 0, 2035, SKILLS), (-128, -1072, 0, 2035, SKILLS), (-200, -1104, 0, 2035, SKILLS),
     (768, 96, 0, 2035, SKILLS),                                       # on the ledge
+    (880, 600, 0, 2028, SKILLS),                                      # relief: column lamp at the west end
+    (1272, 400, 0, 46, SKILLS), (1360, 944, 0, 44, SKILLS),           # red torch (ash), blue torch (rock)
 ]
 
 
@@ -456,7 +482,7 @@ def used_names():
 
 
 def scene_lines():
-    return [f"lab-{r.name:<10}| doom2 | -file {{lab}} -warp 1 -camera {r.view[0]} {r.view[1]} {r.view[2]} "
+    return [f"lab-{r.name:<13}| doom2 | -file {{lab}} -warp 1 -camera {' '.join(str(c) for c in r.view)} "
             f"-notarget -skill 3 -screenblocks 11 | {r.captures}" for r in ROOMS]
 
 
@@ -486,7 +512,7 @@ def main():
             return 1
     things = list(THINGS)
     if args.start:
-        x, y, angle = next(r.view for r in ROOMS if r.name == args.start)
+        x, y, angle = next(r.view for r in ROOMS if r.name == args.start)[:3]
         things[0] = (x, y, angle, 1, SKILLS)
     m = build_map(things)
     out = W.Wad("PWAD")

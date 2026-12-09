@@ -16,6 +16,7 @@
 #include "rt_light.h"
 #include "rt_diag.h"
 #include "rt_level.h"
+#include "rt_relief.h"
 #include "rt_things.h"
 
 #include "heights_cs.h"
@@ -39,6 +40,7 @@ static_assert(offsetof(rt_view_t, zlight) == RT_VIEW_ZLIGHT);
 static_assert(sizeof(GpuView) == RT_VIEW_XTOVIEWANGLE);
 static_assert(sizeof(rt_sector_state_t) == 16 && sizeof(rt_side_state_t) == 16);
 static_assert(sizeof(GpuSeg) == 32 && sizeof(GpuSurface) == 16 && sizeof(GpuTexture) == 16);
+static_assert(sizeof(GpuRelief) == 20);
 
 namespace {
 
@@ -87,7 +89,7 @@ struct World
 	uint32_t numtextures = 0, numflats = 0;
 	std::vector<Image> images;
 	std::vector<GpuTexture> textureTable;
-	Buffer textures, colormaps, tables;
+	Buffer textures, colormaps, tables, relief;
 
 	bool level = false;
 	std::string name;
@@ -414,7 +416,7 @@ void WorldDestroy()
 	for (Image &img : w.images)
 		DestroyImage(img);
 	for (Buffer *b : { &w.dst, &w.final, &w.hits, &w.depth, &w.readback, &w.tlasBuffer, &w.instances, &w.scratch,
-			&w.textures, &w.colormaps, &w.tables })
+			&w.textures, &w.colormaps, &w.tables, &w.relief })
 		DestroyBuffer(*b);
 	w = World();
 }
@@ -439,6 +441,13 @@ void WorldLoadResources(const rt_resources_t &r)
 	}
 	for (int32_t i = 0; i < r.numflats; i++)
 		add(r.flats + (size_t)i * 4096, 64, 64, VK_FORMAT_R8_UNORM, 1);
+	// After the flats: a height image per material, for the modern view's parallax.
+	const size_t firstRelief = sources.size();
+	std::vector<ReliefImage> relief;
+	std::vector<float> reliefScale;
+	ReliefBuild(r, relief, reliefScale);
+	for (const ReliefImage &img : relief)
+		add(img.heights.data(), img.width, img.height, VK_FORMAT_R8_UNORM, 1);
 
 	Buffer staging;
 	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.textures"))
@@ -456,7 +465,8 @@ void WorldLoadResources(const rt_resources_t &r)
 	{
 		ok = CreateImage(w.images[i], sources[i].format, sources[i].extent,
 			VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-			i >= (size_t)r.numtextures * 2 ? "flat" : i % 2 ? "texture.composite" : "texture.columns");
+			i >= firstRelief ? "relief" : i >= (size_t)r.numtextures * 2 ? "flat"
+				: i % 2 ? "texture.composite" : "texture.columns");
 		VkImageMemoryBarrier2 &b = barriers[i];
 		b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
 		b.image = w.images[i].image;
@@ -521,9 +531,16 @@ void WorldLoadResources(const rt_resources_t &r)
 	memcpy(trig.data() + 10240, r.finetangent, 4096 * 4);
 	memcpy(trig.data() + 10240 + 4096, r.tantoangle, 2049 * 4);
 
+	std::vector<GpuRelief> reliefTable(relief.size());
+	for (size_t i = 0; i < relief.size(); i++)
+		reliefTable[i] = { w.images[firstRelief + i].textureSlot, reliefScale[i], (float)relief[i].width,
+			(float)relief[i].height, relief[i].rest };
+
 	if (!UploadBuffer(w.textures, table.data(), table.size() * 4, 0, "world.textures")
 		|| !UploadBuffer(w.colormaps, r.colormaps, 34 * 256, 0, "world.colormaps")
-		|| !UploadBuffer(w.tables, trig.data(), RT_TABLE_BYTES, 0, "world.tables"))
+		|| !UploadBuffer(w.tables, trig.data(), RT_TABLE_BYTES, 0, "world.tables")
+		|| (!reliefTable.empty() && !UploadBuffer(w.relief, reliefTable.data(), reliefTable.size() * sizeof(GpuRelief),
+			0, "world.relief")))
 		return;
 	w.numtextures = (uint32_t)r.numtextures;
 	w.numflats = (uint32_t)r.numflats;
@@ -787,6 +804,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	out.triSurface = w.triSurface.address;
 	out.textures = w.textures.address;
 	out.colormaps = w.colormaps.address;
+	out.relief = w.relief.address;
 	out.maskedTriSurface = w.maskedTriSurface.address;
 	out.numtextures = w.numtextures;
 	out.numflats = w.numflats;

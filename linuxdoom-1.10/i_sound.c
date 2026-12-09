@@ -113,6 +113,18 @@ static boolean		sound_ready;
 static int		mixed_buffers;
 static int		audible_buffers;
 
+// -soundpipe <name>: the mix as raw s16le stereo into \\.\pipe\<name> for a recorder.
+// A thread of its own writes it, so a slow reader drops whole buffers, never stalls the mix.
+#define PIPE_RING		256
+static HANDLE		pipe_handle = INVALID_HANDLE_VALUE;
+static HANDLE		pipe_thread;
+static HANDLE		pipe_event;
+static short		pipe_ring[PIPE_RING][OUT_FRAMES*2];
+static volatile LONG	pipe_head;
+static volatile LONG	pipe_tail;
+static volatile LONG	pipe_connected;
+static int		pipe_dropped;
+
 
 
 //
@@ -562,6 +574,94 @@ static void I_MixSound (signed short* out, int frames)
 }
 
 
+// The sound thread's side: a copy of the buffer just mixed, if a reader is there.
+static void I_PipePush (const short* samples)
+{
+    LONG	head = pipe_head;
+
+    if (!pipe_connected)
+	return;
+    if (head - pipe_tail >= PIPE_RING)
+    {
+	pipe_dropped++;
+	return;
+    }
+    memcpy (pipe_ring[head % PIPE_RING], samples, sizeof(pipe_ring[0]));
+    InterlockedExchange (&pipe_head, head + 1);
+    SetEvent (pipe_event);
+}
+
+// Waits for a reader, streams to it from the moment it came, and waits for the next one.
+static DWORD WINAPI I_PipeThread (LPVOID unused)
+{
+    DWORD	written;
+
+    while (!out_quit)
+    {
+	if (!ConnectNamedPipe (pipe_handle, NULL) && GetLastError () != ERROR_PIPE_CONNECTED)
+	{
+	    // ERROR_NO_DATA: a reader came and went already; the pipe takes no other until disconnected.
+	    DisconnectNamedPipe (pipe_handle);
+	    Sleep (10);
+	    continue;
+	}
+	InterlockedExchange (&pipe_tail, pipe_head);
+	InterlockedExchange (&pipe_connected, 1);
+	while (!out_quit)
+	{
+	    if (pipe_tail == pipe_head)
+	    {
+		WaitForSingleObject (pipe_event, 100);
+		continue;
+	    }
+	    if (!WriteFile (pipe_handle, pipe_ring[pipe_tail % PIPE_RING],
+			    sizeof(pipe_ring[0]), &written, NULL))
+		break;
+	    InterlockedIncrement (&pipe_tail);
+	}
+	InterlockedExchange (&pipe_connected, 0);
+	DisconnectNamedPipe (pipe_handle);
+    }
+    return 0;
+}
+
+static void I_StartPipe (void)
+{
+    char	name[256];
+    int		p = M_CheckParm ("-soundpipe");
+
+    if (!p || p + 1 >= myargc)
+	return;
+    snprintf (name, sizeof(name), "\\\\.\\pipe\\%s", myargv[p+1]);
+    pipe_handle = CreateNamedPipeA (name, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT,
+				    1, 1 << 16, 0, 0, NULL);
+    if (pipe_handle == INVALID_HANDLE_VALUE)
+    {
+	fprintf (stderr, "I_InitSound: can't make %s (%lu)\n", name, GetLastError ());
+	return;
+    }
+    pipe_event = CreateEvent (NULL, FALSE, FALSE, NULL);
+    pipe_thread = CreateThread (NULL, 0, I_PipeThread, NULL, 0, NULL);
+    fprintf (stderr, "I_InitSound: the mix also goes to %s (s16le, %d Hz, stereo)\n", name, SAMPLERATE);
+}
+
+static void I_StopPipe (void)
+{
+    if (pipe_handle == INVALID_HANDLE_VALUE)
+	return;
+    // out_quit is set: wake the thread from a wait for a reader or a blocked write.
+    SetEvent (pipe_event);
+    CancelSynchronousIo (pipe_thread);
+    if (WaitForSingleObject (pipe_thread, 1000) != WAIT_OBJECT_0)
+	TerminateThread (pipe_thread, 0);
+    CloseHandle (pipe_thread);
+    CloseHandle (pipe_event);
+    CloseHandle (pipe_handle);
+    pipe_handle = INVALID_HANDLE_VALUE;
+    if (pipe_dropped)
+	printf ("I_ShutdownSound: the sound pipe dropped %d buffers\n", pipe_dropped);
+}
+
 // Refills every buffer the device has handed back, oldest first.
 static DWORD WINAPI I_SoundThread (LPVOID unused)
 {
@@ -582,6 +682,8 @@ static DWORD WINAPI I_SoundThread (LPVOID unused)
 	    I_MixSound (out_samples[out_next], OUT_FRAMES);
 	    LeaveCriticalSection (&sound_lock);
 
+	    if (pipe_handle != INVALID_HANDLE_VALUE)
+		I_PipePush (out_samples[out_next]);
 	    waveOutWrite (out_device, header, sizeof(*header));
 	    out_next = (out_next + 1) % OUT_BUFFERS;
 	}
@@ -639,6 +741,7 @@ void I_ShutdownSound(void)
     SetEvent (out_event);
     WaitForSingleObject (out_thread, INFINITE);
     CloseHandle (out_thread);
+    I_StopPipe ();
 
     waveOutReset (out_device);
     for (i=0 ; i<OUT_BUFFERS ; i++)
@@ -720,6 +823,7 @@ I_InitSound()
     InitializeCriticalSection (&sound_lock);
     out_quit = 0;
     out_next = 0;
+    I_StartPipe ();
     out_thread = CreateThread (NULL, 0, I_SoundThread, NULL, 0, NULL);
     SetThreadPriority (out_thread, THREAD_PRIORITY_ABOVE_NORMAL);
     sound_ready = true;

@@ -39,12 +39,14 @@ int		rt_splitpos = 50;
 int		rt_show = 0;
 int		rt_ao = 60;
 int		rt_aorange = 96;
+int		rt_pom = 4;
 int		key_rtlight = KEY_INS;
 int		key_rtsplit = KEY_HOME;
 int		key_rtshow = '\\';
 int		key_rtao = ';';
 int		key_rtsplitleft = '[';
 int		key_rtsplitright = ']';
+int		key_rtpom = '\'';
 
 int RTG_StartLighting (void)
 {
@@ -538,7 +540,7 @@ extern boolean	gamekeydown[];
 
 static char*	rtg_shownames[RT_SHOW_COUNT] =
 {
-    "final", "raw", "path", "fill", "direct", "bounce", "albedo", "normals", "shadow", "picks", "ao"
+    "final", "raw", "path", "fill", "direct", "bounce", "albedo", "normals", "shadow", "picks", "ao", "relief"
 };
 
 static char*	rtg_showtitles[RT_SHOW_COUNT] =
@@ -550,10 +552,11 @@ static char*	rtg_showtitles[RT_SHOW_COUNT] =
     "View: direct light only",
     "View: bounce light only, four times as bright",
     "View: albedo",
-    "View: normals",
+    "View: normals, with the relief",
     "View: shadow rays, lit or blocked",
     "View: light picks near the pixel, a heat map",
     "View: fill occlusion",
+    "View: relief, its shape and cavities",
 };
 
 static rt_showcase_t	rtg_show;
@@ -562,6 +565,7 @@ static boolean		rtg_sweep;
 static double		rtg_sweepphase;
 static int64_t		rtg_sweepstart;
 static float		rtg_aoon;		// the strength the ao key gives back
+static float		rtg_pomon;		// the depth the relief key gives back
 
 static float RTG_Clamp (double v, double lo, double hi)
 {
@@ -613,6 +617,7 @@ static void RTG_ShowcaseInit (void)
     rtg_show.show = rt_show >= 0 && rt_show < RT_SHOW_COUNT ? rt_show : RT_SHOW_FINAL;
     rtg_show.ao = RTG_Clamp (rt_ao / 100.0, 0, 1);
     rtg_show.aorange = RTG_Clamp (rt_aorange, 8, 1024);
+    rtg_show.relief = RTG_Clamp (rt_pom, 0, 16);
 
     // -rtsplit [<0..1>|sweep]
     p = M_CheckParm ("-rtsplit");
@@ -650,7 +655,15 @@ static void RTG_ShowcaseInit (void)
 	    I_Error ("-rtaorange <map units, 8 to 1024>");
 	rtg_show.aorange = (float) v;
     }
+    p = M_CheckParm ("-rtpom");
+    if (p)
+    {
+	if (p == myargc-1 || !RTG_Number (myargv[p+1], &v) || v < 0 || v > 16)
+	    I_Error ("-rtpom <relief depth, map units, 0 to 16>");
+	rtg_show.relief = (float) v;
+    }
     rtg_aoon = rtg_show.ao > 0 ? rtg_show.ao : rt_ao > 0 ? rt_ao / 100.0f : 0.6f;
+    rtg_pomon = rtg_show.relief > 0 ? rtg_show.relief : rt_pom > 0 ? RTG_Clamp (rt_pom, 0, 16) : 4.0f;
     if (rtg_show.split && sweep)
 	RTG_StartSweep ();
 }
@@ -686,9 +699,26 @@ boolean RTG_Responder (event_t* ev)
 	return false;
     key = ev->data1;
     if (key != key_rtlight && key != key_rtsplit && key != key_rtshow && key != key_rtao
-	&& key != key_rtsplitleft && key != key_rtsplitright)
+	&& key != key_rtsplitleft && key != key_rtsplitright && key != key_rtpom)
 	return false;
     RTG_ShowcaseInit ();
+    // Relief is the modern view's in either lighting.
+    if (key == key_rtpom)
+    {
+	if (rtg_show.relief > 0)
+	{
+	    rtg_pomon = rtg_show.relief;
+	    rtg_show.relief = 0;
+	    RTG_Message ("Relief: off");
+	}
+	else
+	{
+	    rtg_show.relief = rtg_pomon;
+	    sprintf (buf, "Relief: %g map units deep", rtg_show.relief);
+	    RTG_Message (buf);
+	}
+	return true;
+    }
     if (!RT_PathReady ())
     {
 	RTG_Message ("Path tracing is not available");
@@ -804,6 +834,15 @@ boolean RTG_ScriptCommand (int argc, char** argv, boolean run)
 	    rtg_show.aorange = (float) v;
 	else
 	    rtg_show.ao = (float) v;
+    }
+    else if (!strcmp (argv[0], "pom"))
+    {
+	if (!RTG_Number (argv[1], &v) || v < 0 || v > 16)
+	    return false;
+	if (!run)
+	    return true;
+	RTG_ShowcaseInit ();
+	rtg_show.relief = (float) v;
     }
     else
 	return false;
