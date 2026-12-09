@@ -28,6 +28,7 @@ namespace rt {
 
 static_assert(sizeof(GpuLight) == PT_LIGHT_BYTES && offsetof(GpuLight, prob) == PT_LIGHT_PROB);
 static_assert(sizeof(GpuLightEntry) == 36);
+static_assert(sizeof(GpuGridLight) == PT_GRID_LIGHT_BYTES);
 
 namespace {
 

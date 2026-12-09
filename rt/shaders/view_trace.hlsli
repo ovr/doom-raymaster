@@ -99,14 +99,22 @@ uint FlatTexel(int pic, float2 p, out uint flat)
 
 // The sky texture's column and row for a direction; rows by the slope over run, 160 texels a
 // unit as at screenblocks 11; above row 0 the top row stays.
-uint SkyTexel(float3 dir, float run)
+int2 SkyTexelAt(float3 dir, float run, out uint slot)
 {
 	uint sky = (uint)v.skytexture;
 	const GpuTexture t = LoadTexture(sky, false);
 	const float turn = frac(atan2(dir.y, dir.x) * (0.5 / 3.14159265358979));
 	const uint angle = (uint)(turn * 4294967296.0);
 	const float row = clamp((float)v.skytexturemid / 65536.0 - dir.z / run * 160.0, 0.0, 1.0e6);
-	return Texel(t.columnsSlot, (int)((angle >> 22) & (uint)t.widthmask), (int)row & 127);
+	slot = t.columnsSlot;
+	return int2((int)((angle >> 22) & (uint)t.widthmask), (int)row & 127);
+}
+
+uint SkyTexel(float3 dir, float run)
+{
+	uint slot;
+	const int2 at = SkyTexelAt(dir, run, slot);
+	return Texel(slot, at.x, at.y);
 }
 
 // R_DrawPlanes' sky, full bright: a column per 1/1024 turn, rows over the unpitched forward.

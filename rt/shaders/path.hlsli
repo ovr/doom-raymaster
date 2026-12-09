@@ -293,13 +293,15 @@ GpuGridLight LoadGridLight(uint light)
 {
 	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
 		return (GpuGridLight)0;
-	return RT_LOAD(GpuGridLight, P.gridLights + (uint64_t)light * 16u);
+	return RT_LOAD(GpuGridLight, P.gridLights + (uint64_t)light * PT_GRID_LIGHT_BYTES);
 }
 
-// The chance the cell's table picks this light: 0 when its source cell is not listed.
-float CellPdf(uint4 cell, uint light)
+// The chance the cell's table picks this light: 0 when its source cell is not listed; the
+// level's chance in levelPdf.
+float CellPdf(uint4 cell, uint light, out float levelPdf)
 {
 	const GpuGridLight g = LoadGridLight(light);
+	levelPdf = g.levelPdf;
 	uint lo = 0, hi = cell.y;
 	while (lo < hi)
 	{
@@ -331,7 +333,9 @@ uint PickLightAt(uint4 cell, bool fromLevel, float share, inout uint rng, out fl
 	if (fromLevel)
 	{
 		const uint light = PickLight(rng);
-		pmf = share * LightPdf(light) + (1.0 - share) * CellPdf(cell, light);
+		float levelPdf;
+		const float cellPdf = CellPdf(cell, light, levelPdf);
+		pmf = share * levelPdf + (1.0 - share) * cellPdf;
 		return light;
 	}
 	const float u = Random(rng) * (float)cell.y;
@@ -352,7 +356,7 @@ uint PickLightAt(uint4 cell, bool fromLevel, float share, inout uint rng, out fl
 		light = g.alias;
 		g = LoadGridLight(light);
 	}
-	pmf = share * LightPdf(light) + (1.0 - share) * e.pdf * g.pdf;
+	pmf = share * g.levelPdf + (1.0 - share) * e.pdf * g.pdf;
 	return light;
 }
 
@@ -442,22 +446,20 @@ LightSample SampleLight(uint index, float pmf, float3 x, inout uint rng)
 	if (cosY <= 1.0e-4 || area <= 0.0)
 		return s;
 
-	float3 radiance;
+	// One texel read for every kind: lanes holding different kinds share it.
+	uint slot = l.slot;
+	int2 at;
 	if (l.kind == PT_LIGHT_SKY)
-		radiance = l.color.x * Linear(SkyTexel(w, max(length(w.xy), 1.0e-4)));
+		at = SkyTexelAt(w, max(length(w.xy), 1.0e-4), slot);
+	else if (l.kind == PT_LIGHT_WALL)
+		at = int2((int)floor(l.u0 + a * length(l.e1)) & l.widthmask, (int)floor(l.vtop - y.z) & 127);
 	else
-	{
-		uint texel;
-		if (l.kind == PT_LIGHT_WALL)
-			texel = Texel(l.slot, (int)floor(l.u0 + a * length(l.e1)) & l.widthmask, (int)floor(l.vtop - y.z) & 127);
-		else
-			texel = Texel(l.slot, (int)floor(y.x) & 63, (int)floor(-y.y) & 63);
-		if (!EntryEmits(l.entry, texel))
-			return s;
-		radiance = l.color.x * Linear(texel);
-	}
+		at = int2((int)floor(y.x) & 63, (int)floor(-y.y) & 63);
+	const uint texel = Texel(slot, at.x, at.y);
+	if (l.kind != PT_LIGHT_SKY && !EntryEmits(l.entry, texel))
+		return s;
 	s.position = y;
-	s.radiance = radiance;
+	s.radiance = l.color.x * Linear(texel);
 	s.pdf = pmf / area * dist2 / cosY;
 	s.valid = true;
 	return s;

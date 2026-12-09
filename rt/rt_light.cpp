@@ -1141,6 +1141,9 @@ bool LightsUpload(UploadRing &upload, const LightsFrame &f, LightsOutput &out)
 		L.gridMs += ms;
 	}
 	BuildAlias();
+	if (grid)
+		for (size_t i = 0; i < L.gridLights.size() && i < L.list.size(); i++)
+			L.gridLights[i].levelPdf = L.list[i].pdf;
 	out.lights = upload.Push(L.list.data(), L.list.size() * sizeof(GpuLight));
 	if (!out.lights)
 		return false;

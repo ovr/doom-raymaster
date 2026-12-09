@@ -75,7 +75,10 @@ struct GpuGridLight
 	float prob;
 	uint alias;		// a light of the same source cell
 	uint cell;		// its source cell
+	float levelPdf;		// GpuLight's pdf again: a pick has both chances in one load
 };
+
+#define PT_GRID_LIGHT_BYTES	20
 
 #define PT_GRID_CELL		128.0
 
