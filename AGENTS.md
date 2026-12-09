@@ -165,6 +165,7 @@ Python 3 (`tools/wad` needs only the standard library, but for `lights.py`; `lig
 ## Code conventions
 
 - **Comments: at most 3 lines, compact and to the point.** A comment says what the code can't: why, a constraint, a trap. Don't repeat the code or state the obvious. Exceptions: diagrams and architecture documentation.
+- The game is C; new game code may be C++20 (`.cpp` in the `doom` target), including the game's headers inside `extern "C" { }`. There `boolean` is `int`, the size of C's enum, because C and C++ files share structs and savegames write them as memory. The renderer's C++ never includes the game's headers (see Layout).
 - Don't copy id's comment style into new or rewritten code: no banner blocks over functions, no `$Id:$`/`$Log:$`/`rcsid` lines.
 - Files are LF in the repository and CRLF in the working tree (`core.autocrlf true`). Don't leave a file with mixed line endings: edit with an editor tool, not `sed -i` or heredoc appends.
 

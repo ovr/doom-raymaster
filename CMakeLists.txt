@@ -5,6 +5,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(doom C CXX)
 
+# The game is id's C; new game code may be C++20 (.cpp), with the game's headers in extern "C".
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
 if(NOT WIN32 AND NOT APPLE)
 	message(FATAL_ERROR "This build is for Windows and macOS; linuxdoom-1.10/Makefile was the X11 one")
 endif()
