@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -13,7 +14,7 @@ namespace rt {
 
 namespace {
 
-constexpr uint32_t kMaxMarks = 16;
+constexpr uint32_t kMaxMarks = 32;
 
 struct Series
 {
@@ -26,8 +27,10 @@ struct Stats
 	bool enabled = false;
 	VkQueryPool queries = VK_NULL_HANDLE;
 	const char *labels[kFramesInFlight][kMaxMarks] = {};
+	bool parts[kFramesInFlight][kMaxMarks] = {};
 	uint32_t marks[kFramesInFlight] = {};
 	std::vector<Series> series;	// in the order passes first appear
+	std::set<std::string> partNames;	// a part's label stays put while its frame is in flight
 };
 
 Stats st;
@@ -52,8 +55,14 @@ void Collect(uint32_t frame)
 			VK_QUERY_RESULT_64_BIT) != VK_SUCCESS)
 		return;
 	const double period = ctx.properties.limits.timestampPeriod / 1e6;
-	for (uint32_t i = 1; i < n; i++)
-		SeriesOf(st.labels[frame][i]).push_back((t[i] - t[i - 1]) * period);
+	// A pass runs from the pass mark before it, a part from the mark just before it.
+	for (uint32_t i = 1, pass = 0; i < n; i++)
+	{
+		const uint32_t from = st.parts[frame][i] ? i - 1 : pass;
+		SeriesOf(st.labels[frame][i]).push_back((t[i] - t[from]) * period);
+		if (!st.parts[frame][i])
+			pass = i;
+	}
 	SeriesOf("gpu frame").push_back((t[n - 1] - t[0]) * period);
 }
 
@@ -86,13 +95,30 @@ void StatsBeginFrame(VkCommandBuffer cmd, uint32_t frame)
 	StatsMark(cmd, frame, "start");
 }
 
-void StatsMark(VkCommandBuffer cmd, uint32_t frame, const char *pass)
+static void Mark(VkCommandBuffer cmd, uint32_t frame, const char *label, bool part)
 {
 	if (!st.enabled || st.marks[frame] == kMaxMarks)
 		return;
 	const uint32_t i = st.marks[frame]++;
-	st.labels[frame][i] = pass;
+	st.labels[frame][i] = label;
+	st.parts[frame][i] = part;
 	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, st.queries, frame * kMaxMarks + i);
+}
+
+void StatsMark(VkCommandBuffer cmd, uint32_t frame, const char *pass)
+{
+	Mark(cmd, frame, pass, false);
+}
+
+bool StatsOn()
+{
+	return st.enabled;
+}
+
+void StatsPart(VkCommandBuffer cmd, uint32_t frame, const std::string &part)
+{
+	if (st.enabled)
+		Mark(cmd, frame, st.partNames.insert(part).first->c_str(), true);
 }
 
 void StatsCpu(const char *what, double ms)

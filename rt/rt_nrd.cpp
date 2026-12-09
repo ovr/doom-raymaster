@@ -15,6 +15,7 @@
 
 #include "rt_nrd.h"
 #include "rt_diag.h"
+#include "rt_stats.h"
 
 #include <NRD.h>
 
@@ -579,6 +580,8 @@ bool NrdDenoise(VkCommandBuffer cmd, uint32_t frame, const NrdInputs &in, const 
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, n.resourceSet, 1, &set, 0, nullptr);
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline.layout, n.constantSet, 1, &n.constants, 1, &constants);
 		vkCmdDispatch(cmd, dispatch.gridWidth, dispatch.gridHeight, 1);
+		if (StatsOn())	// -rtstats: each dispatch as a part of the denoiser's pass
+			StatsPart(cmd, frame, "nrd " + std::to_string(d) + " " + (dispatch.name ? dispatch.name : "?"));
 	}
 	if (ringUsed)
 		vmaFlushAllocation(ctx.allocator, n.ring.allocation, ringBase, ringUsed * n.ringStride);

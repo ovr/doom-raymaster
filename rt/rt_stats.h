@@ -9,6 +9,8 @@
 
 #include "rt_local.h"
 
+#include <string>
+
 namespace rt {
 
 bool StatsCreate(bool enabled);
@@ -18,6 +20,9 @@ void StatsDestroy();
 void StatsBeginFrame(VkCommandBuffer cmd, uint32_t frame);
 // The time since the mark before is the named pass's; pass is a string literal.
 void StatsMark(VkCommandBuffer cmd, uint32_t frame, const char *pass);
+bool StatsOn();
+// A part of the next pass, timed from the mark just before it; the pass's time still covers it.
+void StatsPart(VkCommandBuffer cmd, uint32_t frame, const std::string &part);
 void StatsCpu(const char *what, double ms);
 
 void StatsReport();

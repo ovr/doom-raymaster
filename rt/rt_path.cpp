@@ -20,6 +20,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -321,8 +322,10 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	lf.numthings = f.things->numthings;
 	lf.grid = p.options.lightgrid != 0;
 	LightsOutput lights;
+	const auto start = std::chrono::steady_clock::now();
 	if (!LightsUpload(upload, lf, lights))
 		return false;
+	StatsCpu("cpu lights", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 
 	float linear[256 * 3];
 	if (screen.basepalette)
@@ -477,6 +480,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	{
 		Dispatch(cmd, "pt.nrdpack", p.nrdPack, data, lw, lh, 0, p.normal.imageSlot);
 		ComputeBarrier(cmd);
+		StatsPart(cmd, f.frame, "pt nrdpack");
 		NrdInputs in;
 		in.motion = half ? p.halfMotion.view : p.motion.view;
 		in.normalRoughness = p.normal.view;
@@ -497,8 +501,10 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		settings.denoisingRange = pd.denoisingRange;
 		settings.restart = restart;
 		settings.fast = p.options.denoise == RT_DENOISE_FAST;
+		const auto nrdStart = std::chrono::steady_clock::now();
 		if (!NrdDenoise(cmd, f.frame, in, settings))
 			return false;
+		StatsCpu("cpu nrd", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - nrdStart).count());
 		StatsMark(cmd, f.frame, "pt denoise");
 	}
 

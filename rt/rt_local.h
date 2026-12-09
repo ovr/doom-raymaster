@@ -65,6 +65,7 @@ struct DebugOptions
 	bool robust = false;		// -rtrobust: robustBufferAccess2, robustImageAccess2
 	bool checks = false;		// -rtchecks: RT_CHECK in the shaders
 	bool breadcrumbs = true;	// off with -nobreadcrumbs
+	bool shaderStats = false;	// -rtstats: the driver's registers and wave size per pipeline
 };
 
 struct Context
@@ -82,6 +83,7 @@ struct Context
 	bool bindingReport = false;	// VK_EXT_device_address_binding_report
 	bool robust = false;		// robustness2 is on
 	bool lost = false;		// VK_ERROR_DEVICE_LOST was seen
+	bool pipelineStats = false;	// VK_KHR_pipeline_executable_properties, with -rtstats
 
 	VkInstance instance = VK_NULL_HANDLE;
 	VkDebugUtilsMessengerEXT messenger = VK_NULL_HANDLE;

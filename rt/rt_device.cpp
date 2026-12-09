@@ -256,6 +256,8 @@ struct Optional
 	VkPhysicalDeviceAddressBindingReportFeaturesEXT binding = {
 		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT };
 	VkPhysicalDeviceRobustness2FeaturesEXT robust = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT };
+	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executable = {
+		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR };
 	std::vector<const char *> extensions;
 	void *chain = nullptr;
 
@@ -384,6 +386,8 @@ bool CreateDevice(VkSurfaceKHR surface)
 		optional.Add(have, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME, &optional.binding);
 	if (ctx.options.robust)
 		optional.Add(have, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, &optional.robust);
+	if (ctx.options.shaderStats)
+		optional.Add(have, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, &optional.executable);
 	// What each offers is asked through the same chain, then enabled as answered.
 	VkPhysicalDeviceFeatures2 query = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, optional.chain };
 	vkGetPhysicalDeviceFeatures2(ctx.physical, &query);
@@ -394,6 +398,7 @@ bool CreateDevice(VkSurfaceKHR surface)
 	ctx.faultBinary = optional.fault.deviceFaultVendorBinary;
 	ctx.bindingReport = optional.binding.reportAddressBinding;
 	ctx.robust = optional.robust.robustBufferAccess2 && optional.robust.robustImageAccess2;
+	ctx.pipelineStats = optional.executable.pipelineExecutableInfo;
 	if (ctx.robust)
 		enabled.core.features.robustBufferAccess = VK_TRUE;
 	else if (ctx.options.robust)
@@ -673,6 +678,42 @@ bool BindTexture(Image &img, VkImageLayout layout)
 	return true;
 }
 
+// -rtstats: what the driver made of the pipeline, its wave size and the statistics it gives.
+static void PrintPipelineStats(VkPipeline pipeline, const char *name)
+{
+	VkPipelineInfoKHR info = { VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR };
+	info.pipeline = pipeline;
+	uint32_t count = 0;
+	if (vkGetPipelineExecutablePropertiesKHR(ctx.device, &info, &count, nullptr) != VK_SUCCESS || !count)
+		return;
+	std::vector<VkPipelineExecutablePropertiesKHR> executables(count, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR });
+	vkGetPipelineExecutablePropertiesKHR(ctx.device, &info, &count, executables.data());
+	for (uint32_t i = 0; i < count; i++)
+	{
+		VkPipelineExecutableInfoKHR which = { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR };
+		which.pipeline = pipeline;
+		which.executableIndex = i;
+		uint32_t n = 0;
+		vkGetPipelineExecutableStatisticsKHR(ctx.device, &which, &n, nullptr);
+		std::vector<VkPipelineExecutableStatisticKHR> stats(n, { VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR });
+		vkGetPipelineExecutableStatisticsKHR(ctx.device, &which, &n, stats.data());
+		std::string line = std::string("RT shader: ") + name + ": wave" + std::to_string(executables[i].subgroupSize);
+		for (const VkPipelineExecutableStatisticKHR &s : stats)
+		{
+			line += std::string(", ") + s.name + " ";
+			if (s.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR)
+				line += std::to_string(s.value.u64);
+			else if (s.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR)
+				line += std::to_string(s.value.i64);
+			else if (s.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_FLOAT64_KHR)
+				line += std::to_string(s.value.f64);
+			else
+				line += s.value.b32 ? "yes" : "no";
+		}
+		printf("%s\n", line.c_str());
+	}
+}
+
 static VkShaderModule CreateModule(const unsigned char *spirv, size_t size)
 {
 	// dxc -Fh gives bytes; the driver reads 32-bit words, so copy them to aligned memory.
@@ -698,9 +739,13 @@ VkPipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const 
 	ci.stage.pName = "main";
 	ci.stage.pSpecializationInfo = DiagSpecialization(name);
 	ci.layout = ctx.pipelineLayout;
+	if (ctx.pipelineStats)
+		ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
 	VkPipeline pipeline = VK_NULL_HANDLE;
 	const auto start = std::chrono::steady_clock::now();
 	Check(vkCreateComputePipelines(ctx.device, VK_NULL_HANDLE, 1, &ci, nullptr, &pipeline), "vkCreateComputePipelines");
+	if (pipeline && ctx.pipelineStats)
+		PrintPipelineStats(pipeline, name);
 	// GPU-AV instruments every shader as its pipeline is made: the big ones take a while.
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 	if (seconds > 1)

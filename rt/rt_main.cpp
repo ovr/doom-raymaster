@@ -325,13 +325,17 @@ Shown RecordFrame(VkCommandBuffer cmd, const uint8_t *screen, const uint32_t *pa
 		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
 	}
 
+	auto start = std::chrono::steady_clock::now();
 	ViewPrepare(layout);
 	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
 	if (world.frame)
 		FaultRecord(cmd, WorldTic());
 	StatsMark(cmd, s.frame, "world");
+	StatsCpu("cpu world", Ms(start));
+	start = std::chrono::steady_clock::now();
 	const bool view = ViewRecord(cmd, s.upload, world, paletteAddress, layout, s.frame, ++s.recorded);
 	StatsMark(cmd, s.frame, "view");
+	StatsCpu("cpu view", Ms(start));
 
 	// Beside the 4:3 area: id's border where it frames the view, else beside the status bar.
 	const rt_screen_t &scr = ViewScreen();
@@ -638,6 +642,7 @@ int RT_Init(void *hwnd, int flags)
 	o.robust = (flags & RT_INIT_ROBUST) != 0;
 	o.checks = o.checks || (flags & (RT_INIT_CHECKS | RT_INIT_DEBUG));
 	o.breadcrumbs = !(flags & RT_INIT_NOBREADCRUMBS);
+	o.shaderStats = (flags & RT_INIT_STATS) != 0;
 	if (!CreateInstance(flags & RT_INIT_DEBUG)
 		|| !CreateSurface((HWND)hwnd)
 		|| !CreateDevice(swap.surface)
