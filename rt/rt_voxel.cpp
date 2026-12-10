@@ -1493,6 +1493,37 @@ void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
 						}
 				mesh.volume[index(x, y, z)] = (uint8_t)std::max<int16_t>(c, 0);
 			}
+
+	// After the colours, a byte a cell: a surface voxel's smoothed normal, away from the solid in its
+	// 5x5x5 neighbourhood, octahedral in 4 + 4 bits; 0 for none. Faces alone shade in cubes.
+	mesh.volume.resize(cells * 2, 0);
+	for (const VoxelModel::Voxel &v : m.voxels)
+	{
+		int sum[3] = { 0, 0, 0 };
+		for (int dz = -2; dz <= 2; dz++)
+			for (int dy = -2; dy <= 2; dy++)
+				for (int dx = -2; dx <= 2; dx++)
+				{
+					const int x = v.x + dx, y = v.y + dy, z = v.z + dz;
+					if (x < 0 || y < 0 || z < 0 || x >= m.sx || y >= m.sy || z >= m.sz || cell[padded(x + 1, y + 1, z + 1)] == kOutside)
+						continue;
+					sum[0] -= dx;
+					sum[1] -= dy;
+					sum[2] -= dz;
+				}
+		const float l1 = (float)(std::abs(sum[0]) + std::abs(sum[1]) + std::abs(sum[2]));
+		if (l1 == 0)
+			continue;
+		float ox = sum[0] / l1, oy = sum[1] / l1;
+		if (sum[2] < 0)
+		{
+			const float tx = (1.0f - std::fabs(oy)) * (ox >= 0 ? 1.0f : -1.0f);
+			oy = (1.0f - std::fabs(ox)) * (oy >= 0 ? 1.0f : -1.0f);
+			ox = tx;
+		}
+		const int qx = (int)std::lround((ox * 0.5f + 0.5f) * 15.0f), qy = (int)std::lround((oy * 0.5f + 0.5f) * 15.0f);
+		mesh.volume[cells + index(v.x, v.y, v.z)] = (uint8_t)std::max(qx | qy << 4, 1);
+	}
 }
 
 const VoxelModel *VoxelModelOf(int32_t frame)

@@ -216,14 +216,18 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 	const float s = (face & 1u) != 0 ? -1.0 : 1.0;
 	const uint axis = face >> 1;
 	const float3 n = float3(axis == 0 ? s : 0.0, axis == 1 ? s : 0.0, axis == 2 ? s : 0.0);
-	uint texel = 0;
+	uint texel = 0, round = 0;
 	if (RT_INDEX(t.frame, g_limits.numframes, RT_ERR_FRAME))
 	{
 		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * 24u);
 		const int3 size = int3(m.sx, m.sy, m.sz);
 		const int3 cell = clamp(int3(floor(object - 0.5 * n)), int3(0, 0, 0), max(size - 1, int3(0, 0, 0)));
 		if (m.volume != 0)
-			texel = ByteAt(m.volume, (uint)(cell.x + size.x * (cell.y + size.y * cell.z)));
+		{
+			const uint at = (uint)(cell.x + size.x * (cell.y + size.y * cell.z));
+			texel = ByteAt(m.volume, at);
+			round = ByteAt(m.volume, (uint)(size.x * size.y * size.z) + at);
+		}
 	}
 	const uint translation = (t.flags / THING_TRANSLATION) & 3u;
 	if (translation != 0)
@@ -235,6 +239,18 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 	h.normal = normalize(mul(toWorld, float4(n, 0.0)));
 	if (dot(h.normal, ray.Direction) > 0.0)
 		h.normal = -h.normal;
+	// The cell's smoothed normal (4 + 4 bits, octahedral) where it faces the ray: a round model
+	// then shades as round, not in the steps of its cubes.
+	if (round != 0)
+	{
+		const float2 o = float2(round & 15u, round >> 4) / 7.5 - 1.0;
+		float3 r = float3(o, 1.0 - abs(o.x) - abs(o.y));
+		if (r.z < 0.0)
+			r.xy = (1.0 - abs(r.yx)) * float2(r.x >= 0.0 ? 1.0 : -1.0, r.y >= 0.0 ? 1.0 : -1.0);
+		r = normalize(mul(toWorld, float4(r, 0.0)));
+		if (dot(r, ray.Direction) < -0.1)
+			h.normal = r;
+	}
 	h.sector = t.sector;
 	h.lightnum = (LoadSector(d.sectors, t.sector).lightlevel >> 4) + v.extralight;
 	h.texel = texel;
