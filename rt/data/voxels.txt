@@ -12,6 +12,7 @@
 # lathe     the front view turned round the sprite's origin column: barrels, columns, lamps, spheres.
 # carve     the 8 rotations' silhouettes intersected; a frame of one rotation is extruded.
 # extrude   the front view given a rounded thickness from its outline: items, bodies, flat props.
+# box       the front view given a flat depth of 0.6 of its width: kits, ammo boxes, crates.
 # card      no model: the thing stays a sprite facing the eye (projectiles, effects, floor pools).
 #
 # Without a rule a frame with 8 rotations is carved, a frame of one rotation extruded.
@@ -47,6 +48,17 @@ MEGA        lathe       # megasphere
 PINV        lathe       # invulnerability
 PINS        lathe       # partial invisibility
 BON1        lathe       # health potion
+
+# --- boxes: an extruded slab would stand on the floor as a thin plate ---------------------------
+STIM        box         # stimpack
+MEDI        box         # medikit
+CLIP        box         # ammo clip
+AMMO        box         # box of bullets
+SBOX        box         # box of shells
+BROK        box         # box of rockets
+CELL        box         # energy cell
+CELP        box         # energy cell pack
+PMAP        box         # computer area map
 
 # --- effects and projectiles ----------------------------------------------------------------------
 BEXP  BCDE  card        # barrel explosion

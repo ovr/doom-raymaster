@@ -35,11 +35,12 @@ namespace {
 
 constexpr double kPi = 3.14159265358979;
 constexpr int kMaxGrid = 512;
-// A carved voxel stays when this many of the 8 rotations cover it: one hand-drawn view may disagree.
-constexpr int kCarveViews = 7;
+// carve: a cell is in where its 3x3x3 neighbourhood lies inside kCarveVotes of the 8 views on
+// average; hand-drawn views don't line up, and a hard 7 of 8 left pits, crumbs and no thin legs.
+constexpr float kCarveVotes = 6.0f;
 
-enum Method { kNone, kCard, kLathe, kCarve, kExtrude, kMethods };
-const char *const kMethodNames[kMethods] = { "none", "card", "lathe", "carve", "extrude" };
+enum Method { kNone, kCard, kLathe, kCarve, kExtrude, kBox, kMethods };
+const char *const kMethodNames[kMethods] = { "none", "card", "lathe", "carve", "extrude", "box" };
 
 struct Rule
 {
@@ -259,8 +260,9 @@ bool Lathe(const rt_sprite_lump_t &l, VoxelModel &m)
 }
 
 // The silhouette given a rounded thickness: the distance to its edge, up to a quarter of the
-// sprite's smaller side.
-bool Extrude(const rt_sprite_lump_t &l, VoxelModel &m)
+// sprite's smaller side. box: a flat depth of 0.6 of its width instead, for kits and ammo boxes,
+// which a rounded slab turned into thin plates on the floor.
+bool Extrude(const rt_sprite_lump_t &l, VoxelModel &m, bool box = false)
 {
 	if (!Usable(l))
 		return false;
@@ -284,7 +286,8 @@ bool Extrude(const rt_sprite_lump_t &l, VoxelModel &m)
 			float &v = d[(size_t)y * w + x];
 			v = std::min({ v, at(x + 1, y) + 1, at(x, y + 1) + 1, at(x + 1, y + 1) + diag, at(x - 1, y + 1) + diag });
 		}
-	const int t = std::clamp((int)std::lround(std::min(w, h) / 4.0), 2, 12);
+	const int t = box ? std::clamp((int)std::lround(w * 0.3), 2, 24)
+		: std::clamp((int)std::lround(std::min(w, h) / 4.0), 2, 12);
 	Grid g;
 	g.Size(2 * t + 1, w, h);
 	m.px = t + 0.5f;
@@ -296,17 +299,104 @@ bool Extrude(const rt_sprite_lump_t &l, VoxelModel &m)
 			if (!Texel(l, x, y, index))
 				continue;
 			const double dd = std::min<double>(d[(size_t)y * w + x], t);
-			const double half = std::max(std::sqrt(dd * (2 * t - dd)), 0.5);
+			const double half = box ? t + 1.0 : std::max(std::sqrt(dd * (2 * t - dd)), 0.5);
 			for (int i = 0; i <= 2 * t; i++)
 				if (std::abs(i - t) + 0.5 <= half + 1e-6 || i == t)
 					g.At(i, x, h - 1 - y) = index;
 		}
 	Surface(g, m);
-	m.source = "extrude";
+	m.source = box ? "box" : "extrude";
 	return !m.voxels.empty();
 }
 
-// The 8 rotations' silhouettes intersected, kCarveViews of them enough; each surface voxel takes
+// Each cell's sum over its 3x3x3 neighbourhood, outside the grid 0; x, then y, then z.
+void Sum27(std::vector<uint8_t> &v, int sx, int sy, int sz)
+{
+	const size_t slice = (size_t)sx * sy;
+	std::vector<uint8_t> t(v.size());
+	for (size_t row = 0; row < (size_t)sy * sz; row++)
+	{
+		const uint8_t *a = &v[row * sx];
+		uint8_t *o = &t[row * sx];
+		for (int x = 0; x < sx; x++)
+			o[x] = (uint8_t)(a[x] + (x > 0 ? a[x - 1] : 0) + (x + 1 < sx ? a[x + 1] : 0));
+	}
+	for (int z = 0; z < sz; z++)
+		for (int y = 0; y < sy; y++)
+		{
+			const size_t at = z * slice + (size_t)y * sx;
+			for (int x = 0; x < sx; x++)
+				v[at + x] = (uint8_t)(t[at + x] + (y > 0 ? t[at + x - sx] : 0) + (y + 1 < sy ? t[at + x + sx] : 0));
+		}
+	for (int z = 0; z < sz; z++)	// 27 x 8 votes fit a byte
+	{
+		const uint8_t *a = &v[z * slice];
+		uint8_t *o = &t[z * slice];
+		for (size_t i = 0; i < slice; i++)
+			o[i] = (uint8_t)(a[i] + (z > 0 ? a[i - slice] : 0) + (z + 1 < sz ? a[i + slice] : 0));
+	}
+	v.swap(t);
+}
+
+// Pieces under a 50th of the largest go: crumbs the carving left apart from the body.
+void DropCrumbs(Grid &g)
+{
+	std::vector<int32_t> part(g.cell.size(), -1);
+	std::vector<size_t> sizes, stack;
+	ptrdiff_t around[26];
+	for (int n = 0, d = 0; d < 27; d++)
+		if (d != 13)
+			around[n++] = ((ptrdiff_t)(d / 9 - 1) * g.sy + (d / 3 % 3 - 1)) * g.sx + (d % 3 - 1);
+	for (size_t start = 0; start < g.cell.size(); start++)
+	{
+		if (g.cell[start] < 0 || part[start] >= 0)
+			continue;
+		const int32_t id = (int32_t)sizes.size();
+		size_t count = 0;
+		part[start] = id;
+		stack.push_back(start);
+		while (!stack.empty())
+		{
+			const size_t c = stack.back();
+			stack.pop_back();
+			count++;
+			const int x = (int)(c % g.sx), y = (int)(c / g.sx % g.sy), z = (int)(c / ((size_t)g.sx * g.sy));
+			if (x > 0 && y > 0 && z > 0 && x + 1 < g.sx && y + 1 < g.sy && z + 1 < g.sz)
+			{
+				for (const ptrdiff_t d : around)
+				{
+					const size_t q = c + d;
+					if (g.cell[q] >= 0 && part[q] < 0)
+					{
+						part[q] = id;
+						stack.push_back(q);
+					}
+				}
+				continue;
+			}
+			for (int dz = -1; dz <= 1; dz++)
+				for (int dy = -1; dy <= 1; dy++)
+					for (int dx = -1; dx <= 1; dx++)
+					{
+						if (g.Get(x + dx, y + dy, z + dz) < 0)
+							continue;
+						const size_t q = ((size_t)(z + dz) * g.sy + (y + dy)) * g.sx + (x + dx);
+						if (part[q] < 0)
+						{
+							part[q] = id;
+							stack.push_back(q);
+						}
+					}
+		}
+		sizes.push_back(count);
+	}
+	const size_t largest = sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end());
+	for (size_t c = 0; c < g.cell.size(); c++)
+		if (part[c] >= 0 && sizes[part[c]] * 50 < largest)
+			g.cell[c] = -1;
+}
+
+// The 8 rotations' silhouettes intersected (see kCarveVotes); each surface voxel takes
 // the colour of the view that sees it most head-on.
 bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 {
@@ -332,20 +422,46 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 	m.px = m.py = (float)r;
 	m.pz = (float)-bottom;
 	uint8_t index;
-	for (int k = 0; k < g.sz; k++)
-	{
-		const double z = k - m.pz + 0.5;
+	// A cell's column in a view depends on its x and y only, its row on its z only (ViewTexel).
+	const size_t slice = (size_t)g.sx * g.sy;
+	std::vector<int16_t> cols(8 * slice);
+	for (int v = 0; v < 8; v++)
 		for (int j = 0; j < g.sy; j++)
 			for (int i = 0; i < g.sx; i++)
 			{
+				const rt_sprite_lump_t &l = *views[v];
 				const double x = i - r + 0.5, y = j - r + 0.5;
-				int in = 0;
-				for (int v = 0; v < 8 && in + (8 - v) >= kCarveViews; v++)
-					in += ViewTexel(*views[v], f.flip[v] != 0, -x * ey[v] + y * ex[v], z, index);
-				if (in >= kCarveViews)
-					g.At(i, j, k) = 0;
+				int c = (int)std::floor(-x * ey[v] + y * ex[v] + l.leftoffset);
+				if (f.flip[v])
+					c = l.width - 1 - c;
+				cols[v * slice + (size_t)j * g.sx + i] = (int16_t)(c < 0 || c >= l.width ? -1 : c);
 			}
+	std::vector<uint8_t> votes(g.cell.size(), 0);
+	for (int k = 0; k < g.sz; k++)
+	{
+		const uint8_t *line[8];
+		for (int v = 0; v < 8; v++)
+		{
+			const rt_sprite_lump_t &l = *views[v];
+			const int row = (int)std::floor(l.topoffset - (k - m.pz + 0.5));
+			line[v] = row < 0 || row >= l.height ? nullptr : &l.pixels[(size_t)row * l.width * 2];
+		}
+		for (size_t ij = 0; ij < slice; ij++)
+		{
+			int in = 0;
+			for (int v = 0; v < 8; v++)
+			{
+				const int c = cols[v * slice + ij];
+				in += line[v] && c >= 0 && line[v][c * 2 + 1] != 0;
+			}
+			votes[k * slice + ij] = (uint8_t)in;
+		}
 	}
+	Sum27(votes, g.sx, g.sy, g.sz);
+	for (size_t i = 0; i < votes.size(); i++)
+		if (votes[i] >= 27 * kCarveVotes)
+			g.cell[i] = 0;
+	DropCrumbs(g);
 	Surface(g, m);
 	if (m.voxels.empty())
 		return false;
@@ -1037,6 +1153,7 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 			{
 			case kLathe: ok[j] = Lathe(s.lumps[lump], made[j]); break;
 			case kExtrude: ok[j] = Extrude(s.lumps[lump], made[j]); break;
+			case kBox: ok[j] = Extrude(s.lumps[lump], made[j], true); break;
 			case kCarve:	// a rotation missing or too large: the front view extruded
 				ok[j] = (f.rotate && Carve(s, f, made[j])) || Extrude(s.lumps[lump], made[j]);
 				break;
@@ -1068,8 +1185,8 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 		voxels += m.voxels.size();
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 	printf("RT voxels: %d frames: %d from the pack (%d models, %d failed), %d lathed, %d carved, %d extruded, "
-		"%d cards; %zu surface voxels, %.0f ms\n", s.numframes, fromPack, loaded, failed, count[kLathe], count[kCarve],
-		count[kExtrude], count[kCard], voxels, ms);
+		"%d boxed, %d cards; %zu surface voxels, %.0f ms\n", s.numframes, fromPack, loaded, failed, count[kLathe],
+		count[kCarve], count[kExtrude], count[kBox], count[kCard], voxels, ms);
 	if (!failedNames.empty())
 		printf("RT voxels: no model could be made of%s\n", failedNames.c_str());
 	// A sprite this IWAD has no frames of is fine (DOOM II's in DOOM.WAD); an unknown name is not.
