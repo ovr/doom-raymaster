@@ -38,6 +38,10 @@ struct WgpuPipeline
 {
 	WGPUComputePipeline pipeline = nullptr;
 	std::string name;
+	// Made in the background (the browser's compiler takes seconds); the first dispatch waits.
+	WGPUFuture future = {};
+	bool pending = false;
+	std::string error;
 };
 
 struct WgpuTimestamps
@@ -158,6 +162,7 @@ WGPUBindGroup ShownGroup(const Image &image);
 // pipeline's making, which is no hang however long it takes).
 constexpr uint32_t kWaitCompile = UINT32_MAX - 1;
 bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what);
+void WgpuPipelinesTold();	// a submit says how long the shaders took, once all are made
 void DiagSubmittedWork(uint32_t slot);
 // From WebGPU's callbacks, on any thread: an uncaptured error or the device's loss.
 void DiagGpuError(const char *kind, const std::string &text, bool lost);

@@ -42,8 +42,11 @@ void main(uint3 id : SV_DispatchThreadID)
 		for (uint i = 0; i < pc.pass; i++)
 			step *= 3;
 
-		float4 tap[9];
-		float alike[9];
+		// One loop fills and sums: FXC (WebGPU on Direct3D without DXC) rejects a second loop
+		// under a branch over these arrays as reading them unset.
+		float4 tap[9] = (float4[9])0;
+		float alike[9] = (float[9])0;
+		float nearSum = 0, nearWeight = 0;
 		for (int i = 0; i < 9; i++)
 		{
 			const int2 off = int2(i % 3 - 1, i / 3 - 1) * step, q = o + off;
@@ -56,22 +59,16 @@ void main(uint3 id : SV_DispatchThreadID)
 				if (first)
 					tap[i].a = ImageLoad(P.momentsImage, q).y / max(tap[i].a, 1.0);
 			}
+			const float w = kKernel[abs(i % 3 - 1)] * kKernel[abs(i / 3 - 1)] * (alike[i] > 0.0 ? 1.0 : 0.0);
+			nearSum += w * tap[i].a;
+			nearWeight += w;
 		}
 
 		// The variance is an estimate from a few frames: the first pass, whose taps are the pixels
 		// around, steadies it with a 3x3 Gaussian.
 		float variance = centre.a;
 		if (first)
-		{
-			float sum = 0, weight = 0;
-			for (int i = 0; i < 9; i++)
-			{
-				const float w = kKernel[abs(i % 3 - 1)] * kKernel[abs(i / 3 - 1)] * (alike[i] > 0.0 ? 1.0 : 0.0);
-				sum += w * tap[i].a;
-				weight += w;
-			}
-			variance = sum / weight;
-		}
+			variance = nearSum / nearWeight;
 		// A history too young to tell: the spread of the light on the surface around instead.
 		const bool young = first && frames < 4.0;
 		if (young)

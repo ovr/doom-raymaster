@@ -60,8 +60,8 @@ function log(text)
 	lines.push(text);
 	if (lines.length > 400)
 		lines.shift();
-	// The renderer's line once its pipelines are made (the browser compiles them for seconds), or SDL's.
-	if (!ready && ((text.startsWith('RT_Init:') && text.includes('WebGPU (')) || text.includes('SDL renderer')))
+	// The first frame's line, once its pipelines are made (the browser compiles them for seconds), or SDL's.
+	if (!ready && (text.startsWith('RT: the shaders are ready') || text.includes('SDL renderer')))
 	{
 		ready = true;
 		marks.ready = performance.now();

@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <vector>
 #ifdef __EMSCRIPTEN__
 #include <malloc.h>
 #endif
@@ -835,6 +836,22 @@ WGPUShaderModule WgpuShader(const unsigned char *wgsl, const char *name)
 	return wgpuDeviceCreateShaderModule(wg.device, &d);
 }
 
+static std::chrono::steady_clock::time_point g_pipelinesBegun;
+static uint32_t g_pipelinesBegunCount = 0;
+static bool g_pipelinesTold = false;
+static std::vector<WgpuPipeline *> g_pipelinesPending;
+
+static void OnPipeline(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void *userdata, void *)
+{
+	WgpuPipeline *p = (WgpuPipeline *)userdata;
+	p->pending = false;
+	if (status == WGPUCreatePipelineAsyncStatus_Success)
+		p->pipeline = pipeline;
+	else
+		p->error = message.data && message.length ? std::string(message.data, message.length) : "no reason given";
+}
+
+// All are begun at once and compile side by side, while the game loads on.
 Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const char *name)
 {
 	// rt_shader() gives a shader that is not WGSL yet an empty array.
@@ -843,40 +860,79 @@ Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const cha
 		printf("RT: %s is not built for WebGPU yet\n", name);
 		return nullptr;
 	}
-	const auto start = std::chrono::steady_clock::now();
-	WgpuErrorScope();
 	WGPUShaderModule module = WgpuShader(code, name);
+	if (!module)
+	{
+		printf("RT: the WebGPU pipeline %s failed: no shader module\n", name);
+		return nullptr;
+	}
+	if (!g_pipelinesBegunCount++)
+		g_pipelinesBegun = std::chrono::steady_clock::now();
+	WgpuPipeline *p = new WgpuPipeline;
+	p->name = name;
+	p->pending = true;
 	WGPUComputePipelineDescriptor d = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
 	d.label = Str(name);
 	d.layout = wg.computePipelineLayout;
 	d.compute.module = module;
 	d.compute.entryPoint = Str("main");
-	WGPUComputePipeline pipeline = module ? wgpuDeviceCreateComputePipeline(wg.device, &d) : nullptr;
-	if (module)
-		wgpuShaderModuleRelease(module);
-	const std::string error = WgpuErrorScopeEnd();
-	if (!pipeline || !error.empty())
-	{
-		printf("RT: the WebGPU pipeline %s failed: %s\n", name, error.empty() ? "no reason given" : error.c_str());
-		if (pipeline)
-			wgpuComputePipelineRelease(pipeline);
-		return nullptr;
-	}
-	// The backend's compiler runs here: seconds for a traced shader.
-	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	if (seconds >= 0.5)
-		printf("RT_Init: the pipeline %s took %.1f s to make\n", name, seconds);
-	WgpuPipeline *p = new WgpuPipeline;
-	p->pipeline = pipeline;
-	p->name = name;
+	WGPUCreateComputePipelineAsyncCallbackInfo info = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+	info.mode = WGPUCallbackMode_WaitAnyOnly;
+	info.callback = OnPipeline;
+	info.userdata1 = p;
+	p->future = wgpuDeviceCreateComputePipelineAsync(wg.device, &d, info);
+	g_pipelinesPending.push_back(p);
+	wgpuShaderModuleRelease(module);
 	return p;
+}
+
+// False when it could not be made: the renderer stops, as on any WebGPU error.
+static bool PipelineReady(WgpuPipeline *p)
+{
+	if (p->pending)
+	{
+		WaitFuture(p->future, kWaitCompile, p->name.c_str());
+		if (p->pending)
+			p->error = "the device failed";
+		p->pending = false;
+		if (!p->pipeline)
+			DiagGpuError("pipeline", p->name + " was not made: " + p->error, true);
+	}
+	return p->pipeline != nullptr;
+}
+
+void WgpuPipelinesTold()
+{
+	if (g_pipelinesTold || !g_pipelinesBegunCount)
+		return;
+	// A wait of no time only asks: a frame that used few of them is not the end.
+	for (size_t i = g_pipelinesPending.size(); i-- > 0;)
+	{
+		WgpuPipeline *p = g_pipelinesPending[i];
+		WGPUFutureWaitInfo info = { p->future, false };
+		if (p->pending)
+			wgpuInstanceWaitAny(wg.instance, 1, &info, 0);
+		if (!p->pending)
+			g_pipelinesPending.erase(g_pipelinesPending.begin() + i);
+	}
+	if (!g_pipelinesPending.empty())
+		return;
+	g_pipelinesTold = true;
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_pipelinesBegun).count();
+	printf("RT: the shaders are ready, %.1f s after the renderer began them\n", seconds);
+	fflush(stdout);
 }
 
 void DestroyPipeline(Pipeline &pipeline)
 {
 	if (pipeline)
 	{
-		wgpuComputePipelineRelease(pipeline->pipeline);
+		// The callback writes into it.
+		if (pipeline->pending)
+			WaitFuture(pipeline->future, kWaitCompile, pipeline->name.c_str());
+		std::erase(g_pipelinesPending, pipeline);
+		if (pipeline->pipeline)
+			wgpuComputePipelineRelease(pipeline->pipeline);
 		delete pipeline;
 	}
 	pipeline = nullptr;
@@ -967,6 +1023,8 @@ void BindTarget(Cmd cmd, const Image &image)
 
 void Dispatch(Cmd cmd, uint32_t x, uint32_t y, uint32_t z)
 {
+	if (!cmd->pipeline || !PipelineReady(cmd->pipeline))
+		return;
 	WGPUComputePassEncoder pass = ComputePass(cmd);
 	if (cmd->passPipeline != cmd->pipeline)
 	{

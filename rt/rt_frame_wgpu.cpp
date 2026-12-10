@@ -310,6 +310,7 @@ bool EndCommands(Cmd)
 
 bool Submit(uint32_t, Cmd cmd, bool)
 {
+	WgpuPipelinesTold();
 	return SubmitCmd(*cmd);
 }
 
