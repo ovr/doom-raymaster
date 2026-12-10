@@ -173,6 +173,12 @@ bool DeviceInit(void *window, int flags)
 		DeviceShutdown();
 		return false;
 	}
+	if (!wg.heap && !WgpuCreateGlobals())
+	{
+		printf("RT_Init: the WebGPU heap, layouts or samplers failed\n");
+		DeviceShutdown();
+		return false;
+	}
 	fr.surface = CreateSurface(window);
 	if (!fr.surface || !ChooseFormat())
 	{
@@ -210,8 +216,10 @@ void DeviceShutdown()
 
 void DevicePrintInfo(const char *view)
 {
-	printf("RT_Init: %s, WebGPU (%s), %s, %s view, a heap of %.0f MB\n", wg.adapterName.c_str(), wg.backendName.c_str(),
-		fr.mode == WGPUPresentMode_Fifo ? "vsync" : "no vsync", view, wg.heapBytes / 1048576.0);
+	printf("RT_Init: %s, WebGPU (%s), %s, %s view, traced in software, a heap of %.0f MB (the adapter's largest "
+		"storage binding %.0f MB, buffer %.0f MB)\n", wg.adapterName.c_str(), wg.backendName.c_str(),
+		fr.mode == WGPUPresentMode_Fifo ? "vsync" : "no vsync", view, wg.heapBytes / 1048576.0,
+		wg.adapterBinding / 1048576.0, wg.adapterBuffer / 1048576.0);
 	printf("RT_Init: crash diagnostics: WebGPU's errors, a lost device and hangs; no shader checks yet\n");
 }
 

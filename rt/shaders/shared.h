@@ -265,10 +265,15 @@ struct GpuSpriteLump
 
 struct GpuVoxelModel
 {
-	uint64_t volume;	// 0: not built
+	rt_addr volume;	// 0: not built
 	uint sx, sy, sz;
 	uint pad;
 };
+#ifdef RT_WGPU
+#define RT_VOXEL_MODEL_BYTES	20
+#else
+#define RT_VOXEL_MODEL_BYTES	24
+#endif
 
 // rt_thing_t and rt_psprite_t (rt_api.h) as they are uploaded.
 #define RT_THING_BYTES		32
@@ -372,7 +377,7 @@ struct GpuRange
 // What the checks hold indices and addresses against, made each frame.
 struct GpuLimits
 {
-	uint64_t ranges;	// GpuRange per live buffer, sorted by base
+	rt_addr ranges;	// GpuRange per live buffer, sorted by base
 	uint numranges;
 	uint numsectors, numsides, numsegs, numsurfaces;
 	uint numtriangles, nummasked, numvertices;

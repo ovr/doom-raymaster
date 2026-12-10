@@ -25,10 +25,10 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (p.x >= (int)P.width || p.y >= (int)P.height)
 		return;
 	const Surface s = LoadSurfaceAt(P.gbuffer, p);
-	const float4 now = g_images[P.lightImage][p];
+	const float4 now = ImageLoad(P.lightImage, p);
 	if ((s.flags & PT_G_HIT) == 0 || (s.flags & PT_G_SKY) != 0)
 	{
-		g_images[P.denoisedImage][p] = float4(0, 0, 0, 0);
+		ImageStore(P.denoisedImage, p, float4(0, 0, 0, 0));
 		return;
 	}
 
@@ -36,7 +36,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	float3 history = 0;
 	if ((P.flags & PT_F_HISTORY) != 0)
 	{
-		const float2 motion = g_images[P.motionImage][p].xy;
+		const float2 motion = ImageLoad(P.motionImage, p).xy;
 		const int2 q = int2(floor((float2(p) + 0.5) + motion * float2(P.width, P.height)));
 		if (q.x >= 0 && q.y >= 0 && q.x < (int)P.width && q.y < (int)P.height)
 		{
@@ -45,7 +45,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			if (SameSurface(s, before) || (before.thing == s.thing && abs(before.viewZ - s.viewZ) < 0.1 * s.viewZ + 8.0
 				&& dot(before.normal, s.normal) > 0.9))
 			{
-				const float4 h = g_images[P.historyImage][q];
+				const float4 h = ImageLoad(P.historyImage, q);
 				history = h.rgb;
 				frames = h.a;
 			}
@@ -66,7 +66,7 @@ void main(uint3 id : SV_DispatchThreadID)
 					continue;
 				if (!SameSurface(s, LoadSurfaceAt(P.gbuffer, q)))
 					continue;
-				sum += g_images[P.lightImage][q].rgb;
+				sum += ImageLoad(P.lightImage, q).rgb;
 				weight += 1.0;
 			}
 		light = sum / weight;
@@ -74,7 +74,7 @@ void main(uint3 id : SV_DispatchThreadID)
 
 	frames = min(frames + 1.0, (float)P.maxHistory);
 	const float3 result = lerp(history, light, 1.0 / frames);
-	g_images[P.denoisedImage][p] = float4(result, frames);
+	ImageStore(P.denoisedImage, p, float4(result, frames));
 }
 
 #undef RT_FILE

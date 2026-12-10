@@ -111,7 +111,9 @@ struct Accel
 	explicit operator bool() const { return address != 0; }
 };
 
-enum class Memory { Gpu, Upload, Readback };
+// Staging: Upload memory that only copies and builds read, never a shader through its address.
+// WebGPU keeps it on the host alone and a copy out of it is a write of the queue.
+enum class Memory { Gpu, Upload, Readback, Staging };
 
 // CreateImage usage: the image present draws. On WebGPU it alone is a real texture, which a
 // dispatch writes as BindTarget's; every other image is texels in the heap. Nothing elsewhere.
@@ -144,7 +146,8 @@ bool DeviceInit(void *window, int flags);
 void DeviceShutdown();
 bool DeviceReady();
 bool DeviceLost();
-// Acceleration structures and ray queries: without them only the 2D presenter runs.
+// Acceleration structures and ray queries, or the software flavour of both (WebGPU has no
+// other): without them only the 2D presenter runs.
 bool RayTracing();
 // The GPU, its driver and API, and the present mode, for RT_Init's line.
 void DevicePrintInfo(const char *view);
@@ -294,7 +297,8 @@ void BindTlas(const Accel &tlas);
 
 // The software flavour (-rtsoft, rt_soft.cpp), set before the device: the calls above build BVHs
 // on the CPU from the geometries' host copies (one geometry a BLAS, no compaction) into buffers
-// shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader. Vulkan only so far.
+// shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader. Vulkan's option
+// and all WebGPU has.
 void SetSoftTrace(bool on);
 bool SoftTrace();
 // After the slot's wait: its staging memory may be written again.
@@ -369,5 +373,34 @@ bool ReadPresented(const Shown &shown, VkExtent2D extent, uint8_t *rgba);
 
 // Waits for every submit, watching for a hang; false when the device is gone.
 bool WaitIdle(const char *what);
+
+// An address as a shader's struct holds it: WebGPU's are offsets into the heap, 32 bits.
+inline rt_addr Addr(VkDeviceAddress address) { return (rt_addr)address; }
+
+// A backend that traces in software alone draws the modern view in id's lighting, things as
+// cards: the classic view is 64-bit fixed point, which WGSL lacks.
+#ifdef RT_WGPU
+constexpr bool kSoftOnly = true;
+#else
+constexpr bool kSoftOnly = false;
+#endif
+
+// WebGPU's heap. Its queue runs writes and submits in order, so memory freed and taken again
+// never changes under a frame in flight: no wait before a free, which on a page would yield to
+// the browser and lose the frame's canvas texture.
+#ifdef RT_WGPU
+inline bool WaitBeforeFree(const char *) { return !DeviceLost(); }
+// The heap's use, printed: at a level load and at quit.
+void HeapReport(const char *when);
+// max, or less with its shape kept: what the heap holds bytesPerPixel of.
+VkExtent2D HeapFitTargets(VkExtent2D max, uint32_t bytesPerPixel);
+// Before the device: what the targets will take, which sizes the heap without -rtheap.
+void HeapWantTargets(VkDeviceSize bytes);
+#else
+inline bool WaitBeforeFree(const char *what) { return WaitIdle(what); }
+inline void HeapReport(const char *) {}
+inline VkExtent2D HeapFitTargets(VkExtent2D max, uint32_t) { return max; }
+inline void HeapWantTargets(VkDeviceSize) {}
+#endif
 
 }

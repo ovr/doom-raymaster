@@ -27,6 +27,8 @@ void PathSetOptions(const rt_path_options_t &options);
 void PathSetShowcase(const rt_showcase_t &showcase);
 // After NrdAllow: the passes and their images at the largest render size, whatever the lighting.
 bool PathCreate(VkExtent2D maxSize);
+// What its images and G-buffers take per pixel of that size, for a heap that must hold them.
+uint32_t PathBytesPerPixel();
 void PathDestroy();
 // The path tracer is set up.
 bool PathReady();

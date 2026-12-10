@@ -28,7 +28,7 @@ static const int kFuzz[50] = {
 	1, -1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1, 1, -1, 1, 1, 1, -1, -1, -1, -1, 1, -1, -1, 1,
 	1, 1, 1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1, -1, 1, 1, -1, 1 };
 
-uint ByteAt(uint64_t base, uint offset)
+uint ByteAt(rt_addr base, uint offset)
 {
 	return (RT_LOAD(uint, base + (offset & ~3u)) >> ((offset & 3u) * 8u)) & 0xffu;
 }
@@ -37,7 +37,7 @@ uint Texel(uint slot, int x, int y)
 {
 	if (!RT_TEXTURE_SLOT(slot))
 		return 0;
-	return (uint)(g_textures[NonUniformResourceIndex(slot)].Load(int3(x, y, 0)).r * 255.0 + 0.5);
+	return (uint)(TextureLoad(slot, int2(x, y)).r * 255.0 + 0.5);
 }
 
 // A texture's record, after texturetranslation when translate; texture becomes the one read.
@@ -218,7 +218,7 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 	uint texel = 0, round = 0;
 	if (RT_INDEX(t.frame, g_limits.numframes, RT_ERR_FRAME))
 	{
-		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * 24u);
+		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * RT_VOXEL_MODEL_BYTES);
 		const int3 size = int3(m.sx, m.sy, m.sz);
 		const int3 cell = clamp(int3(floor(object - 0.5 * n)), int3(0, 0, 0), max(size - 1, int3(0, 0, 0)));
 		if (m.volume != 0)
@@ -409,14 +409,13 @@ bool MaskedTexelRaw(uint surfaceIndex, float3 eye, float3 p, bool frontOnly, out
 		: min(front.ceilingheight, back.ceilingheight);
 	top += side.rowoffset;
 
-	uint width, height;
 	if (!RT_TEXTURE_SLOT(tex.compositeSlot))
 		return false;
-	g_textures[NonUniformResourceIndex(tex.compositeSlot)].GetDimensions(width, height);
+	const uint2 size = TextureSize(tex.compositeSlot);
 	const float u = dot(p.xy - v1, normalize(along)) + (float)(seg.offset + side.textureoffset) / 65536.0;
 	const int column = (int)floor(u) & tex.widthmask;
 	const int row = (int)floor((float)top / 65536.0 - p.z);
-	if (column >= (int)width || row < 0 || row >= (int)height)
+	if (column >= (int)size.x || row < 0 || row >= (int)size.y)
 		return false;
 	const uint2 t = PatchTexel(tex.compositeSlot, column, row);
 	if (t.y == 0)
@@ -516,7 +515,7 @@ bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 {
 	index = 0;
 	fuzz = false;
-	const uint64_t p = d.psprites + i * RT_PSPRITE_BYTES;
+	const rt_addr p = d.psprites + i * RT_PSPRITE_BYTES;
 	const int4 a = RT_LOAD(int4, p);
 	const int4 b = RT_LOAD(int4, p + 16u);
 	const int lump = a.x, x1 = a.y, startfrac = a.w;

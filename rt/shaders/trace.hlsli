@@ -32,6 +32,11 @@
 
 #define RT_FILE RT_FILE_TRACE_HLSLI
 
+// WebGPU has no ray queries.
+#if defined(RT_WGPU) && !defined(RT_TRACE_SOFT_ONLY)
+#define RT_TRACE_SOFT_ONLY
+#endif
+
 #if defined(RT_METAL) && !defined(RT_TRACE_SOFT_ONLY)
 #define RT_TRACE_HARD_ONLY
 #endif
@@ -51,7 +56,7 @@ static const bool kSoftTrace = false;
 
 #ifdef RT_TRACE_HARD_ONLY
 
-void TraceInit(uint64_t tlas)
+void TraceInit(rt_addr tlas)
 {
 }
 
@@ -90,7 +95,7 @@ static uint g_walkStack[TRACE_STACK];
 static GpuBvhInstance g_traceInstances[TRACE_INSTANCES];
 
 // tlas: the software TLAS's records (ViewData::tlas).
-void TraceInit(uint64_t tlas)
+void TraceInit(rt_addr tlas)
 {
 	if (kSoftTrace)
 	{

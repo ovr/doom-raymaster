@@ -32,8 +32,8 @@ void WriteEmpty(int2 p)
 	s.normal = float3(0, 0, 1);
 	StoreSurface(p, s);
 	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), 0u);
-	g_images[P.viewZImage][p] = float4(1.0e7, 0, 0, 0);
-	g_images[P.motionImage][p] = float4(0, 0, 0, 0);
+	ImageStore(P.viewZImage, p, float4(1.0e7, 0, 0, 0));
+	ImageStore(P.motionImage, p, float4(0, 0, 0, 0));
 }
 
 [numthreads(8, 8, 1)]
@@ -217,8 +217,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	RT_STORE(uint, PixelAddress(P.overlay, p, 4u), overlay);
 	const float2 before = PreviousPixel(infinite ? ray.Origin + ray.Direction : position - motion, infinite);
 	const float2 size = float2(P.width, P.height);
-	g_images[P.viewZImage][p] = float4(s.viewZ, 0, 0, 0);
-	g_images[P.motionImage][p] = float4((before - pixel) / size, 0, 0);
+	ImageStore(P.viewZImage, p, float4(s.viewZ, 0, 0, 0));
+	ImageStore(P.motionImage, p, float4((before - pixel) / size, 0, 0));
 }
 
 #undef RT_FILE

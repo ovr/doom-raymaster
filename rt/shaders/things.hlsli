@@ -11,7 +11,10 @@
 #define RT_THINGS_HLSLI
 
 #include "common.hlsli"
+// The classic view's fixed point is 64-bit, which WGSL lacks: the modern view needs none of it.
+#ifndef RT_WGPU
 #include "classic.hlsli"
+#endif
 
 #define RT_FILE RT_FILE_THINGS_HLSLI
 
@@ -31,7 +34,7 @@ struct Thing
 };
 
 // LoadThing and LoadSpriteLump are macros below, so a failed check names the line that asked.
-Thing LoadThingAt(uint64_t things, uint i, uint fileId, uint lineNo)
+Thing LoadThingAt(rt_addr things, uint i, uint fileId, uint lineNo)
 {
 	uint4 a = 0, b = 0;
 	if (CheckAt(i < g_limits.numthings, fileId, lineNo, RT_ERR_THING, i, g_limits.numthings))
@@ -57,7 +60,7 @@ struct SpriteLump
 	uint maskLo, maskHi;
 };
 
-SpriteLump LoadSpriteLumpAt(uint64_t lumps, uint i, uint fileId, uint lineNo)
+SpriteLump LoadSpriteLumpAt(rt_addr lumps, uint i, uint fileId, uint lineNo)
 {
 	uint4 a = 0, b = 0;
 	if (CheckAt(i < g_limits.numlumps, fileId, lineNo, RT_ERR_LUMP, i, g_limits.numlumps))
@@ -80,7 +83,7 @@ SpriteLump LoadSpriteLumpAt(uint64_t lumps, uint i, uint fileId, uint lineNo)
 #define LoadSpriteLump(lumps, i) LoadSpriteLumpAt((lumps), (i), RT_FILE, __LINE__)
 
 // A sprite frame's word: 0 whether it rotates, 1 + r its lump for rotation r.
-uint SpriteFrameWordAt(uint64_t frames, uint frame, uint word, uint fileId, uint lineNo)
+uint SpriteFrameWordAt(rt_addr frames, uint frame, uint word, uint fileId, uint lineNo)
 {
 	if (!CheckAt(frame < g_limits.numframes, fileId, lineNo, RT_ERR_FRAME, frame, g_limits.numframes))
 		return 0;
@@ -100,9 +103,11 @@ uint2 PatchTexel(uint slot, int column, int row)
 {
 	if (!RT_TEXTURE_SLOT(slot))
 		return 0;
-	const float2 t = g_textures[NonUniformResourceIndex(slot)].Load(int3(column, row, 0)).rg;
+	const float2 t = TextureLoad(slot, int2(column, row)).rg;
 	return uint2(t * 255.0 + 0.5);
 }
+
+#ifndef RT_WGPU
 
 // The patch row whose post covers view row y: topscreen <= y << 16 < bottomscreen holds for
 // the post holding row (y << 16 - sprtopscreen) / scale. -1 above the patch, height below.
@@ -150,7 +155,7 @@ struct SpriteSample
 	uint index;		// palette index, before translation and colormap
 };
 
-bool ProjectSprite(Thing t, GpuView v, uint64_t tables, uint64_t frames, uint64_t lumps, int x, int y,
+bool ProjectSprite(Thing t, GpuView v, rt_addr tables, rt_addr frames, rt_addr lumps, int x, int y,
 	out SpriteSample s)
 {
 	s = (SpriteSample)0;
@@ -206,6 +211,8 @@ bool SegInFront(int scale1, int scale2, int sprscale, int gx, int gy, GpuSeg seg
 		return false;
 	return min(scale1, scale2) >= sprscale || PointOnSegSide(gx, gy, seg) != 0;
 }
+
+#endif
 
 #undef RT_FILE
 

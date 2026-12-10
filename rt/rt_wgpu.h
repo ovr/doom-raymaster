@@ -97,6 +97,7 @@ struct Wgpu
 
 	WGPUBuffer heap = nullptr;
 	VkDeviceSize heapBytes = 0;
+	uint64_t adapterBinding = 0, adapterBuffer = 0;	// the adapter's maxStorageBufferBindingSize, maxBufferSize
 	WGPUBuffer pushBuffer = nullptr;
 	WGPUBuffer checks = nullptr;		// RT_BINDING_CHECKS, unused so far
 	WGPUBuffer scratch = nullptr;		// a copy within the heap goes through it
@@ -137,6 +138,7 @@ inline WgpuImage *WgpuOf(const Image &img) { return (WgpuImage *)img.handle; }
 // without WebGPU still gets SDL's renderer on its canvas.
 bool WgpuInit();
 void WgpuShutdown();
+bool WgpuCreateGlobals();
 WGPUShaderModule WgpuShader(const unsigned char *wgsl, const char *name);
 // Validation errors of what is made between the two, as text; empty when there were none.
 void WgpuErrorScope();
@@ -152,7 +154,9 @@ WGPUBindGroup ShownGroup(const Image &image);
 
 // rt_diag_wgpu.cpp
 // Waits for a future, watching for a hang, a lost device and uncaptured errors; false when the
-// GPU failed. slot: whose submit it is, for the report (UINT32_MAX: none).
+// GPU failed. slot: whose submit it is, for the report (UINT32_MAX: none; kWaitCompile: a
+// pipeline's making, which is no hang however long it takes).
+constexpr uint32_t kWaitCompile = UINT32_MAX - 1;
 bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what);
 void DiagSubmittedWork(uint32_t slot);
 // From WebGPU's callbacks, on any thread: an uncaptured error or the device's loss.

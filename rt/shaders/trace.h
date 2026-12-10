@@ -64,8 +64,8 @@ struct GpuBvhBox
 
 struct GpuBvhInstance
 {
-	uint64_t nodes;		// 0: inactive
-	uint64_t prims;
+	rt_addr nodes;		// 0: inactive
+	rt_addr prims;
 	uint mask;
 	uint customIndex;
 	uint kind;		// TRACE_KIND_*
@@ -75,7 +75,11 @@ struct GpuBvhInstance
 #define TRACE_NODE_BYTES	64
 #define TRACE_TRIANGLE_BYTES	40
 #define TRACE_BOX_BYTES		32
+#ifdef RT_WGPU
+#define TRACE_INSTANCE_BYTES	24
+#else
 #define TRACE_INSTANCE_BYTES	32
+#endif
 
 #ifndef __HLSL_VERSION
 }

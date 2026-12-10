@@ -42,20 +42,20 @@ float3 HalfLight(uint image, int2 p, Surface s)
 				continue;
 			const float bilinear = (x == 0 ? 1.0 - f.x : f.x) * (y == 0 ? 1.0 - f.y : f.y);
 			const float w = bilinear * max(1.0 - unlike, 0.0);
-			sum += g_images[image][q].rgb * w;
+			sum += ImageLoad(image, q).rgb * w;
 			weight += w;
 		}
-	return weight > 1.0e-3 ? sum / weight : g_images[image][bestQ].rgb;
+	return weight > 1.0e-3 ? sum / weight : ImageLoad(image, bestQ).rgb;
 }
 
 float3 PathLight(int2 p, Surface s)
 {
 	if ((P.flags & PT_F_REF) != 0)
-		return g_images[P.refImage][p].rgb / (float)max(P.samples, 1u);
+		return ImageLoad(P.refImage, p).rgb / (float)max(P.samples, 1u);
 	const uint image = (P.flags & PT_F_RAW) != 0 || P.show == PT_SHOW_RAW ? P.lightImage : P.denoisedImage;
 	if ((P.flags & PT_F_HALF) != 0)
 		return HalfLight(image, p, s);
-	return g_images[image][p].rgb;
+	return ImageLoad(image, p).rgb;
 }
 
 // The occlusion on the pixel's surface: pt_ao's half size texels around it, 4x4 by a tent,
@@ -71,7 +71,7 @@ float FillOcclusion(int2 p, Surface s)
 		for (int x = 0; x < 4; x++)
 		{
 			const int2 q = clamp(base + int2(x, y), int2(0, 0), half - 1);
-			const float4 a = g_images[P.aoImage][q];
+			const float4 a = ImageLoad(P.aoImage, q);
 			const float2 dist = abs(float2(x, y) - 1.0 - f);
 			const float w = max(1.5 - dist.x, 0.0) * max(1.5 - dist.y, 0.0)
 				* (abs(a.z - s.viewZ) < 0.05 * s.viewZ + 2.0 ? 1.0 : 0.0);
@@ -158,7 +158,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		return;
 	if (p.x < P.splitX + P.dividerWidth)
 	{
-		g_images[P.dstImage][p] = float4(0.92, 0.92, 0.88, 1.0);
+		ImageStore(P.dstImage, p, float4(0.92, 0.92, 0.88, 1.0));
 		return;
 	}
 
@@ -186,7 +186,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		color = 1.0 - dot(color, float3(0.299, 0.587, 0.114));
 	if (!data)
 		color = saturate(color * P.tintScale + P.tintOffset);
-	g_images[P.dstImage][p] = float4(color, 1.0);
+	ImageStore(P.dstImage, p, float4(color, 1.0));
 }
 
 #undef RT_FILE

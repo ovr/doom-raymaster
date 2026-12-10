@@ -146,7 +146,7 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	const VkDeviceSize bytes = std::max<VkDeviceSize>(size, 16);
 	Buffer staging;
 	if (!CreateBuffer(dst, bytes, usage | kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, name)
-		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging"))
+		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "staging"))
 		return false;
 	memset(staging.mapped, 0, bytes);
 	if (size)
@@ -327,6 +327,24 @@ void WriteCompareImage()
 		printf("RT compare: wrote rtcompare.png (software | GPU | differences in red), tic %d\n", w.worstTic);
 }
 
+// The instances of every frame slot and the TLAS, made once, big enough for every level, so
+// set 0 is written before any frame.
+bool CreateTlas()
+{
+	for (Buffer &b : w.instances)
+		if (!CreateBuffer(b, InstanceBytes() * kMaxInstances, kBuildInput | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging,
+				"world.instances"))
+			return false;
+	if (!CreateTimestamps(w.queries, kQueriesPerFrame * kFramesInFlight))
+		return false;
+	const AccelSizes sizes = AccelBuildSizes(InstanceGeometry(0, kMaxInstances), TlasFlags());
+	w.tlasScratch = sizes.buildScratch;
+	if (!CreateAccel(w.tlas, AccelKind::Instances, sizes.size, "world.tlas"))
+		return false;
+	BindTlas(w.tlas);
+	return true;
+}
+
 }
 
 namespace rt {
@@ -337,6 +355,8 @@ bool WorldCreate(bool compare, bool refit)
 	w.refit = refit;
 	w.scratchAlignment = AccelScratchAlignment();
 
+	if (kSoftOnly)
+		return CreateTlas();
 	w.heights = CreateComputePipeline(RT_SPIRV(heights_cs));
 	w.trace = CreateComputePipeline(RT_SPIRV(trace_cs));
 	w.shade = CreateComputePipeline(RT_SPIRV(shade_cs));
@@ -349,21 +369,7 @@ bool WorldCreate(bool compare, bool refit)
 		|| (compare && !CreateBuffer(w.readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback,
 			"compare.readback")))
 		return false;
-	for (Buffer &b : w.instances)
-		if (!CreateBuffer(b, InstanceBytes() * kMaxInstances, kBuildInput | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload,
-				"world.instances"))
-			return false;
-
-	if (!CreateTimestamps(w.queries, kQueriesPerFrame * kFramesInFlight))
-		return false;
-
-	// The TLAS is made once, big enough for every level, so set 0 is written before any frame.
-	const AccelSizes sizes = AccelBuildSizes(InstanceGeometry(0, kMaxInstances), TlasFlags());
-	w.tlasScratch = sizes.buildScratch;
-	if (!CreateAccel(w.tlas, AccelKind::Instances, sizes.size, "world.tlas"))
-		return false;
-	BindTlas(w.tlas);
-	return true;
+	return CreateTlas();
 }
 
 void WorldDestroy()
@@ -407,7 +413,7 @@ void WorldLoadResources(const rt_resources_t &r)
 		add(r.flats + (size_t)i * 4096, 64, 64, VK_FORMAT_R8_UNORM, 1);
 
 	Buffer staging;
-	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.textures"))
+	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "staging.textures"))
 		return;
 	memset(staging.mapped, 0, total);
 	for (const Source &s : sources)
@@ -538,6 +544,7 @@ void WorldLoadLevel(const rt_level_t &level)
 	printf("RT_LoadLevel: %s: %zu polygons, %u vertices, %u triangles, %u masked, BLAS %.1f MB\n", level.name,
 		g.polygons.size(), w.vertexCount, w.triangleCount, w.maskedTriangles, sizes.size / 1048576.0);
 	fflush(stdout);
+	HeapReport(level.name);
 }
 
 void WorldSetFrame(const rt_frame_t *f)

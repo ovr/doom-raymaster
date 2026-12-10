@@ -649,7 +649,7 @@ bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags usage, Memory
 
 	VmaAllocationCreateInfo ai = {};
 	ai.usage = VMA_MEMORY_USAGE_AUTO;
-	if (memory == Memory::Upload)
+	if (memory == Memory::Upload || memory == Memory::Staging)
 		ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
 	else if (memory == Memory::Readback)
 		ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;

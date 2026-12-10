@@ -857,6 +857,8 @@ void LightsLoadSprites(const rt_sprites_t &s)
 
 void LightsLoadLevel(const rt_level_t &level, const LevelGeometry &g)
 {
+	if (!L.created)
+		return;
 	L.segs.clear();
 	L.tris.clear();
 	L.tiles.clear();

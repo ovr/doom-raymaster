@@ -122,18 +122,18 @@ struct GpuGridLight
 
 struct PathData
 {
-	uint64_t view;		// ViewData
-	uint64_t prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
-	uint64_t thingMotion;	// float4 per thing (cards, then voxel things): its move since the
+	rt_addr view;		// ViewData
+	rt_addr prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
+	rt_addr thingMotion;	// float4 per thing (cards, then voxel things): its move since the
 				// frame before and its turn about its z axis; 0 without things
-	uint64_t gbuffer;	// uint4 per pixel, rows of pitch pixels
-	uint64_t prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
-	uint64_t overlay;	// uint per pixel
-	uint64_t lights;	// GpuLight; 0 without lights
-	uint64_t entries;	// GpuLightEntry; entry 0 emits nothing
-	uint64_t materialEntry;	// uint per texture, then per flat: its entry
-	uint64_t frameEntry;	// uint per sprite frame
-	uint64_t linearPalette;	// float3 x 256: palette 0 with the gamma, linear
+	rt_addr gbuffer;	// uint4 per pixel, rows of pitch pixels
+	rt_addr prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
+	rt_addr overlay;	// uint per pixel
+	rt_addr lights;		// GpuLight; 0 without lights
+	rt_addr entries;	// GpuLightEntry; entry 0 emits nothing
+	rt_addr materialEntry;	// uint per texture, then per flat: its entry
+	rt_addr frameEntry;	// uint per sprite frame
+	rt_addr linearPalette;	// float3 x 256: palette 0 with the gamma, linear
 	float3 tintScale;	// the palette flash fitted: display x scale + offset
 	float3 tintOffset;
 	uint numlights;
@@ -169,10 +169,10 @@ struct PathData
 	uint aoMaxHistory;
 	uint aoImage;		// RGBA16F: occlusion (1 open), frames, viewZ
 	uint aoHistory;		// the frame before's; ~0u: none
-	uint64_t gridCells;	// uint4 per cell: first entry, entries, first light, lights; 0: no grid
-	uint64_t gridEntries;	// GpuGridEntry
-	uint64_t gridLights;	// GpuGridLight per light
-	uint64_t flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
+	rt_addr gridCells;	// uint4 per cell: first entry, entries, first light, lights; 0: no grid
+	rt_addr gridEntries;	// GpuGridEntry
+	rt_addr gridLights;	// GpuGridLight per light
+	rt_addr flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
 	float2 gridOrigin;	// the lowest corner, map units
 	uint gridWidth, gridHeight;
 	float gridShare;	// the share of candidates from the whole level's table
@@ -193,7 +193,7 @@ struct PathData
 
 struct PathPush
 {
-	uint64_t data;		// PathData
+	rt_addr data;		// PathData
 	uint pass;		// pt_light_cs: which sample of -rtref
 	uint image;		// pt_nrd_cs: NRD's normal image
 };

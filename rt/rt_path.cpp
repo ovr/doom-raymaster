@@ -141,7 +141,7 @@ void Run(Cmd cmd, const char *name, Pipeline pipeline, VkDeviceAddress data, uin
 {
 	PassScope scope(cmd, name);
 	BindPipeline(cmd, pipeline);
-	Push(cmd, PathPush{ data, pass, image });
+	Push(cmd, PathPush{ Addr(data), pass, image });
 	Dispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
 }
 
@@ -181,6 +181,13 @@ bool PathSplit()
 	return p.created && p.calibration == PathCalibration::Off && p.show.split;
 }
 
+// Without NRD: light 8, viewZ 4, motion 4, the two occlusion images at half size 4, overlay 4, and
+// the G-buffer 16; then -rtref's sum 16, or the accumulation's two histories and second G-buffer.
+uint32_t PathBytesPerPixel()
+{
+	return 40 + (p.options.refsamples > 0 ? 16 : 32);
+}
+
 // Made in the modern view whatever the lighting at start, so the showcase can switch to it.
 bool PathCreate(VkExtent2D maxSize)
 {
@@ -195,17 +202,17 @@ bool PathCreate(VkExtent2D maxSize)
 
 	const VkDeviceSize pixels = (VkDeviceSize)maxSize.width * maxSize.height;
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.light")
 		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize, "path.viewZ")
 		&& CreateStorage(p.motion, kMotionFormat, maxSize, "path.motion")
-		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
-		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao0")
-		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao1")
+		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, halfSize, "path.ao0")
+		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, halfSize, "path.ao1")
 		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu, "path.gbuffer0")
 		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu, "path.overlay");
-	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	if (ok && p.nrd)
-		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
+		ok = CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
+			&& CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
 	if (ok && p.nrd && p.options.denoise == RT_DENOISE_HALF)
 		ok = CreateStorage(p.halfViewZ, VK_FORMAT_R32_SFLOAT, halfSize, "path.halfViewZ")
 			&& CreateStorage(p.halfMotion, VK_FORMAT_R16G16_SFLOAT, halfSize, "path.halfMotion");
@@ -380,17 +387,17 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	p.aoCurrent = aoCur;
 
 	PathData pd = {};
-	pd.view = f.viewData;
-	pd.prevSectors = f.world->prevSectors;
-	pd.thingMotion = f.things->motion;
-	pd.gbuffer = p.gbuffers[accumulate ? cur : 0].address;
-	pd.prevGbuffer = accumulate ? p.gbuffers[prev].address : 0;
-	pd.overlay = p.overlay.address;
-	pd.lights = lights.lights;
-	pd.entries = lights.entries;
-	pd.materialEntry = lights.materialEntry;
-	pd.frameEntry = lights.frameEntry;
-	pd.linearPalette = linearAddress;
+	pd.view = Addr(f.viewData);
+	pd.prevSectors = Addr(f.world->prevSectors);
+	pd.thingMotion = Addr(f.things->motion);
+	pd.gbuffer = Addr(p.gbuffers[accumulate ? cur : 0].address);
+	pd.prevGbuffer = Addr(accumulate ? p.gbuffers[prev].address : 0);
+	pd.overlay = Addr(p.overlay.address);
+	pd.lights = Addr(lights.lights);
+	pd.entries = Addr(lights.entries);
+	pd.materialEntry = Addr(lights.materialEntry);
+	pd.frameEntry = Addr(lights.frameEntry);
+	pd.linearPalette = Addr(linearAddress);
 	const int palette = screen.palette > 0 && screen.palette < p.numpalettes ? screen.palette : 0;
 	pd.tintScale = { 1, 1, 1 };
 	pd.tintOffset = { 0, 0, 0 };
@@ -440,11 +447,11 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	pd.aoMaxHistory = kAoHistory;
 	pd.aoImage = p.aoImages[aoCur].imageSlot;
 	pd.aoHistory = aoHistory ? p.aoImages[aoCur ^ 1].imageSlot : ~0u;
-	pd.gridCells = lights.gridCells;
-	pd.gridEntries = lights.gridEntries;
-	pd.gridLights = lights.gridLights;
+	pd.gridCells = Addr(lights.gridCells);
+	pd.gridEntries = Addr(lights.gridEntries);
+	pd.gridLights = Addr(lights.gridLights);
 	pd.gridEntryCount = lights.gridEntryCount;
-	pd.flatTexels = lights.flatTexels;
+	pd.flatTexels = Addr(lights.flatTexels);
 	pd.gridOrigin = { lights.gridX0, lights.gridY0 };
 	pd.gridWidth = lights.gridWidth;
 	pd.gridHeight = lights.gridHeight;

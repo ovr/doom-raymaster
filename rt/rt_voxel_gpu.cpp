@@ -246,7 +246,7 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		for (uint32_t q : p.mesh.quads)
 			m.triangles += q * 2;
 		GpuVoxelModel entry = {};
-		entry.volume = m.volume.address;
+		entry.volume = Addr(m.volume.address);
 		entry.sx = (uint)model.sx;
 		entry.sy = (uint)model.sy;
 		entry.sz = (uint)model.sz;

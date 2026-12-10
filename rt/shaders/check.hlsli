@@ -30,14 +30,28 @@
 // a whole binding atomic in WGSL, so their buffer can't be the heap (RT_BINDING_CHECKS waits for it).
 [[vk::binding(RT_BINDING_HEAP, 0)]] RWByteAddressBuffer g_heap;
 
+static uint2 g_checkThread;
+static GpuLimits g_limits;	// never filled: the macros below don't read it
+
 void CheckThread(uint2 thread)
 {
+	g_checkThread = thread;
 }
 
 bool CheckLoop(inout uint visits)
 {
 	visits++;
 	return true;
+}
+
+bool CheckAt(bool ok, uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	return true;
+}
+
+template<typename T> T CheckedLoad(rt_addr address, uint fileId, uint lineNo)
+{
+	return g_heap.Load<T>(address);
 }
 
 #define RT_READ(T, address) g_heap.Load<T>(address)

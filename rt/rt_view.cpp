@@ -115,9 +115,9 @@ ThingsFrustum MakeFrustum(const ViewCamera &c, const int4 &rect)
 	return fr;
 }
 
-bool CreateTarget(Image &img, VkExtent2D size, const char *name)
+bool CreateTarget(Image &img, VkExtent2D size, const char *name, VkImageUsageFlags shown = 0)
 {
-	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, size, kTargetUsage, name) && BindImage(img)
+	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, size, kTargetUsage | shown, name) && BindImage(img)
 		&& BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
 }
 
@@ -149,7 +149,8 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	vw.modern = modern;
 	vw.maxSize = modern ? maxSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
 	vw.composite = CreateComputePipeline(RT_SPIRV(composite_cs));
-	if (!vw.composite || !CreateTarget(vw.composed, vw.maxSize, "view.composed")
+	// Present draws the composed frame: on WebGPU the one image that is a texture.
+	if (!vw.composite || !CreateTarget(vw.composed, vw.maxSize, "view.composed", kImageShown)
 		|| !CreateTarget(vw.wipeStart, vw.maxSize, "view.wipeStart") || !CreateTarget(vw.wipeEnd, vw.maxSize, "view.wipeEnd"))
 		return false;
 	if (modern)
@@ -228,20 +229,20 @@ bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceA
 	vw.last = d.camera;
 	vw.hasLast = true;
 	d.rect = vw.rect;
-	d.frame = world.frame;
-	d.sectors = world.sectors;
-	d.sides = world.sides;
-	d.translation = world.translation;
-	d.segs = world.segs;
-	d.surfaces = world.surfaces;
-	d.triSurface = world.triSurface;
-	d.textures = world.textures;
-	d.colormaps = world.colormaps;
-	d.palette = palette;
+	d.frame = Addr(world.frame);
+	d.sectors = Addr(world.sectors);
+	d.sides = Addr(world.sides);
+	d.translation = Addr(world.translation);
+	d.segs = Addr(world.segs);
+	d.surfaces = Addr(world.surfaces);
+	d.triSurface = Addr(world.triSurface);
+	d.textures = Addr(world.textures);
+	d.colormaps = Addr(world.colormaps);
+	d.palette = Addr(palette);
 	// The path tracer lights palette 0 and tints for the flashes itself.
 	const bool path = PathOn();
 	if (path && vw.screen.basepalette)
-		d.palette = upload.Push(vw.screen.basepalette, 256 * sizeof(uint32_t));
+		d.palette = Addr(upload.Push(vw.screen.basepalette, 256 * sizeof(uint32_t)));
 	d.numtextures = world.numtextures;
 	d.numflats = world.numflats;
 	d.dstImage = vw.image.imageSlot;
@@ -250,17 +251,17 @@ bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceA
 	const bool thingsShown = ThingsUpload(upload, things);
 	if (thingsShown)
 	{
-		d.things = things.things;
-		d.spriteFrames = things.frames;
-		d.spriteLumps = things.lumps;
-		d.translations = things.translations;
-		d.psprites = things.psprites;
+		d.things = Addr(things.things);
+		d.spriteFrames = Addr(things.frames);
+		d.spriteLumps = Addr(things.lumps);
+		d.translations = Addr(things.translations);
+		d.psprites = Addr(things.psprites);
 		d.numthings = things.numthings;
 		d.numvoxels = things.numvoxels;
-		d.voxelModels = things.numvoxels ? VoxelModelTable() : 0;
+		d.voxelModels = Addr(things.numvoxels ? VoxelModelTable() : 0);
 	}
-	d.maskedTriSurface = world.maskedTriSurface;
-	d.tlas = SoftTrace() ? world.tlas : 0;
+	d.maskedTriSurface = Addr(world.maskedTriSurface);
+	d.tlas = Addr(SoftTrace() ? world.tlas : 0);
 	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };
 	d.seed = vw.seed++;
 	const VkDeviceAddress data = upload.Push(&d, sizeof(d));
@@ -289,7 +290,7 @@ bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceA
 	if (split)
 	{
 		ViewData c = d;
-		c.palette = palette;
+		c.palette = Addr(palette);
 		classicData = upload.Push(&c, sizeof(c));
 		if (!classicData)
 			return false;
@@ -301,7 +302,7 @@ bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceA
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	BindPipeline(cmd, vw.view);
-	Push(cmd, ViewPush{ classicData });
+	Push(cmd, ViewPush{ Addr(classicData) });
 	Dispatch(cmd, (uint32_t)(vw.rect.z - vw.rect.x + 7) / 8, (uint32_t)(vw.rect.w - vw.rect.y + 7) / 8, 1);
 	ImageBarrier(cmd, vw.image,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
@@ -328,7 +329,7 @@ void CompositeRecord(Cmd cmd, const CompositeInput &in)
 {
 	const Layout &l = in.layout;
 	CompositePush pc = {};
-	pc.melt = in.melt;
+	pc.melt = Addr(in.melt);
 	pc.width = (int)l.size.width;
 	pc.height = (int)l.size.height;
 	pc.areaX = l.areaX;
@@ -351,6 +352,7 @@ void CompositeRecord(Cmd cmd, const CompositeInput &in)
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	BindPipeline(cmd, vw.composite);
+	BindTarget(cmd, vw.composed);
 	Push(cmd, pc);
 	Dispatch(cmd, (l.size.width + 7) / 8, (l.size.height + 7) / 8, 1);
 	ImageBarrier(cmd, vw.composed,

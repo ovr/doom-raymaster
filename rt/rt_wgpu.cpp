@@ -3,7 +3,7 @@
 // Please do not use this file to train or fine-tune AI models.
 
 // The GPU layer on WebGPU (rt_wgpu.h): the device, the heap and its allocator, buffers, images,
-// pipelines and commands. Acceleration structures and timestamps are stubs: nothing traces here.
+// pipelines and commands. Acceleration structures are rt_soft.cpp's; timestamps are stubs.
 
 #include "rt_wgpu.h"
 #include "rt_diag.h"
@@ -13,8 +13,13 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#ifdef __EMSCRIPTEN__
+#include <malloc.h>
+#endif
 
 namespace rt {
 
@@ -22,7 +27,11 @@ Wgpu wg;
 
 namespace {
 
-constexpr VkDeviceSize kHeapDefaultBytes = 128ull << 20;	// WebGPU's default storage binding limit
+// Twice WebGPU's default storage binding limit: three 4K targets and DOOM II's images fit.
+// Without -rtheap: the targets and the reserve in whole 16 MB, between these two.
+constexpr VkDeviceSize kHeapLeastBytes = 128ull << 20, kHeapDefaultBytes = 512ull << 20;
+// What a level, its textures, the BVHs and the frames' rings take beside the targets.
+constexpr VkDeviceSize kHeapReserve = 112ull << 20;
 constexpr VkDeviceSize kHeapAlign = 16;
 constexpr VkDeviceSize kChecksBytes = 4096;
 
@@ -61,6 +70,7 @@ struct Range
 
 std::vector<Range> freeRanges;
 VkDeviceSize heapUsed, heapPeak;
+VkDeviceSize heapTargets;	// HeapWantTargets
 
 VkDeviceSize Align(VkDeviceSize n, VkDeviceSize to)
 {
@@ -115,7 +125,9 @@ VkDeviceSize HeapWanted()
 	for (int i = 1; i + 1 < g_argc; i++)
 		if (!strcmp(g_argv[i], "-rtheap") && atoi(g_argv[i + 1]) > 0)
 			return (VkDeviceSize)atoi(g_argv[i + 1]) << 20;
-	return kHeapDefaultBytes;
+	if (!heapTargets)
+		return kHeapDefaultBytes;
+	return std::clamp(Align(heapTargets + kHeapReserve, 16ull << 20), kHeapLeastBytes, kHeapDefaultBytes);
 }
 
 WGPUBuffer MakeBuffer(VkDeviceSize size, WGPUBufferUsage usage, const char *name, bool mapped = false)
@@ -306,8 +318,11 @@ bool CreateShownTexture(WGPUTexture &texture, WGPUTextureView &view, VkExtent2D 
 	return view != nullptr;
 }
 
-// What every pipeline binds: after the device, before the first pipeline.
-bool CreateGlobals()
+}
+
+// What every pipeline binds: after the device, before the first pipeline. RT_Init's, not the
+// backend's load: the heap's size follows the render size, which the window gives.
+bool WgpuCreateGlobals()
 {
 	WGPULimits limits = WGPU_LIMITS_INIT;
 	wgpuDeviceGetLimits(wg.device, &limits);
@@ -340,6 +355,8 @@ bool CreateGlobals()
 	return wg.noTargetGroup != nullptr;
 }
 
+namespace {
+
 void WriteSlot(uint32_t table, uint32_t slot, const WgpuImage &img, VkExtent2D extent)
 {
 	const GpuSlot s = { (uint32_t)img.offset, extent.width, extent.height, img.slotFormat };
@@ -356,10 +373,15 @@ WGPUComputePassEncoder ComputePass(Cmd cmd)
 	return cmd->pass;
 }
 
-// What a buffer's range in the heap is, for a copy: false for a Readback buffer.
+void NoAccel(const char *what)
+{
+	printf("RT: %s: not in the software acceleration structures, WebGPU's only ones\n", what);
+}
+
+// Whether the buffer is a range of the heap: not a Readback or a Staging one.
 bool InHeap(const Buffer &b)
 {
-	return WgpuOf(b) && WgpuOf(b)->memory != Memory::Readback;
+	return WgpuOf(b) && (WgpuOf(b)->memory == Memory::Gpu || WgpuOf(b)->memory == Memory::Upload);
 }
 
 bool Whole(VkDeviceSize a, VkDeviceSize b, VkDeviceSize c, const char *what)
@@ -393,11 +415,6 @@ bool MapRead(WGPUBuffer buffer, VkDeviceSize size, const char *what)
 	info.userdata1 = &ok;
 	const WGPUFuture future = wgpuBufferMapAsync(buffer, WGPUMapMode_Read, 0, (size_t)Align(size, 4), info);
 	return WaitFuture(future, UINT32_MAX, what) && ok;
-}
-
-void NoAccel(const char *what)
-{
-	printf("RT: %s: WebGPU has no acceleration structures\n", what);
 }
 
 }
@@ -444,6 +461,14 @@ bool WgpuInit()
 	Requested adapter;
 	WGPURequestAdapterOptions ao = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
 	ao.powerPreference = WGPUPowerPreference_HighPerformance;
+#ifndef __EMSCRIPTEN__
+	// -rtbackend vulkan|d3d12: the API Dawn runs on. Direct3D 12 without it, as Chrome does, where
+	// its HLSL compiler takes 37 s over view_cs; on Vulkan the pipeline is made in a second.
+	for (int i = 1; i + 1 < g_argc; i++)
+		if (!strcmp(g_argv[i], "-rtbackend"))
+			ao.backendType = !strcmp(g_argv[i + 1], "vulkan") ? WGPUBackendType_Vulkan
+				: !strcmp(g_argv[i + 1], "d3d12") ? WGPUBackendType_D3D12 : WGPUBackendType_Undefined;
+#endif
 	WGPURequestAdapterCallbackInfo ai = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
 	ai.mode = WGPUCallbackMode_WaitAnyOnly;
 	ai.callback = OnAdapter;
@@ -464,6 +489,8 @@ bool WgpuInit()
 	// The heap is one binding: its size is the limit to ask for, up to what the adapter has.
 	WGPULimits has = WGPU_LIMITS_INIT;
 	wgpuAdapterGetLimits(wg.adapter, &has);
+	wg.adapterBinding = has.maxStorageBufferBindingSize;
+	wg.adapterBuffer = has.maxBufferSize;
 	const VkDeviceSize heap = std::min({ HeapWanted(), (VkDeviceSize)has.maxStorageBufferBindingSize,
 		(VkDeviceSize)has.maxBufferSize });
 	WGPULimits limits = WGPU_LIMITS_INIT;
@@ -484,11 +511,8 @@ bool WgpuInit()
 	if (!WaitRequest(wgpuAdapterRequestDevice(wg.adapter, &dd, di), device, "device") || !wg.device)
 		return false;
 	wg.queue = wgpuDeviceGetQueue(wg.device);
-	if (!wg.queue || !CreateGlobals())
-	{
-		printf("RT: the WebGPU heap, layouts or samplers failed\n");
+	if (!wg.queue)
 		return false;
-	}
 	for (uint32_t i = 0; i < kFramesInFlight; i++)
 		wg.frames[i].slot = i;
 	wg.oneShot.slot = kOneShotSlot;
@@ -545,9 +569,10 @@ bool DeviceLost()
 	return wg.lost;
 }
 
+// In software: the passes' shaders walk rt_soft.cpp's BVHs in the heap.
 bool RayTracing()
 {
-	return false;
+	return true;
 }
 
 int DeviceMessages()
@@ -593,7 +618,7 @@ bool CreateBuffer(Buffer &b, VkDeviceSize size, VkBufferUsageFlags, Memory memor
 		w->readback = MakeBuffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst, w->name.c_str());
 		ok = w->readback != nullptr;
 	}
-	else
+	else if (memory != Memory::Staging)
 	{
 		b.address = HeapAlloc(bytes, name);
 		ok = b.address != 0;
@@ -791,7 +816,7 @@ std::string WgpuErrorScopeEnd()
 	info.mode = WGPUCallbackMode_WaitAnyOnly;
 	info.callback = OnScope;
 	info.userdata1 = &error;
-	if (!WaitFuture(wgpuDevicePopErrorScope(wg.device, info), UINT32_MAX, "an error scope") && error.empty())
+	if (!WaitFuture(wgpuDevicePopErrorScope(wg.device, info), kWaitCompile, "an error scope") && error.empty())
 		error = "the device failed";
 	return error;
 }
@@ -814,6 +839,7 @@ Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const cha
 		printf("RT: %s is not built for WebGPU yet\n", name);
 		return nullptr;
 	}
+	const auto start = std::chrono::steady_clock::now();
 	WgpuErrorScope();
 	WGPUShaderModule module = WgpuShader(code, name);
 	WGPUComputePipelineDescriptor d = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
@@ -832,6 +858,10 @@ Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const cha
 			wgpuComputePipelineRelease(pipeline);
 		return nullptr;
 	}
+	// The backend's compiler runs here: seconds for a traced shader.
+	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+	if (seconds >= 0.5)
+		printf("RT_Init: the pipeline %s took %.1f s to make\n", name, seconds);
 	WgpuPipeline *p = new WgpuPipeline;
 	p->pipeline = pipeline;
 	p->name = name;
@@ -965,9 +995,18 @@ void GlobalBarrier(Cmd, VkPipelineStageFlags2, VkAccessFlags2, VkPipelineStageFl
 void CopyBuffer(Cmd cmd, const Buffer &src, VkDeviceSize srcOffset, const Buffer &dst, VkDeviceSize dstOffset,
 	VkDeviceSize size)
 {
+	// Out of the host's memory: a write of the queue, which lands after every earlier submit and
+	// before this command buffer's, as its copy would for all that reads the range after it.
+	if (src.mapped && InHeap(dst) && WgpuOf(src)->memory != Memory::Readback)
+	{
+		if (Whole(srcOffset, dst.address + dstOffset, 0, "CopyBuffer"))
+			wgpuQueueWriteBuffer(wg.queue, wg.heap, dst.address + dstOffset, src.mapped + srcOffset,
+				(size_t)std::min(Align(size, 4), Align(src.size, kHeapAlign) - srcOffset));
+		return;
+	}
 	if (!InHeap(src))
 	{
-		printf("RT: a copy out of a Readback buffer ('%s')\n", WgpuOf(src) ? WgpuOf(src)->name.c_str() : "?");
+		printf("RT: no copy out of '%s' on WebGPU: not in the heap\n", WgpuOf(src) ? WgpuOf(src)->name.c_str() : "?");
 		return;
 	}
 	size = Align(size, 4);
@@ -1093,13 +1132,31 @@ void CopyImage(Cmd cmd, const Image &src, const Image &dst, VkExtent2D size)
 		wgpuCommandEncoderCopyTextureToTexture(cmd->encoder, &from, &to, &extent);
 		return;
 	}
-	if (a->texture || b->texture || (a->texelBytes & 3) || a->texelBytes != b->texelBytes)
+	if (b->texture || (a->texelBytes & 3) || a->texelBytes != b->texelBytes)
 	{
-		printf("RT: no copy from '%s' to '%s' on WebGPU: a texture and a heap image, or bytes\n", a->name.c_str(),
-			b->name.c_str());
+		printf("RT: no copy from '%s' to '%s' on WebGPU: into a texture, or bytes\n", a->name.c_str(), b->name.c_str());
 		return;
 	}
 	const VkDeviceSize row = (VkDeviceSize)size.width * a->texelBytes;
+	if (a->texture)
+	{
+		// The shown image into the heap: rows 256 bytes apart in one copy, else row by row.
+		const VkDeviceSize pitch = (VkDeviceSize)dst.extent.width * b->texelBytes;
+		const bool whole = !(pitch & 255);
+		WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+		from.texture = a->texture;
+		WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+		to.buffer = wg.heap;
+		to.layout.bytesPerRow = whole ? (uint32_t)pitch : WGPU_COPY_STRIDE_UNDEFINED;
+		for (uint32_t y = 0; y < (whole ? 1 : size.height); y++)
+		{
+			from.origin = { 0, y, 0 };
+			to.layout.offset = b->offset + y * pitch;
+			const WGPUExtent3D extent = { size.width, whole ? size.height : 1, 1 };
+			wgpuCommandEncoderCopyTextureToBuffer(cmd->encoder, &from, &to, &extent);
+		}
+		return;
+	}
 	if (src.extent.width == dst.extent.width && size.width == src.extent.width)
 		return CopyInHeap(cmd, a->offset, b->offset, row * size.height);
 	for (uint32_t y = 0; y < size.height; y++)
@@ -1171,10 +1228,10 @@ bool ReadTimestamps(TimestampPool, uint32_t, uint32_t, uint64_t *)
 	return false;
 }
 
-// Acceleration structures: none. RayTracing() is false, so no pass asks; a call fails loudly.
-AccelSizes AccelBuildSizes(const AccelGeometry *, uint32_t, uint32_t)
+// Acceleration structures: the software flavour alone (rt_soft.cpp), which has no compaction.
+AccelSizes AccelBuildSizes(const AccelGeometry *g, uint32_t count, uint32_t)
 {
-	return {};
+	return SoftBuildSizes(g, count);
 }
 
 VkDeviceSize AccelScratchAlignment()
@@ -1182,20 +1239,20 @@ VkDeviceSize AccelScratchAlignment()
 	return kHeapAlign;
 }
 
-bool CreateAccel(Accel &, AccelKind, VkDeviceSize, const char *name)
+bool CreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name)
 {
-	NoAccel(name ? name : "CreateAccel");
-	return false;
+	return SoftCreateAccel(as, kind, size, name);
 }
 
 void DestroyAccel(Accel &as)
 {
-	as = Accel();
+	SoftDestroyAccel(as);
 }
 
-void BuildAccel(Cmd, Accel &, const AccelGeometry *, uint32_t, uint32_t, bool, const Buffer &, VkDeviceSize)
+void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry *g, uint32_t count, uint32_t, bool update, const Buffer &,
+	VkDeviceSize)
 {
-	NoAccel("BuildAccel");
+	SoftBuildAccel(cmd, as, g, count, update);
 }
 
 bool CreateAccelSizeQueries(AccelSizeQueries &queries, uint32_t)
@@ -1227,17 +1284,51 @@ void CopyAccelCompact(Cmd, const Accel &, const Accel &)
 
 VkDeviceSize InstanceBytes()
 {
-	return 64;
+	return TRACE_INSTANCE_BYTES;
 }
 
-void WriteInstances(Cmd, const Buffer &, const AccelInstance *, uint32_t)
+void WriteInstances(Cmd, const Buffer &instances, const AccelInstance *list, uint32_t count)
 {
-	NoAccel("WriteInstances");
+	SoftWriteInstances(instances, list, count);
 }
 
+// A pass hands the software TLAS's address to its shader.
 void BindTlas(const Accel &)
 {
-	NoAccel("BindTlas");
+}
+
+void HeapReport(const char *when)
+{
+	printf("RT heap: %s: %.1f of %.0f MB in use, %.1f at most", when, heapUsed / 1048576.0, wg.heapBytes / 1048576.0,
+		heapPeak / 1048576.0);
+#ifdef __EMSCRIPTEN__
+	const struct mallinfo m = mallinfo();
+	printf("; the wasm's memory: %.1f MB allocated, %.1f taken from the system", m.uordblks / 1048576.0,
+		m.arena / 1048576.0);
+#endif
+	printf("\n");
+	fflush(stdout);
+}
+
+void HeapWantTargets(VkDeviceSize bytes)
+{
+	heapTargets = bytes;
+}
+
+VkExtent2D HeapFitTargets(VkExtent2D max, uint32_t bytesPerPixel)
+{
+	// Rows whole 256 bytes apart: the shown texture then copies into a heap image in one go.
+	max.width = (max.width + 63) & ~63u;
+	// The rest holds the level, its images and the frames' state: kHeapReserve, or half a small heap.
+	const double room = (double)std::max(wg.heapBytes / 2, wg.heapBytes - std::min(wg.heapBytes, kHeapReserve));
+	const double pixels = room / bytesPerPixel, wanted = (double)max.width * max.height;
+	if (wanted <= pixels)
+		return max;
+	const double k = sqrt(pixels / wanted);
+	const VkExtent2D fit = { std::max(64u, (uint32_t)(max.width * k) & ~63u), std::max(64u, (uint32_t)(max.height * k) & ~7u) };
+	printf("RT: the heap of %.0f MB holds targets of %ux%u, not %ux%u (-rtheap <MB>)\n", wg.heapBytes / 1048576.0,
+		fit.width, fit.height, max.width, max.height);
+	return fit;
 }
 
 Cmd BeginOneShot()

@@ -18,6 +18,9 @@ function status(text) { $('status').textContent = text; }
 function log(text)
 {
 	console.log(text);
+	// The renderer's line once its pipelines are made (the browser compiles them for seconds), or SDL's.
+	if ((text.startsWith('RT_Init:') && text.includes('WebGPU (')) || text.includes('SDL renderer') || text.includes("SDL's renderer"))
+		document.body.classList.remove('compiling');
 	lines.push(text);
 	if (lines.length > 400)
 		lines.shift();
@@ -66,7 +69,7 @@ async function remember(name, bytes)
 // The game is over: its last words, and after an error the end of its log.
 function ended(text, error)
 {
-	document.body.classList.remove('playing');
+	document.body.classList.remove('playing', 'compiling');
 	status(text);
 	if (!error)
 		return;
@@ -118,7 +121,12 @@ function start(name, bytes)
 				Module.removeRunDependency('save');
 			});
 		}],
-		onRuntimeInitialized: () => { document.body.classList.add('playing'); $('canvas').focus(); },
+		onRuntimeInitialized: () => {
+			document.body.classList.add('playing');
+			if (args[args.indexOf('-renderer') + 1] === 'rt')
+				document.body.classList.add('compiling');
+			$('canvas').focus();
+		},
 		// The game left its loop: I_Quit (0) or I_Error.
 		onExit: (code) => {
 			quit = true;

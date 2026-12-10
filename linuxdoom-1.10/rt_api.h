@@ -115,6 +115,10 @@ int RT_VoxelsReady (void);
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.
 void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
 
+// A render size that follows the window: the window's times scale (0.25 to 1), and no more pixels
+// than maxpixels (0: no limit), its shape kept. Present fits it to the window. Before RT_Init.
+void RT_SetRenderScale (float scale, int maxpixels);
+
 // The command line, for the crash report. Before RT_Init.
 void RT_SetArgs (int argc, char **argv);
 

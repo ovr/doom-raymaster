@@ -108,7 +108,7 @@ uint8_t *StageAlloc(VkDeviceSize bytes, const Buffer *&buffer, VkDeviceSize &off
 	if (st.chunks.empty() || st.used + bytes > st.chunks.back().size)
 	{
 		Buffer chunk;
-		if (!CreateBuffer(chunk, std::max(bytes, kStageChunk), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload,
+		if (!CreateBuffer(chunk, std::max(bytes, kStageChunk), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging,
 				"soft.stage"))
 			return nullptr;
 		st.chunks.push_back(chunk);
@@ -400,7 +400,7 @@ void SoftBeginFrame(uint32_t slot)
 	}
 	st.chunks.clear();
 	Buffer chunk;
-	if (CreateBuffer(chunk, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "soft.stage"))
+	if (CreateBuffer(chunk, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "soft.stage"))
 		st.chunks.push_back(chunk);
 }
 
@@ -475,8 +475,8 @@ void SoftWriteInstances(const Buffer &instances, const AccelInstance *list, uint
 		GpuBvhInstance v = {};
 		if (sa && sa->kind != AccelKind::Instances)
 		{
-			v.nodes = sa->storage.address;
-			v.prims = sa->storage.address + (VkDeviceSize)sa->capacity * TRACE_NODE_BYTES;
+			v.nodes = Addr(sa->storage.address);
+			v.prims = Addr(sa->storage.address + (VkDeviceSize)sa->capacity * TRACE_NODE_BYTES);
 			v.mask = list[i].mask;
 			v.customIndex = list[i].customIndex;
 			v.kind = sa->kind == AccelKind::Boxes ? TRACE_KIND_BOXES : TRACE_KIND_TRIANGLES;

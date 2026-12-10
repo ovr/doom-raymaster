@@ -97,11 +97,11 @@ bool Grow(uint32_t count)
 	uint32_t capacity = std::max(th.capacity * 2, 1024u);
 	while (capacity < count)
 		capacity *= 2;
-	if (!WaitIdle("growing the things' BLAS"))
+	if (!WaitBeforeFree("growing the things' BLAS"))
 		return false;
 	DestroyBlas();
 	for (Buffer &b : th.aabbs)
-		if (!CreateBuffer(b, (VkDeviceSize)capacity * sizeof(VkAabbPositionsKHR), kBuildInput, Memory::Upload,
+		if (!CreateBuffer(b, (VkDeviceSize)capacity * sizeof(VkAabbPositionsKHR), kBuildInput, Memory::Staging,
 				"things.boxes"))
 			return false;
 
@@ -133,7 +133,7 @@ bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lump
 		add(pixels[i], (VkDeviceSize)th.images[i].extent.width * th.images[i].extent.height * 2);
 
 	Buffer staging;
-	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.sprites"))
+	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "staging.sprites"))
 		return false;
 	for (const Part &p : parts)
 		memcpy(staging.mapped + p.offset, p.data, p.bytes);
@@ -172,8 +172,8 @@ namespace rt {
 
 bool ThingsCreate()
 {
-	th.pass = CreateComputePipeline(RT_SPIRV(things_cs));
-	return th.pass != nullptr;
+	th.pass = kSoftOnly ? nullptr : CreateComputePipeline(RT_SPIRV(things_cs));
+	return th.pass || kSoftOnly;
 }
 
 void ThingsDestroy()

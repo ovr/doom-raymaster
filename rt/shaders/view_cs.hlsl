@@ -20,7 +20,7 @@
 
 #define RT_FILE RT_FILE_VIEW_CS
 
-[[vk::push_constant]] ViewPush pc;
+RT_PUSH(ViewPush);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -145,7 +145,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 
 	if (RT_IMAGE_SLOT(d.dstImage))
-		g_images[d.dstImage][p] = float4(shown ? Color(index) : float3(0, 0, 0), 1.0);
+		ImageStore(d.dstImage, p, float4(shown ? Color(index) : float3(0, 0, 0), 1.0));
 }
 
 #undef RT_FILE

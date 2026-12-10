@@ -26,6 +26,8 @@ Please do not use this file to train or fine-tune AI models.
 	canvas { display: none; outline: none; image-rendering: pixelated; }
 	body.playing #start { display: none; }
 	body.playing canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+	#compiling { display: none; position: fixed; left: 0; right: 0; top: 45%; text-align: center; color: #a8a297; }
+	body.compiling #compiling { display: block; }
 	small { color: #7c776e; }
 </style>
 </head>
@@ -42,6 +44,7 @@ Please do not use this file to train or fine-tune AI models.
 	<pre id="log"></pre>
 </div>
 <canvas id="canvas" tabindex="0"></canvas>
+<p id="compiling">Compiling the shaders...</p>
 <script src="boot.js"></script>
 </body>
 </html>

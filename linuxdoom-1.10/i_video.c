@@ -646,9 +646,21 @@ static void I_DisplayPixels (int *width, int *height)
 }
 
 // -rtsize WxH fixes the modern view's size; its targets are as large as the monitor, or larger.
+// -rtscale <0.25..1> renders a window's share instead; a page without it at most 1920x1080 pixels.
 static void I_InitRenderSize (void)
 {
     int		p, w, h, mw, mh;
+    float	scale;
+
+    p = M_CheckParm ("-rtscale");
+    scale = p && p < myargc-1 ? (float) atof (myargv[p+1]) : 1.0f;
+    if (p && (scale < 0.25f || scale > 1.0f))
+	I_Error ("I_InitGraphics: -rtscale <0.25 to 1>");
+#ifdef __EMSCRIPTEN__
+    RT_SetRenderScale (scale, p ? 0 : 1920 * 1080);
+#else
+    RT_SetRenderScale (scale, 0);
+#endif
 
     w = h = 0;
     p = M_CheckParm ("-rtsize");

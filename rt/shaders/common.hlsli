@@ -71,6 +71,8 @@ float4 HeapTexel(GpuSlot s, int2 p)
 void HeapStoreTexel(GpuSlot s, int2 p, float4 value)
 {
 	const uint i = (uint)p.y * s.width + (uint)p.x;
+	// A half ends at 65504: Tint rejects a constant past it, which is infinity elsewhere.
+	const float4 h = clamp(value, -65504.0, 65504.0);
 	switch (s.format)
 	{
 	case RT_SLOT_RGBA8:
@@ -89,11 +91,11 @@ void HeapStoreTexel(GpuSlot s, int2 p, float4 value)
 		g_heap.Store<float>(s.offset + i * 4u, value.x);
 		break;
 	case RT_SLOT_RG16F:
-		g_heap.Store<uint>(s.offset + i * 4u, f32tof16(value.x) | f32tof16(value.y) << 16);
+		g_heap.Store<uint>(s.offset + i * 4u, f32tof16(h.x) | f32tof16(h.y) << 16);
 		break;
 	case RT_SLOT_RGBA16F:
-		g_heap.Store<uint2>(s.offset + i * 8u, uint2(f32tof16(value.x) | f32tof16(value.y) << 16,
-			f32tof16(value.z) | f32tof16(value.w) << 16));
+		g_heap.Store<uint2>(s.offset + i * 8u, uint2(f32tof16(h.x) | f32tof16(h.y) << 16,
+			f32tof16(h.z) | f32tof16(h.w) << 16));
 		break;
 	case RT_SLOT_RGBA32F:
 		g_heap.Store<float4>(s.offset + i * 16u, value);
@@ -104,6 +106,11 @@ void HeapStoreTexel(GpuSlot s, int2 p, float4 value)
 float4 TextureLoad(uint slot, int2 p)
 {
 	return HeapTexel(g_heap.Load<GpuSlot>(RT_HEAP_TEXTURES + slot * 16u), p);
+}
+
+uint2 TextureSize(uint slot)
+{
+	return g_heap.Load<uint2>(RT_HEAP_TEXTURES + slot * 16u + 4u);
 }
 
 float4 ImageLoad(uint slot, int2 p)
@@ -145,7 +152,14 @@ void ImageStore(uint slot, int2 p, float4 value)
 // A texel of a sampled image, and of a storage image, by slot.
 float4 TextureLoad(uint slot, int2 p)
 {
-	return g_textures[slot].Load(int3(p, 0));
+	return g_textures[NonUniformResourceIndex(slot)].Load(int3(p, 0));
+}
+
+uint2 TextureSize(uint slot)
+{
+	uint2 size;
+	g_textures[NonUniformResourceIndex(slot)].GetDimensions(size.x, size.y);
+	return size;
 }
 
 float4 ImageLoad(uint slot, int2 p)

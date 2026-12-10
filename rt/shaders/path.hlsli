@@ -13,7 +13,7 @@
 
 #define RT_FILE RT_FILE_PATH_HLSLI
 
-[[vk::push_constant]] PathPush pc;
+RT_PUSH(PathPush);
 
 static PathData P;
 
@@ -76,9 +76,9 @@ float3 DecodeNormal(uint packed)
 	return normalize(n);
 }
 
-uint64_t PixelAddress(uint64_t base, int2 p, uint bytes)
+rt_addr PixelAddress(rt_addr base, int2 p, uint bytes)
 {
-	return base + ((uint64_t)p.y * P.pitch + (uint)p.x) * bytes;
+	return base + ((rt_addr)p.y * P.pitch + (uint)p.x) * bytes;
 }
 
 void StoreSurface(int2 p, Surface s)
@@ -105,7 +105,7 @@ Surface DecodeSurface(uint4 g)
 	return s;
 }
 
-Surface LoadSurfaceAt(uint64_t gbuffer, int2 p)
+Surface LoadSurfaceAt(rt_addr gbuffer, int2 p)
 {
 	return DecodeSurface(RT_LOAD(uint4, PixelAddress(gbuffer, p, 16u)));
 }
@@ -248,7 +248,7 @@ GpuLight LoadLight(uint i)
 {
 	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
 		return (GpuLight)0;
-	return RT_LOAD(GpuLight, P.lights + (uint64_t)i * PT_LIGHT_BYTES);
+	return RT_LOAD(GpuLight, P.lights + (rt_addr)i * PT_LIGHT_BYTES);
 }
 
 uint PickLight(inout uint rng)
@@ -257,7 +257,7 @@ uint PickLight(inout uint rng)
 	const uint i = min((uint)u, P.numlights - 1u);
 	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
 		return 0;
-	const float2 pa = RT_LOAD2(P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
+	const float2 pa = RT_LOAD2(P.lights + (rt_addr)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
 	return frac(u) < pa.x ? i : asuint(pa.y);
 }
 
@@ -265,7 +265,7 @@ float LightPdf(uint light)
 {
 	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
 		return 0;
-	return RT_LOAD(float, P.lights + (uint64_t)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
+	return RT_LOAD(float, P.lights + (rt_addr)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
 }
 
 // ---- the light grid: a cell's table picks a source cell near it by power over distance, then
@@ -276,7 +276,7 @@ uint4 GridCellAt(uint c)
 {
 	if (!RT_INDEX(c, P.gridWidth * P.gridHeight, RT_ERR_GRID_CELL))
 		return 0;
-	return RT_LOAD(uint4, P.gridCells + (uint64_t)c * 16u);
+	return RT_LOAD(uint4, P.gridCells + (rt_addr)c * 16u);
 }
 
 // The cell under x; 0 outside the grid or without it.
@@ -294,14 +294,14 @@ GpuGridEntry LoadGridEntry(uint i)
 {
 	if (!RT_INDEX(i, P.gridEntryCount, RT_ERR_GRID_ENTRY))
 		return (GpuGridEntry)0;
-	return RT_LOAD(GpuGridEntry, P.gridEntries + (uint64_t)i * 16u);
+	return RT_LOAD(GpuGridEntry, P.gridEntries + (rt_addr)i * 16u);
 }
 
 GpuGridLight LoadGridLight(uint light)
 {
 	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
 		return (GpuGridLight)0;
-	return RT_LOAD(GpuGridLight, P.gridLights + (uint64_t)light * PT_GRID_LIGHT_BYTES);
+	return RT_LOAD(GpuGridLight, P.gridLights + (rt_addr)light * PT_GRID_LIGHT_BYTES);
 }
 
 // The chance the cell's table picks this light: 0 when its source cell is not listed; the
@@ -431,7 +431,7 @@ LightSample SampleLight(uint index, float pmf, float3 x, inout uint rng)
 		const uint count = asuint(l.vtop);
 		if (P.flatTexels == 0 || count == 0)
 			return s;
-		const uint t = RT_LOAD(uint, P.flatTexels + ((uint64_t)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
+		const uint t = RT_LOAD(uint, P.flatTexels + ((rt_addr)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
 		y = float3(l.p0.x + (float)(t & 63u) + Random(rng), l.p0.y + 64.0 - (float)(t >> 6) - Random(rng), l.p0.z);
 		area = (float)count;
 		n = float3(0, 0, l.kind == PT_LIGHT_FLOOR_SQUARE ? 1.0 : -1.0);
