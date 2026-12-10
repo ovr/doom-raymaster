@@ -113,6 +113,7 @@ struct GpuGridLight
 #define PT_G_SKY		0x200u	// the sky: x holds its palette index, shown as is
 #define PT_G_CARD		0x400u	// a sprite: both faces take light
 #define PT_G_FULLBRIGHT		0x800u	// FF_FULLBRIGHT: never darker than its colours
+#define PT_G_VOXEL		0x1000u	// a voxel thing: one-sided, lit as a sprite by id's diminishing
 #define PT_G_THINGS_MAX		4095u
 
 // The overlay: a uint per pixel, the weapon over the lit view.
@@ -123,8 +124,8 @@ struct PathData
 {
 	uint64_t view;		// ViewData
 	uint64_t prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
-	uint64_t thingMotion;	// float3 per thing in the BLAS's order, its move since the frame
-				// before; 0 without things
+	uint64_t thingMotion;	// float4 per thing (cards, then voxel things): its move since the
+				// frame before and its turn about its z axis; 0 without things
 	uint64_t gbuffer;	// uint4 per pixel, rows of pitch pixels
 	uint64_t prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
 	uint64_t overlay;	// uint per pixel

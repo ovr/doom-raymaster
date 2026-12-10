@@ -4,7 +4,7 @@
 
 // One path per pixel from the G-buffer's surface, its albedo divided out (the denoiser's input):
 //
-//   direct     RIS over the light grid's cell, one shadow ray (walls, masked texels, cards)
+//   direct     RIS over the light grid's cell, one shadow ray (walls, voxels, masked texels, cards)
 //   bounce     a cosine ray; an emitter or the sky it hits counts with MIS against direct;
 //              where it lands, direct light again times that albedo (no fill: it does not bounce)
 //
@@ -39,7 +39,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		float normalisation;
 		direct = DirectLight(x, s.normal, card, self, P.candidates, true, rng, normalisation, visible, near);
 
-		// The bounce leaves the side the eye sees; things are left out of it.
+		// The bounce leaves the side the eye sees; cards are left out of it, voxel things not.
 		const float3 dir = CosineDirection(s.normal, rng);
 		RayDesc ray;
 		ray.Origin = x + s.normal * 0.25;

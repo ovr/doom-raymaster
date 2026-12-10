@@ -10,6 +10,12 @@
 
 #define RT_FILE RT_FILE_PT_GBUFFER_CS
 
+// A thing's motion: its move and its turn about its z axis since the frame before.
+float4 ThingMotion(uint thing)
+{
+	return P.thingMotion != 0 ? RT_LOAD(float4, P.thingMotion + thing * 16u) : 0;
+}
+
 // Where p was the frame before, in render pixels: moving planes and things moved it.
 float2 PreviousPixel(float3 p, bool infinite)
 {
@@ -61,7 +67,27 @@ void main(uint3 id : SV_DispatchThreadID)
 	{
 		s.flags = PT_G_HIT | (world.sky ? PT_G_SKY : 0u);
 		s.texel = world.sky ? world.index : world.texel;
-		if (!world.sky)
+		if (world.voxel)
+		{
+			// Where the point was on the model, turned back with it about the thing's axis.
+			const Thing t = LoadThing(d.things, world.thing);
+			const float3 centre = float3(t.x, t.y, t.z) / 65536.0;
+			const float4 m = ThingMotion(world.thing);
+			const float3 r = world.position - centre;
+			const float c = cos(m.w), sn = sin(m.w);
+			const float3 before = centre - m.xyz + float3(c * r.x + sn * r.y, -sn * r.x + c * r.y, r.z);
+			position = world.position;
+			s.flags |= PT_G_VOXEL | ((t.flags & THING_FULLBRIGHT) != 0 ? PT_G_FULLBRIGHT : 0u);
+			s.normal = world.normal;
+			s.sector = world.sector;
+			s.lightnum = world.lightnum;
+			s.entry = RT_LOAD(uint, P.frameEntry + t.frame * 4u);
+			s.thing = world.thing + 1u;
+			s.viewZ = dot(position - ray.Origin, d.camera.forward);
+			infinite = false;
+			motion = position - before;
+		}
+		else if (!world.sky)
 		{
 			position = world.position;
 			s.normal = world.normal;
@@ -152,7 +178,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			s.thing = bestThing + 1u;
 			s.viewZ = dot(position - ray.Origin, d.camera.forward);
 			infinite = false;
-			motion = P.thingMotion != 0 ? RT_LOAD(float3, P.thingMotion + bestThing * 12u) : 0;
+			motion = ThingMotion(bestThing).xyz;
 		}
 		else if (masked)
 		{
@@ -168,6 +194,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			s.sector = surface.sector;
 			s.lightnum = lightnum;
 			s.entry = MaterialEntry(material);
+			s.thing = 0;
 			s.viewZ = dot(position - ray.Origin, d.camera.forward);
 			infinite = false;
 			motion = 0;

@@ -22,8 +22,10 @@ void main(uint3 id : SV_DispatchThreadID)
 	const uint phase = P.frameIndex & 3u;
 	const int2 p = min(h * 2 + int2(phase & 1u, phase >> 1), int2(P.width, P.height) - 1);
 	const Surface s = LoadSurfaceAt(P.gbuffer, p);
-	// Things cast it but take none: a moving sprite keeps too little history to lose the grain.
-	if ((s.flags & PT_G_HIT) == 0 || (s.flags & PT_G_SKY) != 0 || s.thing != 0)
+	// Cards cast it but take none: a moving sprite keeps too little history to lose the grain.
+	// Voxel things take it, their own body included.
+	const bool card = s.thing != 0 && (s.flags & PT_G_VOXEL) == 0;
+	if ((s.flags & PT_G_HIT) == 0 || (s.flags & PT_G_SKY) != 0 || card)
 	{
 		g_images[P.aoImage][h] = float4(1, 0, s.thing != 0 ? min(s.viewZ, 60000.0) : 60000.0, 0);
 		return;

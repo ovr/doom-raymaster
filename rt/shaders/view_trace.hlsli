@@ -242,7 +242,7 @@ WorldHit TraceWorld(RayDesc ray)
 	WorldHit h = (WorldHit)0;
 	h.t = 1.0e30;
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
+	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
 	q.Proceed();
 	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
 		return h;

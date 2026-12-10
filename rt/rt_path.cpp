@@ -68,6 +68,7 @@ struct Path
 	uint32_t current = 0;
 	uint64_t lastSerial = ~0ull;
 	bool restart = true;
+	bool voxels = true;		// what the history was made with: voxel things or cards
 	ViewCamera last = {};
 	uint32_t frameIndex = 0;
 	uint32_t signal = PT_SIGNAL_LIGHT;	// what the denoiser's history holds
@@ -346,9 +347,11 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		: show == PT_SHOW_SHADOW ? PT_SIGNAL_SHADOW : show == PT_SHOW_PICKS ? PT_SIGNAL_PICKS : PT_SIGNAL_LIGHT;
 	const float dx = vd.camera.origin.x - p.last.origin.x, dy = vd.camera.origin.y - p.last.origin.y,
 		dz = vd.camera.origin.z - p.last.origin.z;
+	const bool voxels = VoxelShown();
 	const bool restart = p.restart || f.serial != p.lastSerial + 1 || dx * dx + dy * dy + dz * dz > kCut * kCut
-		|| signal != p.signal;
+		|| signal != p.signal || voxels != p.voxels;
 	p.restart = false;
+	p.voxels = voxels;
 	p.lastSerial = f.serial;
 	p.last = vd.camera;
 	p.restarts += restart;

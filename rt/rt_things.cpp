@@ -11,6 +11,7 @@
 #include "rt_accel.h"
 #include "rt_diag.h"
 #include "rt_voxel.h"
+#include "rt_light.h"
 
 #include "things_cs.h"
 
@@ -53,8 +54,9 @@ struct Things
 	uint32_t numvoxels = 0;
 	bool frustumSet = false, keepAll = false, voxels = false, voxelsFull = false;
 	ThingsFrustum frustum = {};
-	std::unordered_map<int32_t, std::array<float, 3>> last;	// by mobj, as the frame recorded before had it
-	std::vector<std::array<float, 3>> motion;
+	struct Last { float x, y, z; uint32_t angle; };
+	std::unordered_map<int32_t, Last> last;	// by mobj, as the frame recorded before had it
+	std::vector<std::array<float, 4>> motion;
 	rt_psprite_t psprites[2] = {};
 
 	uint32_t capacity = 0;
@@ -381,8 +383,10 @@ static VkAccelerationStructureInstanceKHR VoxelInstance(const rt_thing_t &t, con
 	r[1][3] = (float)(y - s * m.px - c * m.py);
 	r[2][2] = (float)k;
 	r[2][3] = (float)(z - k * m.pz);
-	i.mask = RT_MASK_VOXEL;
-	i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+	const bool emits = LightsFrameEmits(t.frame);
+	i.mask = emits ? RT_MASK_VOXEL_EMIT : RT_MASK_VOXEL;
+	i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR
+		| (emits ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : 0);
 	i.accelerationStructureReference = blas;
 	return i;
 }
@@ -525,19 +529,22 @@ bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 	out.list = th.visible.data();
 
 	// A teleport or a new level jumps: no motion rather than a streak.
-	th.motion.assign(th.visible.size(), { 0, 0, 0 });
+	th.motion.assign(th.visible.size(), { 0, 0, 0, 0 });
 	for (size_t i = 0; i < th.visible.size(); i++)
 	{
 		const rt_thing_t &t = th.visible[i];
 		const auto it = th.last.find(t.id);
-		const std::array<float, 3> now = { (float)(t.x / 65536.0), (float)(t.y / 65536.0), (float)(t.z / 65536.0) };
-		if (it != th.last.end() && std::abs(now[0] - it->second[0]) + std::abs(now[1] - it->second[1])
-				+ std::abs(now[2] - it->second[2]) < 64)
-			th.motion[i] = { now[0] - it->second[0], now[1] - it->second[1], now[2] - it->second[2] };
+		const float x = (float)(t.x / 65536.0), y = (float)(t.y / 65536.0), z = (float)(t.z / 65536.0);
+		if (it == th.last.end())
+			continue;
+		const Things::Last &l = it->second;
+		if (std::abs(x - l.x) + std::abs(y - l.y) + std::abs(z - l.z) < 64)
+			th.motion[i] = { x - l.x, y - l.y, z - l.z,
+				(float)((int32_t)(t.angle - l.angle) * (6.283185307179586 / 4294967296.0)) };
 	}
 	th.last.clear();
 	for (const rt_thing_t &t : th.all)
-		th.last[t.id] = { (float)(t.x / 65536.0), (float)(t.y / 65536.0), (float)(t.z / 65536.0) };
+		th.last[t.id] = { (float)(t.x / 65536.0), (float)(t.y / 65536.0), (float)(t.z / 65536.0), t.angle };
 	if (!th.motion.empty())
 	{
 		out.motion = upload.Push(th.motion.data(), th.motion.size() * sizeof(th.motion[0]));

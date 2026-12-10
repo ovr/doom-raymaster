@@ -221,8 +221,7 @@ void ViewPrepare(const Layout &layout)
 	const ThingsFrustum frustum = MakeFrustum(vw.camera, vw.rect);
 	ThingsSetFrustum(&frustum);
 	ThingsKeepAll(PathOn());
-	// The path tracer does not take voxels yet: they would vanish from its view.
-	ThingsUseVoxels(VoxelShown() && !PathOn());
+	ThingsUseVoxels(VoxelShown());
 }
 
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,

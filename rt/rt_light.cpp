@@ -782,6 +782,11 @@ void LightsLoadResources(const rt_resources_t &r)
 	fflush(stdout);
 }
 
+bool LightsFrameEmits(int32_t frame)
+{
+	return L.sprites && frame >= 0 && (size_t)frame < L.frames.size() && L.frames[frame].entry != 0;
+}
+
 void LightsLoadSprites(const rt_sprites_t &s)
 {
 	if (!L.resources || L.sprites || !s.spritenames || !s.firstframe)

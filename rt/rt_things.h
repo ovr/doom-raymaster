@@ -50,7 +50,8 @@ void ThingsLimits(GpuLimits &limits);
 struct ThingsInputs
 {
 	VkDeviceAddress things = 0, frames = 0, lumps = 0, translations = 0, psprites = 0;
-	VkDeviceAddress motion = 0;	// float3 per thing: its move since the frame recorded before
+	VkDeviceAddress motion = 0;	// float4 per thing: its move since the frame recorded before, and
+					// its turn in radians (counter-clockwise) about its z axis
 	uint32_t numthings = 0;		// cards, in the BLAS's order
 	uint32_t numvoxels = 0;		// voxel things, after the cards
 	const rt_thing_t *list = nullptr;	// the things on the CPU: the cards, then the voxel things

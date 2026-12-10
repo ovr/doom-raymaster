@@ -136,12 +136,12 @@ float LevelFactor(int lightnum)
 }
 
 // The fill: id's light diminishing at the pixel's distance (zlight for flats, scalelight for
-// walls and sprites); a level fixed in the world turned far rooms grey and flattened strobes.
-// Nearer than PT_FILL_ZLIGHT it stays as there, so walls in your face don't flare up.
-float FillFactor(int lightnum, float viewZ, float3 normal)
+// walls and sprites, voxel things included); a level fixed in the world turned far rooms grey
+// and flattened strobes. Nearer than PT_FILL_ZLIGHT it stays as there.
+float FillFactor(int lightnum, float viewZ, float3 normal, bool sprite)
 {
 	const float depth = max(viewZ, 16.0 * PT_FILL_ZLIGHT);
-	const uint c = abs(normal.z) > 0.5
+	const uint c = abs(normal.z) > 0.5 && !sprite
 		? ByteAt(d.frame, RT_VIEW_ZLIGHT + clamp(lightnum, 0, 15) * 128 + (uint)min(depth / 16.0, 127.0))
 		: ScaleLight(lightnum, depth);
 	return pow(max(32.0 - (float)c, 0.0) / 32.0, 2.2);
@@ -171,10 +171,11 @@ float3 SkyRadiance(float3 dir)
 	return P.sky * Linear(SkyTexel(dir, max(length(dir.xy), 1.0e-4 * length(dir))));
 }
 
-// What a world hit emits toward others, as rt_light.cpp scales its records.
+// What a world hit emits toward others, as rt_light.cpp scales its records. A voxel thing's
+// light is its sphere, which direct light samples: its voxels add none.
 float3 HitEmission(WorldHit h)
 {
-	if (!h.hit || h.sky)
+	if (!h.hit || h.sky || h.voxel)
 		return 0;
 	const uint entry = MaterialEntry(h.material);
 	if (!EntryEmits(entry, h.texel))
@@ -185,8 +186,9 @@ float3 HitEmission(WorldHit h)
 
 // ---- shadow rays
 
-// Whether nothing blocks from a to b: walls, masked middles by their texels, things by their
-// cards turned toward b (the shadow a billboard casts from that light). skip: thing indices.
+// Whether nothing blocks from a to b: walls, voxel things, masked middles by their texels, things
+// by their cards turned toward b (the shadow a billboard casts from that light). skip: thing
+// indices; a voxel thing is skipped only as skipB, the light's own, so models shade themselves.
 bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 {
 	RayDesc ray;
@@ -197,12 +199,12 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 	// The world first, opaque: a ray it blocks never runs the card and masked texel tests of the
 	// candidates the traversal meets before its first wall.
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> world;
-	world.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD, ray);
+	world.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
 	world.Proceed();
 	if (world.CommittedStatus() != COMMITTED_NOTHING)
 		return false;
 	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-	const uint mask = RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
+	const uint mask = RT_MASK_MASKED | RT_MASK_VOXEL_EMIT | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
 	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
 	uint visits = 0;
 	while (q.Proceed())
@@ -218,6 +220,11 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 			float tcard;
 			uint index;
 			if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, b, a - b, tcard, index) && tcard > 0.0 && tcard < 1.0)
+				return false;
+		}
+		else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+		{
+			if (q.CandidateInstanceID() != skipB)
 				return false;
 		}
 		else
@@ -537,8 +544,8 @@ float3 DirectLight(float3 x, float3 n, bool twoSided, uint selfThing, uint count
 	if (twoSided)
 		cosX = abs(cosX);
 	float3 result = chosen.radiance * (cosX / chosenTarget * normalisation / kPi);
-	// Where pt_light's bounce can reach the light too (not a sprite: the bounce skips things), the
-	// two share it by the power heuristic; unweighted, it counted 1-5 % twice. The RIS estimate in
+	// Where pt_light's bounce can reach the light too (not a sprite: the bounce takes no light from
+	// things), the two share it by the power heuristic; unweighted, it counted 1-5 % twice. The RIS estimate in
 	// both weights leaves about 1 % too little.
 	if (mis && !chosen.sphere && dot(n, chosenDir) > 0.0)
 	{
@@ -582,11 +589,12 @@ float3 Tonemap(float3 color)
 
 // How open x is within range: a hit at t closes by (1 - t / range)^2 on average. Each ray is
 // range (1 - sqrt(v)) long, which a hit at t outreaches with that chance, so any hit ends it.
-// Walls, masked texels and things' cards turned toward x occlude.
+// Walls, voxel things (x's own too), masked texels and things' cards turned toward x occlude.
 float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inout uint rng)
 {
 	float closed = 0;
-	const uint mask = RT_MASK_WORLD | RT_MASK_MASKED | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
+	const uint mask = RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT | RT_MASK_MASKED
+		| (d.numthings != 0 ? RT_MASK_THINGS : 0u);
 	for (uint i = 0; i < rays; i++)
 	{
 		RayDesc ray;
@@ -613,6 +621,8 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 					&& tcard > 0.0 && tcard < ray.TMax)
 					q.CommitProceduralPrimitiveHit(tcard);
 			}
+			else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+				q.CommitNonOpaqueTriangleHit();
 			else
 			{
 				const float t = q.CandidateTriangleRayT();
