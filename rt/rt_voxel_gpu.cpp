@@ -377,7 +377,8 @@ void VoxelSetShown(bool shown)
 
 bool VoxelShown()
 {
-	return G.shown;
+	// The software walk has no voxel instances yet: things stay cards.
+	return G.shown && !SoftTrace();
 }
 
 void VoxelGpuDestroy()

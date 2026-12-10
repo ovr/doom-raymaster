@@ -260,6 +260,7 @@ bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceA
 		d.voxelModels = things.numvoxels ? VoxelModelTable() : 0;
 	}
 	d.maskedTriSurface = world.maskedTriSurface;
+	d.tlas = SoftTrace() ? world.tlas : 0;
 	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };
 	d.seed = vw.seed++;
 	const VkDeviceAddress data = upload.Push(&d, sizeof(d));

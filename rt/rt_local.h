@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "shaders/shared.h"
+#include "shaders/trace.h"
 
 // The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h
 // (SPIR-V, or on Metal the MSL source), with its name for the pipeline and the shader checks.
@@ -94,9 +95,12 @@ struct Image
 	explicit operator bool() const { return extent.width != 0; }
 };
 
-// An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances.
+// An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances. With
+// SoftTrace it is the software flavour (rt_soft.cpp): soft holds it and the handle stays null.
+struct SoftAccel;
 struct Accel
 {
+	SoftAccel *soft = nullptr;
 #ifdef RT_HANDLES
 	void *handle = nullptr;		// MTL::AccelerationStructure, retained
 #else
@@ -231,6 +235,9 @@ struct AccelGeometry
 	const Buffer *indexBuffer = nullptr;
 	bool opaque = true;		// triangles; boxes are never opaque
 	uint32_t count = 0;		// triangles, boxes or instances
+	// What data and indices hold, on the host: the software flavour builds from these.
+	const void *host = nullptr;
+	const uint32_t *hostIndices = nullptr;
 };
 enum AccelFlags : uint32_t
 {
@@ -284,6 +291,23 @@ VkDeviceSize InstanceBytes();
 void WriteInstances(Cmd cmd, const Buffer &instances, const AccelInstance *list, uint32_t count);
 // The TLAS shaders trace (RT_BINDING_TLAS), set once.
 void BindTlas(const Accel &tlas);
+
+// The software flavour (-rtsoft, rt_soft.cpp), set before the device: the calls above build BVHs
+// on the CPU from the geometries' host copies (one geometry a BLAS, no compaction) into buffers
+// shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader. Vulkan only so far.
+void SetSoftTrace(bool on);
+bool SoftTrace();
+// After the slot's wait: its staging memory may be written again.
+void SoftBeginFrame(uint32_t slot);
+void SoftShutdown();
+// Each structure's size, depth and build times, at quit.
+void SoftReport();
+// What a backend's calls hand over to under SoftTrace.
+AccelSizes SoftBuildSizes(const AccelGeometry *geometries, uint32_t count);
+bool SoftCreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name);
+void SoftDestroyAccel(Accel &as);
+void SoftBuildAccel(Cmd cmd, Accel &as, const AccelGeometry *geometries, uint32_t count, bool update);
+void SoftWriteInstances(const Buffer &instances, const AccelInstance *list, uint32_t count);
 
 // Recording for setup and readbacks: EndOneShot submits and waits for the GPU.
 Cmd BeginOneShot();

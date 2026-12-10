@@ -32,7 +32,8 @@ enum
     RT_INIT_ROBUST	= 512,	// robustBufferAccess2 and robustImageAccess2 (not buffer device addresses)
     RT_INIT_GPUAV	= 1024,	// with DEBUG: GPU-assisted validation
     RT_INIT_PRINTF	= 2048,	// with DEBUG: shader debug printf
-    RT_INIT_NOBREADCRUMBS = 4096	// no markers around the passes, to measure what they cost
+    RT_INIT_NOBREADCRUMBS = 4096,	// no markers around the passes, to measure what they cost
+    RT_INIT_SOFT	= 8192	// the modern view traces in software, without ray queries
 };
 
 // How the modern view lights the world (-rtlight, the config's rtlight).

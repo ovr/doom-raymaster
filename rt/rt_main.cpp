@@ -138,6 +138,8 @@ void DestroyResources()
 	PathDestroy();
 	ViewDestroy();
 	WorldDestroy();
+	SoftReport();
+	SoftShutdown();
 	DestroyPipeline(s.palettePipeline);
 	DestroyImage(s.screen);
 	DestroyImage(s.canvas);
@@ -431,6 +433,7 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 	const auto recording = std::chrono::steady_clock::now();
 	WorldBeginFrame(s.frame);
 	s.upload.BeginFrame(s.frame);
+	SoftBeginFrame(s.frame);
 
 	const Cmd cmd = BeginCommands(s.frame);
 	DiagCommandsBegin(cmd, s.frame, &s.upload);
@@ -557,6 +560,21 @@ int RT_Init(void *window, int flags)
 	if (s.ready)
 		return 1;
 
+	// -rtsoft is the modern view's: the classic passes keep their ray queries.
+	bool soft = (flags & RT_INIT_SOFT) != 0;
+	if (soft && (flags & (RT_INIT_COMPARE | RT_INIT_NRDTEST)))
+	{
+		printf("RT_Init: -rtsoft does nothing with -rtcompare or -rtnrdtest\n");
+		soft = false;
+	}
+#ifdef RT_METAL
+	if (soft)
+		printf("RT_Init: -rtsoft is not on Metal yet\n");
+	soft = false;
+#endif
+	if (soft)
+		flags &= ~RT_INIT_CLASSIC;
+	SetSoftTrace(soft);
 	s.compare = (flags & RT_INIT_COMPARE) != 0;
 	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
 	const bool ok = DeviceInit(window, flags);
@@ -589,6 +607,9 @@ int RT_Init(void *window, int flags)
 	}
 
 	DevicePrintInfo(!RayTracing() ? "no 3D" : !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
+	if (SoftTrace() && s.modern)
+		printf("RT_Init: -rtsoft: the view traces in software, BVHs built on the CPU; things are cards, "
+			"voxel models are not traced yet\n");
 	fflush(stdout);
 	return 1;
 }
@@ -806,7 +827,7 @@ void RT_LoadSprites(const rt_sprites_t *sprites)
 
 void RT_SetLevelFrames(const int32_t *frames, int32_t count)
 {
-	if (s.ready && !s.failed && s.modern)
+	if (s.ready && !s.failed && s.modern && !SoftTrace())
 		VoxelSetLevelFrames(frames, count, WorldMapName());
 }
 

@@ -113,16 +113,17 @@ void main(uint3 id : SV_DispatchThreadID)
 		float bestCard = 1.0e30, maskedT = world.t;
 		uint bestThing = 0, bestIndex = 0, maskedSurface = 0;
 		bool thing = false, masked = false;
-		RayQuery<RAY_FLAG_NONE> q;
-		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
+		TRACE_QUERY(q, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
 		uint visits = 0;
-		while (q.Proceed())
+		while (TRACE_PROCEED(q))
 		{
 			if (!RT_LOOP(visits))
-				q.Abort();
-			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
-				const uint i = q.CandidatePrimitiveIndex();
+				TRACE_ABORT(q);
+			}
+			else if (TRACE_CANDIDATE_BOX(q))
+			{
+				const uint i = TRACE_CANDIDATE_PRIMITIVE(q);
 				const Thing t = LoadThing(d.things, i);
 				float tcard;
 				uint texel;
@@ -137,8 +138,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			}
 			else
 			{
-				const float t = q.CandidateTriangleRayT();
-				const uint prim = q.CandidatePrimitiveIndex();
+				const float t = TRACE_CANDIDATE_T(q);
+				const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 				const bool known = RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED);
 				const uint surface = known ? RT_LOAD(uint, d.maskedTriSurface + prim * 4u) : 0u;
 				uint texel, material;

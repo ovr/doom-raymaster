@@ -541,8 +541,10 @@ bool CreateBindless()
 	// The TLAS is written once, before the first frame (rt_world.cpp), so it needs no update-after-bind.
 	const VkDescriptorBindingFlags updatable = VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT
 		| VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT;
+	// With -rtsoft no TLAS is ever written, and no shader reaches for it.
+	const VkDescriptorBindingFlags tlas = SoftTrace() ? VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT : 0;
 	const VkDescriptorBindingFlags flags[] = {
-		0, updatable, 0, updatable | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
+		0, updatable, tlas, updatable | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
 	// Without ray tracing there is no TLAS binding: the variable count stays the last binding.
 	std::vector<VkDescriptorSetLayoutBinding> used;
 	std::vector<VkDescriptorBindingFlags> usedFlags;
@@ -825,9 +827,9 @@ Pipeline CreateComputePipeline(const unsigned char *spirv, size_t size, const ch
 		PrintPipelineStats(pipeline, name);
 	// GPU-AV instruments every shader as its pipeline is made: the big ones take a while.
 	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-	if (seconds > 1)
+	if (seconds > 1 || !pipeline)
 	{
-		printf("RT_Init: making pipeline %s took %.1f s\n", name, seconds);
+		printf("RT_Init: making pipeline %s %s %.1f s\n", name, pipeline ? "took" : "failed after", seconds);
 		fflush(stdout);
 	}
 	vkDestroyShaderModule(ctx.device, module, nullptr);

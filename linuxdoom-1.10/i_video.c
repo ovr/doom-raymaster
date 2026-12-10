@@ -891,6 +891,8 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NONRD;
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
+    if (M_CheckParm ("-rtsoft"))
+	flags |= RT_INIT_SOFT;
     RT_SetArgs (myargc, myargv);
     backend = RT_LoadBackend ();
     if (backend)

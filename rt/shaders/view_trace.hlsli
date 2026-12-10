@@ -12,12 +12,9 @@
 #include "things.hlsli"
 #include "world.hlsli"
 #include "view.hlsli"
+#include "trace.hlsli"
 
 #define RT_FILE RT_FILE_VIEW_TRACE_HLSLI
-
-#ifndef RT_METAL
-[[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
-#endif
 
 #define ML_DONTPEGTOP		8
 #define ML_DONTPEGBOTTOM	16
@@ -267,20 +264,19 @@ WorldHit TraceWorld(RayDesc ray)
 {
 	WorldHit h = (WorldHit)0;
 	h.t = 1.0e30;
-	RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
-	q.Proceed();
-	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+	TRACE_QUERY(q, RAY_FLAG_FORCE_OPAQUE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
+	TRACE_PROCEED(q);
+	if (!TRACE_HIT_TRIANGLE(q))
 		return h;
 	h.hit = true;
-	h.t = q.CommittedRayT();
-	if (q.CommittedInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+	h.t = TRACE_HIT_T(q);
+	if (TRACE_HIT_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
 	{
-		ShadeVoxel(h, ray, q.CommittedInstanceID(), q.CommittedGeometryIndex(),
-			q.CommittedObjectRayOrigin() + h.t * q.CommittedObjectRayDirection(), q.CommittedObjectToWorld3x4());
+		ShadeVoxel(h, ray, TRACE_HIT_ID(q), TRACE_HIT_GEOMETRY(q),
+			TRACE_HIT_OBJECT_ORIGIN(q) + h.t * TRACE_HIT_OBJECT_DIRECTION(q), TRACE_HIT_TO_WORLD(q));
 		return h;
 	}
-	const uint prim = q.CommittedPrimitiveIndex();
+	const uint prim = TRACE_HIT_PRIMITIVE(q);
 	if (RT_INDEX(prim, g_limits.numtriangles, RT_ERR_TRIANGLE))
 		h.surface = RT_LOAD(uint, d.triSurface + prim * 4u);
 

@@ -58,12 +58,14 @@ add_library(doom_rt STATIC
 	rt_voxel.h
 	rt_voxel.cpp
 	rt_voxel_gpu.cpp
+	rt_soft.cpp
 	rt_path.h
 	rt_path.cpp
 	rt_stats.h
 	rt_stats.cpp
 	rt_main.cpp
 	shaders/shared.h
+	shaders/trace.h
 	${PROJECT_SOURCE_DIR}/linuxdoom-1.10/rt_api.h
 )
 target_compile_features(doom_rt PRIVATE cxx_std_20)

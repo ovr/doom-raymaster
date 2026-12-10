@@ -59,6 +59,8 @@ struct ViewData
 	uint seed;		// a new one every frame, for the fuzz
 	uint64_t voxelModels;	// GpuVoxelModel per sprite frame
 	uint numvoxels;		// voxel things, after the cards in things; RT_MASK_VOXEL instances
+	uint pad0;
+	uint64_t tlas;		// the software TLAS's records (trace.h); the hardware's is bound
 };
 
 struct ViewPush

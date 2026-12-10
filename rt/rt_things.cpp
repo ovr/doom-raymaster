@@ -76,6 +76,7 @@ AccelGeometry BoxGeometry(uint32_t frame, uint32_t count)
 	g.buffer = &th.aabbs[frame];
 	g.opaque = false;
 	g.count = count;
+	g.host = th.aabbs[frame].mapped;
 	return g;
 }
 

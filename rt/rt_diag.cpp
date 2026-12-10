@@ -78,8 +78,8 @@ struct Site
 
 struct Spec
 {
-	uint32_t data[4] = {};
-	VkSpecializationMapEntry entries[4] = {};
+	uint32_t data[5] = {};
+	VkSpecializationMapEntry entries[5] = {};
 	VkSpecializationInfo info = {};
 };
 
@@ -129,7 +129,7 @@ Diag dg;
 const char *const kFiles[RT_FILE_COUNT] = { "?", "view_cs.hlsl", "things_cs.hlsl", "trace_cs.hlsl", "shade_cs.hlsl",
 	"heights_cs.hlsl", "fault_cs.hlsl", "world.hlsli", "things.hlsli", "classic.hlsli", "view_trace.hlsli",
 	"path.hlsli", "pt_gbuffer_cs.hlsl", "pt_light_cs.hlsl", "pt_accum_cs.hlsl", "pt_resolve_cs.hlsl", "pt_nrd_cs.hlsl",
-	"pt_ao_cs.hlsl" };
+	"pt_ao_cs.hlsl", "trace.hlsli" };
 const char *const kCodes[RT_ERR_CODES] = { "?", "address", "past end", "sector", "side", "seg", "surface",
 	"triangle", "masked triangle", "texture", "flat", "texture slot", "image slot", "thing", "sprite lump",
 	"sprite frame", "vertex", "loop", "fault", "light", "grid cell", "grid entry", "material" };
@@ -780,9 +780,10 @@ const VkSpecializationInfo *DiagSpecialization(const char *name)
 	s.data[1] = (uint32_t)dg.checks.address;
 	s.data[2] = (uint32_t)(dg.checks.address >> 32);
 	s.data[3] = id;
-	for (uint32_t i = 0; i < 4; i++)
+	s.data[RT_SPEC_SOFT] = SoftTrace() ? 1 : 0;
+	for (uint32_t i = 0; i < 5; i++)
 		s.entries[i] = { i, i * 4, 4 };
-	s.info.mapEntryCount = 4;
+	s.info.mapEntryCount = 5;
 	s.info.pMapEntries = s.entries;
 	s.info.dataSize = sizeof(s.data);
 	s.info.pData = s.data;

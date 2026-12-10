@@ -23,6 +23,7 @@ void LoadPath()
 {
 	P = RT_LOAD(PathData, pc.data);
 	d = RT_LOAD(ViewData, P.view);
+	TraceInit(d.tlas);
 	v = RT_LOAD(GpuView, d.frame);
 }
 
@@ -198,22 +199,22 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 	ray.TMax = 0.999;
 	// The world first, opaque: a ray it blocks never runs the card and masked texel tests of the
 	// candidates the traversal meets before its first wall.
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> world;
-	world.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
-	world.Proceed();
-	if (world.CommittedStatus() != COMMITTED_NOTHING)
+	TRACE_QUERY(world, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
+	TRACE_PROCEED(world);
+	if (TRACE_HIT(world))
 		return false;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
 	const uint mask = RT_MASK_MASKED | RT_MASK_VOXEL_EMIT | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+	TRACE_QUERY(q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
 	uint visits = 0;
-	while (q.Proceed())
+	while (TRACE_PROCEED(q))
 	{
 		if (!RT_LOOP(visits))
-			q.Abort();
-		else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 		{
-			const uint i = q.CandidatePrimitiveIndex();
+			TRACE_ABORT(q);
+		}
+		else if (TRACE_CANDIDATE_BOX(q))
+		{
+			const uint i = TRACE_CANDIDATE_PRIMITIVE(q);
 			if (i == skipA || i == skipB || d.numthings == 0)
 				continue;
 			const Thing t = LoadThing(d.things, i);
@@ -222,15 +223,15 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 			if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, b, a - b, tcard, index) && tcard > 0.0 && tcard < 1.0)
 				return false;
 		}
-		else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+		else if (TRACE_CANDIDATE_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
 		{
-			if (q.CandidateInstanceID() != skipB)
+			if (TRACE_CANDIDATE_ID(q) != skipB)
 				return false;
 		}
 		else
 		{
-			const float t = q.CandidateTriangleRayT();
-			const uint prim = q.CandidatePrimitiveIndex();
+			const float t = TRACE_CANDIDATE_T(q);
+			const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 			uint texel, material;
 			int lightnum;
 			if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
@@ -238,7 +239,7 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 				return false;
 		}
 	}
-	return q.CommittedStatus() == COMMITTED_NOTHING;
+	return !TRACE_HIT(q);
 }
 
 // ---- light sampling
@@ -602,16 +603,17 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 		ray.Direction = CosineDirection(n, rng);
 		ray.TMin = 0.0;
 		ray.TMax = range * (1.0 - sqrt(Random(rng)));
-		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+		TRACE_QUERY(q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
 		uint visits = 0;
-		while (q.Proceed())
+		while (TRACE_PROCEED(q))
 		{
 			if (!RT_LOOP(visits))
-				q.Abort();
-			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
-				const uint k = q.CandidatePrimitiveIndex();
+				TRACE_ABORT(q);
+			}
+			else if (TRACE_CANDIDATE_BOX(q))
+			{
+				const uint k = TRACE_CANDIDATE_PRIMITIVE(q);
 				if (k == selfThing || d.numthings == 0)
 					continue;
 				const Thing t = LoadThing(d.things, k);
@@ -619,23 +621,29 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 				uint index;
 				if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, ray.Origin, ray.Direction, tcard, index)
 					&& tcard > 0.0 && tcard < ray.TMax)
-					q.CommitProceduralPrimitiveHit(tcard);
+				{
+					TRACE_COMMIT_BOX(q, tcard);
+				}
 			}
-			else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
-				q.CommitNonOpaqueTriangleHit();
+			else if (TRACE_CANDIDATE_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
+			{
+				TRACE_COMMIT_TRIANGLE(q);
+			}
 			else
 			{
-				const float t = q.CandidateTriangleRayT();
-				const uint prim = q.CandidatePrimitiveIndex();
+				const float t = TRACE_CANDIDATE_T(q);
+				const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 				uint texel, material;
 				int lightnum;
 				if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
 					d.maskedTriSurface + prim * 4u), ray.Origin, ray.Origin + t * ray.Direction, false, texel, lightnum,
 					material))
-					q.CommitNonOpaqueTriangleHit();
+				{
+					TRACE_COMMIT_TRIANGLE(q);
+				}
 			}
 		}
-		if (q.CommittedStatus() != COMMITTED_NOTHING)
+		if (TRACE_HIT(q))
 			closed += 1.0;
 	}
 	return 1.0 - closed / (float)max(rays, 1u);
