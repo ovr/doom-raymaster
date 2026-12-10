@@ -573,7 +573,7 @@ void RT_SetShowcase(const rt_showcase_t *showcase)
 
 int RT_VoxelsReady(void)
 {
-	return VoxelModelCount() > 0 && !SoftTrace();
+	return VoxelModelCount() > 0;
 }
 
 int RT_PathReady(void)

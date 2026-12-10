@@ -30,8 +30,8 @@ namespace {
 // Twice WebGPU's default storage binding limit: three 4K targets and DOOM II's images fit.
 // Without -rtheap: the targets and the reserve in whole 16 MB, between these two.
 constexpr VkDeviceSize kHeapLeastBytes = 128ull << 20, kHeapDefaultBytes = 512ull << 20;
-// What a level, its textures, the BVHs and the frames' rings take beside the targets.
-constexpr VkDeviceSize kHeapReserve = 112ull << 20;
+// What a level, its textures, the BVHs, the frames' rings (112 MB) and its voxel models take beside the targets.
+constexpr VkDeviceSize kHeapReserve = 176ull << 20;
 constexpr VkDeviceSize kHeapAlign = 16;
 constexpr VkDeviceSize kChecksBytes = 4096;
 

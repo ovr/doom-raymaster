@@ -10,7 +10,10 @@
 //           and refits its boxes bottom-up. Nodes and primitives go through a staging slice of
 //           the frame slot into the BLAS's buffer by a copy in the command stream, where a
 //           hardware build would run: frames in flight read what their own commands wrote.
-//   TLAS    the instances' records, copied likewise from the host buffer WriteInstances filled.
+//   grid    a voxel model's solid cells as a bitmap in bricks of 4x4x4, which a ray steps through
+//           (trace.hlsli's SoftVoxels); an empty brick is two zero words, crossed in one step.
+//   TLAS    the instances' records, copied likewise from the host buffer WriteInstances filled,
+//           and a BVH over the world boxes of the voxel grids' instances, built each time.
 
 #include "rt_local.h"
 
@@ -27,10 +30,11 @@ struct SoftAccel
 	AccelKind kind = AccelKind::Triangles;
 	std::string name;
 	Buffer storage;
-	uint32_t capacity = 0;		// primitives; as many nodes
+	uint32_t capacity = 0;		// primitives; as many nodes. A grid's bricks, a TLAS's instances
 	bool opaque = false;
-	uint32_t count = 0;		// primitives in the tree
+	uint32_t count = 0;		// primitives in the tree; a TLAS's are its voxel instances
 	uint32_t depth = 0;
+	uint32_t cells[3] = {};		// a grid's
 	std::vector<GpuBvhNode> nodes;
 	std::vector<uint32_t> order;	// the primitive at each leaf place
 
@@ -85,17 +89,29 @@ struct Stage
 	VkDeviceSize used = 0;
 };
 
+// What WriteInstances wrote into a host buffer: each instance's BLAS and, of the voxel grids'
+// instances, the world box (6 floats), the place in the list and the mask.
+struct Written
+{
+	std::vector<const SoftAccel *> blases;
+	std::vector<float> boxes;
+	std::vector<uint32_t> voxels, masks;
+};
+
 struct Soft
 {
 	bool on = false;
 	uint32_t slot = 0;
 	Stage stages[kFramesInFlight];
-	// The BLASes of the instances WriteInstances wrote into a host buffer, by its memory.
-	std::unordered_map<const uint8_t *, std::vector<const SoftAccel *>> written;
+	std::unordered_map<const uint8_t *, Written> written;	// by the host buffer's memory
 	std::vector<float> boxes;	// a copy: the things' boxes lie in write-combined memory
 	std::vector<Prim> prims;
 	std::vector<Box> placed;
+	std::vector<uint32_t> words;
 	std::vector<std::string> report;	// of the structures destroyed since
+	uint32_t grids = 0;		// voxel grids built, their bytes and time
+	uint64_t gridBytes = 0;
+	double gridMs = 0;
 	bool warned = false;
 };
 
@@ -245,14 +261,14 @@ Box PrimBox(const AccelGeometry &g, AccelKind kind, uint32_t i)
 	return b;
 }
 
-void BuildTree(SoftAccel &sa, const AccelGeometry &g)
+void BuildTree(SoftAccel &sa, AccelKind kind, const AccelGeometry &g)
 {
 	const uint32_t n = g.count;
 	so.prims.resize(n);
 	for (uint32_t i = 0; i < n; i++)
 	{
 		Prim &p = so.prims[i];
-		p.box = PrimBox(g, sa.kind, i);
+		p.box = PrimBox(g, kind, i);
 		p.index = i;
 		for (int a = 0; a < 3; a++)
 			p.centre[a] = 0.5f * (p.box.lo[a] + p.box.hi[a]);
@@ -348,7 +364,16 @@ void Refit(SoftAccel &sa)
 
 VkDeviceSize PrimBytes(AccelKind kind)
 {
-	return kind == AccelKind::Boxes ? TRACE_BOX_BYTES : TRACE_TRIANGLE_BYTES;
+	return kind == AccelKind::Triangles ? TRACE_TRIANGLE_BYTES : TRACE_BOX_BYTES;
+}
+
+// What a TLAS holds for each instance it has room for: its record, and a node and a box of the
+// voxel instances' BVH.
+constexpr VkDeviceSize kTlasInstanceBytes = TRACE_INSTANCE_BYTES + TRACE_NODE_BYTES + TRACE_BOX_BYTES;
+
+VkDeviceSize GridBricks(const uint32_t *cells)
+{
+	return (VkDeviceSize)((cells[0] + 3) / 4) * ((cells[1] + 3) / 4) * ((cells[2] + 3) / 4);
 }
 
 void AfterCopy(Cmd cmd)
@@ -372,7 +397,8 @@ std::string Describe(const SoftAccel &sa)
 }
 
 static_assert(sizeof(GpuBvhNode) == TRACE_NODE_BYTES && sizeof(GpuBvhTriangle) == TRACE_TRIANGLE_BYTES);
-static_assert(sizeof(GpuBvhBox) == TRACE_BOX_BYTES && sizeof(GpuBvhInstance) == TRACE_INSTANCE_BYTES);
+static_assert(sizeof(GpuBvhBox) == TRACE_BOX_BYTES && sizeof(GpuBvhInstance) <= TRACE_INSTANCE_BYTES);
+static_assert(sizeof(GpuVoxelInstance) <= TRACE_INSTANCE_BYTES);
 
 void SetSoftTrace(bool on)
 {
@@ -419,6 +445,12 @@ void SoftReport()
 	for (const std::string &line : so.report)
 		printf("%s\n", line.c_str());
 	so.report.clear();
+	if (so.grids)
+		printf("RT soft: voxel grids: %u built, %.2f MB, %.3f ms each\n", so.grids, so.gridBytes / 1048576.0,
+			so.gridMs / so.grids);
+	so.grids = 0;
+	so.gridBytes = 0;
+	so.gridMs = 0;
 }
 
 AccelSizes SoftBuildSizes(const AccelGeometry *g, uint32_t count)
@@ -426,7 +458,9 @@ AccelSizes SoftBuildSizes(const AccelGeometry *g, uint32_t count)
 	AccelSizes sizes;
 	const uint32_t n = std::max(count ? g[0].count : 0u, 1u);
 	if (count && g[0].kind == AccelKind::Instances)
-		sizes.size = (VkDeviceSize)n * TRACE_INSTANCE_BYTES;
+		sizes.size = TRACE_INSTANCE_BYTES + (VkDeviceSize)n * kTlasInstanceBytes;
+	else if (count && g[0].kind == AccelKind::Voxels)
+		sizes.size = std::max<VkDeviceSize>(GridBricks(g[0].cells), 1) * TRACE_BRICK_BYTES;
 	else
 		sizes.size = (VkDeviceSize)n * (TRACE_NODE_BYTES + (count ? PrimBytes(g[0].kind) : TRACE_TRIANGLE_BYTES));
 	return sizes;
@@ -437,8 +471,8 @@ bool SoftCreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *n
 	SoftAccel *sa = new SoftAccel;
 	sa->kind = kind;
 	sa->name = name ? name : "?";
-	sa->capacity = (uint32_t)(size / (kind == AccelKind::Instances ? TRACE_INSTANCE_BYTES
-		: TRACE_NODE_BYTES + PrimBytes(kind)));
+	sa->capacity = (uint32_t)(kind == AccelKind::Instances ? (size - TRACE_INSTANCE_BYTES) / kTlasInstanceBytes
+		: kind == AccelKind::Voxels ? size / TRACE_BRICK_BYTES : size / (TRACE_NODE_BYTES + PrimBytes(kind)));
 	if (!CreateBuffer(sa->storage, std::max<VkDeviceSize>(size, 64),
 			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, name))
 	{
@@ -454,10 +488,11 @@ void SoftDestroyAccel(Accel &as)
 {
 	if (as.soft)
 	{
-		if (as.soft->builds)
+		if (as.soft->builds && as.soft->kind != AccelKind::Voxels)
 			so.report.push_back(Describe(*as.soft));
 		for (auto &w : so.written)
-			std::replace(w.second.begin(), w.second.end(), (const SoftAccel *)as.soft, (const SoftAccel *)nullptr);
+			std::replace(w.second.blases.begin(), w.second.blases.end(), (const SoftAccel *)as.soft,
+				(const SoftAccel *)nullptr);
 		DestroyBuffer(as.soft->storage);
 		delete as.soft;
 	}
@@ -466,12 +501,43 @@ void SoftDestroyAccel(Accel &as)
 
 void SoftWriteInstances(const Buffer &instances, const AccelInstance *list, uint32_t count)
 {
-	std::vector<const SoftAccel *> &blases = so.written[instances.mapped];
-	blases.assign(count, nullptr);
-	GpuBvhInstance *out = (GpuBvhInstance *)instances.mapped;
+	Written &w = so.written[instances.mapped];
+	w.blases.assign(count, nullptr);
+	w.boxes.clear();
+	w.voxels.clear();
+	w.masks.clear();
 	for (uint32_t i = 0; i < count; i++)
 	{
+		uint8_t *out = instances.mapped + (size_t)i * TRACE_INSTANCE_BYTES;
 		const SoftAccel *sa = list[i].blas ? list[i].blas->soft : nullptr;
+		if (sa && sa->kind == AccelKind::Voxels)
+		{
+			// The transform: a turn about z and one scale, as rt_local.h says.
+			const float (*r)[4] = list[i].transform;
+			const float k = r[2][2];
+			GpuVoxelInstance v = {};
+			v.bricks = Addr(sa->storage.address);
+			v.mask = list[i].mask;
+			v.customIndex = list[i].customIndex;
+			v.size = sa->cells[0] | sa->cells[1] << 10 | sa->cells[2] << 20;
+			v.opaque = list[i].noOpaque ? 0 : 1;
+			v.origin = { r[0][3], r[1][3], r[2][3] };
+			v.turn = { r[0][0] / k, r[1][0] / k, k };
+			memcpy(out, &v, sizeof(v));
+			Box box;
+			for (int c = 0; c < 8; c++)
+			{
+				const float p[3] = { c & 1 ? (float)sa->cells[0] : 0, c & 2 ? (float)sa->cells[1] : 0,
+					c & 4 ? (float)sa->cells[2] : 0 };
+				const float q[3] = { r[0][0] * p[0] + r[0][1] * p[1] + r[0][3], r[1][0] * p[0] + r[1][1] * p[1] + r[1][3],
+					k * p[2] + r[2][3] };
+				box.Add(q);
+			}
+			w.boxes.insert(w.boxes.end(), { box.lo[0], box.lo[1], box.lo[2], box.hi[0], box.hi[1], box.hi[2] });
+			w.voxels.push_back(i);
+			w.masks.push_back(list[i].mask);
+			continue;
+		}
 		GpuBvhInstance v = {};
 		if (sa && sa->kind != AccelKind::Instances)
 		{
@@ -480,10 +546,123 @@ void SoftWriteInstances(const Buffer &instances, const AccelInstance *list, uint
 			v.mask = list[i].mask;
 			v.customIndex = list[i].customIndex;
 			v.kind = sa->kind == AccelKind::Boxes ? TRACE_KIND_BOXES : TRACE_KIND_TRIANGLES;
-			blases[i] = list[i].noOpaque ? nullptr : sa;	// kept: opaque as its geometry says, at the TLAS build
+			w.blases[i] = list[i].noOpaque ? nullptr : sa;	// kept: opaque as its geometry says, at the TLAS build
 		}
-		out[i] = v;
+		memcpy(out, &v, sizeof(v));
 	}
+}
+
+namespace {
+
+// A voxel model's solid cells as bits, in bricks.
+void BuildGrid(Cmd cmd, SoftAccel &sa, const AccelGeometry &g)
+{
+	const VkDeviceSize bricks = GridBricks(g.cells);
+	if (!g.host || bricks > sa.capacity || g.cells[0] > 1023 || g.cells[1] > 1023 || g.cells[2] > 1023)
+	{
+		printf("RT soft: %s can't be built: a grid of %u x %u x %u cells\n", sa.name.c_str(), g.cells[0], g.cells[1],
+			g.cells[2]);
+		return;
+	}
+	const auto start = std::chrono::steady_clock::now();
+	const uint32_t bx = (g.cells[0] + 3) / 4, by = (g.cells[1] + 3) / 4;
+	so.words.assign((size_t)bricks * 2, 0);
+	const uint8_t *solid = (const uint8_t *)g.host;
+	for (uint32_t z = 0; z < g.cells[2]; z++)
+		for (uint32_t y = 0; y < g.cells[1]; y++)
+			for (uint32_t x = 0; x < g.cells[0]; x++)
+				if (*solid++)
+				{
+					const uint32_t bit = (x & 3) | (y & 3) << 2 | (z & 3) << 4;
+					so.words[((size_t)(x >> 2) + bx * ((y >> 2) + (size_t)by * (z >> 2))) * 2 + (bit >> 5)] |= 1u << (bit & 31);
+				}
+	const Buffer *stage = nullptr;
+	VkDeviceSize offset = 0;
+	uint8_t *out = StageAlloc(bricks * TRACE_BRICK_BYTES, stage, offset);
+	if (!out)
+		return;
+	memcpy(out, so.words.data(), bricks * TRACE_BRICK_BYTES);
+	FlushBuffer(*stage);
+	memcpy(sa.cells, g.cells, sizeof(sa.cells));
+	sa.count = (uint32_t)bricks;
+	sa.builds++;
+	so.grids++;
+	so.gridBytes += bricks * TRACE_BRICK_BYTES;
+	so.gridMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+	CopyBuffer(cmd, *stage, offset, sa.storage, 0, bricks * TRACE_BRICK_BYTES);
+	AfterCopy(cmd);
+}
+
+// The records as WriteInstances left them, and the BVH of the voxel instances' boxes with its
+// record first.
+void BuildTlas(Cmd cmd, SoftAccel &sa, const AccelGeometry &g)
+{
+	static const Written none;
+	const uint32_t n = std::min(g.count, sa.capacity);
+	const auto it = so.written.find(g.buffer->mapped);
+	const Written &w = it != so.written.end() ? it->second : none;
+	// The BLASes are built by now: their geometry says whether they are opaque.
+	for (uint32_t i = 0; i < n && i < w.blases.size(); i++)
+		if (w.blases[i] && w.blases[i]->opaque)
+			((GpuBvhInstance *)(g.buffer->mapped + (size_t)i * TRACE_INSTANCE_BYTES))->opaque = 1;
+	FlushBuffer(*g.buffer);
+
+	const auto start = std::chrono::steady_clock::now();
+	uint32_t voxels = 0;
+	while (voxels < w.voxels.size() && w.voxels[voxels] < n)
+		voxels++;
+	AccelGeometry boxes;
+	boxes.kind = AccelKind::Boxes;
+	boxes.host = w.boxes.data();
+	boxes.count = voxels;
+	BuildTree(sa, AccelKind::Boxes, boxes);
+	const VkDeviceSize nodesAt = (VkDeviceSize)(sa.capacity + 1) * TRACE_INSTANCE_BYTES;
+	const VkDeviceSize boxesAt = nodesAt + (VkDeviceSize)sa.capacity * TRACE_NODE_BYTES;
+	const VkDeviceSize nodeBytes = voxels ? sa.nodes.size() * TRACE_NODE_BYTES : 0, boxBytes = voxels * TRACE_BOX_BYTES;
+	const Buffer *stage = nullptr;
+	VkDeviceSize offset = 0;
+	uint8_t *out = StageAlloc(TRACE_INSTANCE_BYTES + nodeBytes + boxBytes, stage, offset);
+	if (!out)
+		return;
+	GpuBvhInstance head = {};
+	if (voxels)
+	{
+		head.nodes = Addr(sa.storage.address + nodesAt);
+		head.prims = Addr(sa.storage.address + boxesAt);
+		head.customIndex = voxels;
+		head.kind = TRACE_KIND_VOXELS;
+	}
+	for (uint32_t i = 0; i < voxels; i++)
+	{
+		const uint32_t v = sa.order[i];
+		const float *p = &w.boxes[(size_t)v * 6];
+		const GpuBvhBox b = { { p[0], p[1], p[2] }, w.voxels[v], { p[3], p[4], p[5] }, w.masks[v] };
+		memcpy(out + TRACE_INSTANCE_BYTES + nodeBytes + (size_t)i * TRACE_BOX_BYTES, &b, sizeof(b));
+		head.mask |= w.masks[v];
+	}
+	memset(out, 0, TRACE_INSTANCE_BYTES);
+	memcpy(out, &head, sizeof(head));
+	memcpy(out + TRACE_INSTANCE_BYTES, sa.nodes.data(), nodeBytes);
+	FlushBuffer(*stage);
+	if (voxels)
+	{
+		const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+		sa.builds++;
+		sa.buildMs += ms;
+		sa.buildMax = std::max(sa.buildMax, ms);
+	}
+
+	CopyBuffer(cmd, *stage, offset, sa.storage, 0, TRACE_INSTANCE_BYTES);
+	if (n)
+		CopyBuffer(cmd, *g.buffer, 0, sa.storage, TRACE_INSTANCE_BYTES, (VkDeviceSize)n * TRACE_INSTANCE_BYTES);
+	if (voxels)
+	{
+		CopyBuffer(cmd, *stage, offset + TRACE_INSTANCE_BYTES, sa.storage, nodesAt, nodeBytes);
+		CopyBuffer(cmd, *stage, offset + TRACE_INSTANCE_BYTES + nodeBytes, sa.storage, boxesAt, boxBytes);
+	}
+	AfterCopy(cmd);
+}
+
 }
 
 void SoftBuildAccel(Cmd cmd, Accel &as, const AccelGeometry *g, uint32_t count, bool update)
@@ -494,19 +673,9 @@ void SoftBuildAccel(Cmd cmd, Accel &as, const AccelGeometry *g, uint32_t count, 
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
 	if (sa->kind == AccelKind::Instances)
-	{
-		// The BLASes are built by now: their geometry says whether they are opaque.
-		const uint32_t n = std::min(g[0].count, sa->capacity);
-		const auto it = so.written.find(g[0].buffer->mapped);
-		GpuBvhInstance *v = (GpuBvhInstance *)g[0].buffer->mapped;
-		for (uint32_t i = 0; it != so.written.end() && i < n && i < it->second.size(); i++)
-			if (it->second[i] && it->second[i]->opaque)
-				v[i].opaque = 1;
-		FlushBuffer(*g[0].buffer);
-		CopyBuffer(cmd, *g[0].buffer, 0, sa->storage, 0, (VkDeviceSize)n * TRACE_INSTANCE_BYTES);
-		AfterCopy(cmd);
-		return;
-	}
+		return BuildTlas(cmd, *sa, g[0]);
+	if (sa->kind == AccelKind::Voxels)
+		return BuildGrid(cmd, *sa, g[0]);
 	if (count != 1 || !g[0].host || (sa->kind == AccelKind::Triangles && !g[0].hostIndices) || g[0].count > sa->capacity)
 	{
 		if (!so.warned)
@@ -526,7 +695,7 @@ void SoftBuildAccel(Cmd cmd, Accel &as, const AccelGeometry *g, uint32_t count, 
 	}
 	const bool refit = update && sa->count == g[0].count && !sa->nodes.empty();
 	if (!refit)
-		BuildTree(*sa, host);
+		BuildTree(*sa, sa->kind, host);
 	sa->opaque = sa->kind == AccelKind::Triangles && g[0].opaque;
 	const VkDeviceSize nodeBytes = sa->nodes.size() * TRACE_NODE_BYTES, primBytes = sa->count * PrimBytes(sa->kind);
 	const Buffer *stage = nullptr;

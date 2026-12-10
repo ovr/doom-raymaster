@@ -226,7 +226,7 @@ bool ReadTimestamps(TimestampPool pool, uint32_t first, uint32_t count, uint64_t
 // Acceleration structures. A geometry: triangles (float3 vertices with a stride, or half4 ones of
 // 8 bytes; uint32 indices), boxes (VkAabbPositionsKHR, 24 bytes each) or instances (InstanceBytes()
 // each). A BLAS may hold several geometries of one kind: a shader sees their index.
-enum class AccelKind { Triangles, Boxes, Instances };
+enum class AccelKind { Triangles, Boxes, Instances, Voxels };
 struct AccelGeometry
 {
 	AccelKind kind = AccelKind::Triangles;
@@ -241,6 +241,9 @@ struct AccelGeometry
 	// What data and indices hold, on the host: the software flavour builds from these.
 	const void *host = nullptr;
 	const uint32_t *hostIndices = nullptr;
+	// Voxels, the software flavour's alone: a grid of cells, host a byte each (x fastest), not 0
+	// where solid. A ray meets the solid's faces as triangles, the geometry RT_VOXEL_FACE_*.
+	uint32_t cells[3] = {};
 };
 enum AccelFlags : uint32_t
 {
@@ -279,7 +282,8 @@ void WriteCompactedSizes(Cmd cmd, const Accel *const *as, uint32_t count, AccelS
 bool ReadCompactedSizes(AccelSizeQueries queries, uint32_t count, uint64_t *sizes);
 void CopyAccelCompact(Cmd cmd, const Accel &src, const Accel &dst);
 // A TLAS instance: triangle culling off; a null BLAS is inactive. The transform is the rows of a
-// 3x4 matrix from the BLAS's space to the world's; customIndex is the shader's InstanceID().
+// 3x4 matrix from the BLAS's space to the world's; customIndex is the shader's InstanceID(). The
+// software flavour places only voxel grids, by a turn about z, one scale and a move.
 struct AccelInstance
 {
 	const Accel *blas = nullptr;
@@ -297,8 +301,8 @@ void BindTlas(const Accel &tlas);
 
 // The software flavour (-rtsoft, rt_soft.cpp), set before the device: the calls above build BVHs
 // on the CPU from the geometries' host copies (one geometry a BLAS, no compaction) into buffers
-// shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader. Vulkan's option
-// and all WebGPU has.
+// shaders walk (trace.hlsli), voxel grids as bitmaps; a pass hands the TLAS's address to its
+// shader. Vulkan's option and all WebGPU has.
 void SetSoftTrace(bool on);
 bool SoftTrace();
 // After the slot's wait: its staging memory may be written again.
@@ -377,8 +381,8 @@ bool WaitIdle(const char *what);
 // An address as a shader's struct holds it: WebGPU's are offsets into the heap, 32 bits.
 inline rt_addr Addr(VkDeviceAddress address) { return (rt_addr)address; }
 
-// A backend that traces in software alone draws the modern view in id's lighting, things as
-// cards: the classic view is 64-bit fixed point, which WGSL lacks.
+// A backend that traces in software alone draws the modern view only: the classic view is 64-bit
+// fixed point, which WGSL lacks.
 #ifdef RT_WGPU
 constexpr bool kSoftOnly = true;
 #else

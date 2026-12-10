@@ -223,9 +223,14 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 		const int3 cell = clamp(int3(floor(object - 0.5 * n)), int3(0, 0, 0), max(size - 1, int3(0, 0, 0)));
 		if (m.volume != 0)
 		{
-			const uint at = (uint)(cell.x + size.x * (cell.y + size.y * cell.z));
-			texel = ByteAt(m.volume, at);
-			round = ByteAt(m.volume, (uint)(size.x * size.y * size.z) + at);
+			const int3 bricks = (size + 3) >> 2, b = cell >> 2;
+			const uint brick = RT_LOAD(uint, m.volume + (uint)(b.x + bricks.x * (b.y + bricks.y * b.z)) * 4u);
+			if (brick != 0)
+			{
+				const uint at = brick + (uint)((cell.x & 3) | (cell.y & 3) << 2 | (cell.z & 3) << 4);
+				texel = ByteAt(m.volume, at);
+				round = ByteAt(m.volume, at + 64u);
+			}
 		}
 	}
 	const uint translation = (t.flags / THING_TRANSLATION) & 3u;

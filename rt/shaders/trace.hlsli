@@ -20,9 +20,12 @@
 //
 // The software walks the TLAS's first TRACE_INSTANCES instances in their order, each a BVH of
 // two-box nodes: an opaque one (the world) by itself to its closest or first hit, the others
-// leaf by leaf, handing each box the ray enters and each triangle it crosses to the shader. One
-// query runs at a time: its state is static. No voxel instances yet. It reads through RT_LOAD,
-// in 32-bit integers and floats, with a fixed stack and TRACE_MAX_STEPS steps at most.
+// leaf by leaf, handing each box the ray enters and each triangle it crosses to the shader. Then
+// the BVH of the voxel instances' boxes: a ray that enters one is taken into the grid's space and
+// stepped through its bricks and cells (SoftVoxels), and the face it meets is a triangle hit of
+// that instance, its geometry the face: committed when the instance is opaque, else a candidate.
+// One query runs at a time: its state is static. It reads through RT_LOAD, in 32-bit integers
+// and floats, with a fixed stack and TRACE_MAX_STEPS steps at most.
 
 #ifndef RT_TRACE_HLSLI
 #define RT_TRACE_HLSLI
@@ -73,7 +76,8 @@ struct SoftWalk
 	float3 origin, dir, inv;
 	float tmin, tmax;	// tmax comes down to the committed hit
 	uint mask, flags;
-	uint instance;		// the one walked; TRACE_INSTANCES when done
+	uint instance;		// the one walked; TRACE_WALKED when done
+	uint voxel;		// the voxel instance of the candidate, as the TLAS numbers it
 	bool entered;
 	uint ref;		// the child to visit next; SOFT_NONE: pop one
 	uint sp;
@@ -92,16 +96,32 @@ static const float3x4 kSoftToWorld = float3x4(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0
 
 static SoftWalk g_walk;
 static uint g_walkStack[TRACE_STACK];
-static GpuBvhInstance g_traceInstances[TRACE_INSTANCES];
+static rt_addr g_traceTlas;
+// The last is the voxel things' BVH.
+static GpuBvhInstance g_traceInstances[TRACE_WALKED];
 
 // tlas: the software TLAS's records (ViewData::tlas).
 void TraceInit(rt_addr tlas)
 {
 	if (kSoftTrace)
 	{
+		g_traceTlas = tlas;
+		g_traceInstances[TRACE_INSTANCES] = RT_LOAD(GpuBvhInstance, tlas);
 		for (uint i = 0; i < TRACE_INSTANCES; i++)
-			g_traceInstances[i] = RT_LOAD(GpuBvhInstance, tlas + i * TRACE_INSTANCE_BYTES);
+			g_traceInstances[i] = RT_LOAD(GpuBvhInstance, tlas + (i + 1u) * TRACE_INSTANCE_BYTES);
 	}
+}
+
+// i: a voxel instance, as the TLAS numbers it.
+GpuVoxelInstance SoftVoxelInstance(uint i)
+{
+	return RT_LOAD(GpuVoxelInstance, g_traceTlas + (i + 1u) * TRACE_INSTANCE_BYTES);
+}
+
+// A world vector in the grid's cells; a point less the grid's corner.
+float3 SoftToGrid(GpuVoxelInstance vi, float3 p)
+{
+	return float3(vi.turn.x * p.x + vi.turn.y * p.y, vi.turn.x * p.y - vi.turn.y * p.x, p.z) / vi.turn.z;
 }
 
 float3 SoftInverse(float3 d)
@@ -135,6 +155,79 @@ bool SoftTriangle(GpuBvhTriangle tri, float3 o, float3 d, float tmin, float tmax
 	const float v = dot(d, q) * inv;
 	t = dot(tri.e2, q) * inv;
 	return u >= -SOFT_EDGE && v >= -SOFT_EDGE && u + v <= 1.0 + SOFT_EDGE && t > tmin && t < tmax;
+}
+
+// The solid of a voxel grid along a ray in the grid's space, as the triangles of its faces give
+// it: the face where the ray enters the solid or, begun inside, where it leaves it; one met at
+// tmin or before is passed. face: RT_VOXEL_FACE_*, of the solid cell.
+bool SoftVoxels(GpuVoxelInstance vi, float3 o, float3 d, float tmin, float tmax, out float t, out uint face)
+{
+	t = 0;
+	face = 0;
+	const int3 size = int3(vi.size & 1023u, (vi.size >> 10) & 1023u, vi.size >> 20);
+	const int3 bricks = (size + 3) >> 2;
+	const float3 inv = SoftInverse(d);
+	const float3 a = -o * inv, b = (float3(size) - o) * inv;
+	const float3 n = min(a, b), f = max(a, b);
+	const float tn = max(n.x, max(n.y, n.z));
+	float at = max(tn, tmin);
+	if (at > min(min(f.x, f.y), min(f.z, tmax)))
+		return false;
+	const int3 up = int3(inv.x > 0.0 ? 1 : 0, inv.y > 0.0 ? 1 : 0, inv.z > 0.0 ? 1 : 0);
+	int3 m = n.x >= n.y && n.x >= n.z ? int3(1, 0, 0) : n.y >= n.z ? int3(0, 1, 0) : int3(0, 0, 1);
+	int3 cell = clamp(int3(floor(o + d * at)), int3(0, 0, 0), size - 1);
+	// Through a side of the grid: its first or last cell on that axis, however the point rounds.
+	if (tn > tmin)
+		cell += m * ((1 - up) * (size - 1) - cell);
+	// The side of a cell the ray comes in by: the axis and, going up it, the lower face.
+	uint side = (uint)dot(m, int3(0, 2, 4) + up);
+
+	int3 brick = int3(-1, -1, -1);
+	uint2 bits = uint2(0, 0);
+	bool inside = false;
+	for (uint i = 0; i < TRACE_VOXEL_STEPS; i++)
+	{
+		const int3 bc = cell >> 2;
+		if (any(bc != brick))
+		{
+			brick = bc;
+			bits = RT_LOAD(uint2, vi.bricks + (uint)(bc.x + bricks.x * (bc.y + bricks.y * bc.z)) * TRACE_BRICK_BYTES);
+		}
+		const uint bit = (uint)((cell.x & 3) | (cell.y & 3) << 2 | (cell.z & 3) << 4);
+		const bool solid = ((((bit & 32u) != 0 ? bits.y : bits.x) >> (bit & 31u)) & 1u) != 0;
+		if (solid != inside)
+		{
+			if (at > tmin)
+			{
+				t = at;
+				face = inside ? side ^ 1u : side;
+				return true;
+			}
+			inside = solid;
+		}
+		// On through the nearest far side of the cell, or of the whole brick when it is empty.
+		const bool skip = !inside && bits.x == 0 && bits.y == 0;
+		const int3 lo = skip ? brick * 4 : cell, hi = skip ? brick * 4 + 3 : cell;
+		const int3 next = lo - 1 + up * (hi - lo + 2);
+		const float3 tt = (float3(next + 1 - up) - o) * inv;
+		m = tt.x <= tt.y && tt.x <= tt.z ? int3(1, 0, 0) : tt.y <= tt.z ? int3(0, 1, 0) : int3(0, 0, 1);
+		at = max(at, dot(float3(m), tt));
+		if (at >= tmax)
+			return false;
+		if (skip)
+			cell = clamp(int3(floor(o + d * at)), lo, hi);
+		cell += m * (next - cell);
+		side = (uint)dot(m, int3(0, 2, 4) + up);
+		if (any(cell < 0) || any(cell >= size))
+		{
+			// Off the grid; out of a solid that reaches its side.
+			t = at;
+			face = side ^ 1u;
+			return inside && at > tmin;
+		}
+	}
+	RT_CHECK(false, RT_ERR_LOOP, TRACE_VOXEL_STEPS, vi.size);
+	return false;
 }
 
 // An opaque BLAS of triangles: the closest hit below tmax, which comes down to it, or with any
@@ -217,27 +310,34 @@ void SoftBegin(uint flags, uint mask, RayDesc ray)
 
 void SoftAbort()
 {
-	g_walk.instance = TRACE_INSTANCES;
+	g_walk.instance = TRACE_WALKED;
+}
+
+// The candidate's instance, as the TLAS numbers it.
+uint SoftInstance()
+{
+	return g_walk.instance < TRACE_INSTANCES ? g_walk.instance : g_walk.voxel;
 }
 
 void SoftCommit(uint kind, float t)
 {
 	g_walk.committed = kind;
 	g_walk.committedPrim = g_walk.candidatePrim;
-	g_walk.committedInstance = g_walk.instance;
+	g_walk.committedInstance = SoftInstance();
 	g_walk.committedT = t;
 	g_walk.tmax = t;
 	if ((g_walk.flags & (uint)RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH) != 0)
-		g_walk.instance = TRACE_INSTANCES;
+		g_walk.instance = TRACE_WALKED;
 }
 
 // On to the next candidate: a box the ray enters or a triangle it crosses, of an instance that is
-// not opaque. Opaque instances are traced whole as the walk reaches them.
+// not opaque, or the face it meets of a voxel instance that is not. Opaque instances are traced
+// whole as the walk reaches them, opaque voxel instances as it enters their boxes.
 bool SoftProceed()
 {
 	for (; g_walk.steps < TRACE_MAX_STEPS; g_walk.steps++)
 	{
-		if (g_walk.instance >= TRACE_INSTANCES)
+		if (g_walk.instance >= TRACE_WALKED)
 			return false;
 		const GpuBvhInstance blas = g_traceInstances[g_walk.instance];
 		if (!g_walk.entered)
@@ -274,6 +374,31 @@ bool SoftProceed()
 					g_walk.candidatePrim = box.prim;
 					g_walk.steps++;
 					return true;
+				}
+			}
+			else if (blas.kind == TRACE_KIND_VOXELS)
+			{
+				const GpuBvhBox box = RT_LOAD(GpuBvhBox, blas.prims + at * TRACE_BOX_BYTES);
+				if ((box.pad & g_walk.mask) != 0
+					&& SoftSlab(box.lo, box.hi, g_walk.origin, g_walk.inv, g_walk.tmin, g_walk.tmax) >= 0.0)
+				{
+					const GpuVoxelInstance vi = SoftVoxelInstance(box.prim);
+					float t;
+					uint face;
+					if (SoftVoxels(vi, SoftToGrid(vi, g_walk.origin - vi.origin), SoftToGrid(vi, g_walk.dir), g_walk.tmin,
+						g_walk.tmax, t, face))
+					{
+						g_walk.voxel = box.prim;
+						g_walk.candidateBox = false;
+						g_walk.candidatePrim = face;
+						g_walk.candidateT = t;
+						if (vi.opaque == 0 && (g_walk.flags & (uint)RAY_FLAG_FORCE_OPAQUE) == 0)
+						{
+							g_walk.steps++;
+							return true;
+						}
+						SoftCommit(SOFT_HIT_TRIANGLE, t);
+					}
 				}
 			}
 			else
@@ -330,8 +455,46 @@ bool SoftProceed()
 			g_walk.ref = left ? n.left : right ? n.right : SOFT_NONE;
 	}
 	RT_CHECK(false, RT_ERR_LOOP, g_walk.steps, TRACE_MAX_STEPS);
-	g_walk.instance = TRACE_INSTANCES;
+	g_walk.instance = TRACE_WALKED;
 	return false;
+}
+
+// What a hit reports as the hardware does: of a voxel instance its custom index, the face as the
+// geometry and the ray in the grid's space; the other instances lie in the world's.
+uint SoftInstanceId(uint i)
+{
+	if (!kSoftTrace || i < RT_VOXEL_INSTANCE_BASE)
+		return 0;
+	return SoftVoxelInstance(i).customIndex;
+}
+
+uint SoftHitGeometry()
+{
+	return g_walk.committedInstance >= RT_VOXEL_INSTANCE_BASE ? g_walk.committedPrim : 0u;
+}
+
+float3 SoftObjectOrigin()
+{
+	if (!kSoftTrace || g_walk.committedInstance < RT_VOXEL_INSTANCE_BASE)
+		return g_walk.origin;
+	const GpuVoxelInstance vi = SoftVoxelInstance(g_walk.committedInstance);
+	return SoftToGrid(vi, g_walk.origin - vi.origin);
+}
+
+float3 SoftObjectDirection()
+{
+	if (!kSoftTrace || g_walk.committedInstance < RT_VOXEL_INSTANCE_BASE)
+		return g_walk.dir;
+	return SoftToGrid(SoftVoxelInstance(g_walk.committedInstance), g_walk.dir);
+}
+
+float3x4 SoftToWorld()
+{
+	if (!kSoftTrace || g_walk.committedInstance < RT_VOXEL_INSTANCE_BASE)
+		return kSoftToWorld;
+	const GpuVoxelInstance vi = SoftVoxelInstance(g_walk.committedInstance);
+	const float c = vi.turn.x * vi.turn.z, s = vi.turn.y * vi.turn.z;
+	return float3x4(c, -s, 0, vi.origin.x, s, c, 0, vi.origin.y, 0, 0, vi.turn.z, vi.origin.z);
 }
 
 #endif
@@ -367,8 +530,8 @@ bool SoftProceed()
 #define TRACE_PROCEED(q)		SoftProceed()
 #define TRACE_ABORT(q)			SoftAbort()
 #define TRACE_CANDIDATE_BOX(q)		g_walk.candidateBox
-#define TRACE_CANDIDATE_INSTANCE(q)	g_walk.instance
-#define TRACE_CANDIDATE_ID(q)		g_traceInstances[g_walk.instance].customIndex
+#define TRACE_CANDIDATE_INSTANCE(q)	SoftInstance()
+#define TRACE_CANDIDATE_ID(q)		SoftInstanceId(SoftInstance())
 #define TRACE_CANDIDATE_PRIMITIVE(q)	g_walk.candidatePrim
 #define TRACE_CANDIDATE_T(q)		g_walk.candidateT
 #define TRACE_COMMIT_TRIANGLE(q)	SoftCommit(SOFT_HIT_TRIANGLE, g_walk.candidateT)
@@ -377,12 +540,12 @@ bool SoftProceed()
 #define TRACE_HIT_TRIANGLE(q)		(g_walk.committed == SOFT_HIT_TRIANGLE)
 #define TRACE_HIT_T(q)			g_walk.committedT
 #define TRACE_HIT_INSTANCE(q)		g_walk.committedInstance
-#define TRACE_HIT_ID(q)			g_traceInstances[g_walk.committedInstance].customIndex
-#define TRACE_HIT_GEOMETRY(q)		0u
+#define TRACE_HIT_ID(q)			SoftInstanceId(g_walk.committedInstance)
+#define TRACE_HIT_GEOMETRY(q)		SoftHitGeometry()
 #define TRACE_HIT_PRIMITIVE(q)		g_walk.committedPrim
-#define TRACE_HIT_OBJECT_ORIGIN(q)	g_walk.origin
-#define TRACE_HIT_OBJECT_DIRECTION(q)	g_walk.dir
-#define TRACE_HIT_TO_WORLD(q)		kSoftToWorld
+#define TRACE_HIT_OBJECT_ORIGIN(q)	SoftObjectOrigin()
+#define TRACE_HIT_OBJECT_DIRECTION(q)	SoftObjectDirection()
+#define TRACE_HIT_TO_WORLD(q)		SoftToWorld()
 
 #else
 
@@ -395,8 +558,8 @@ bool SoftProceed()
 #define TRACE_PROCEED(q)		(kSoftTrace ? SoftProceed() : q.Proceed())
 #define TRACE_ABORT(q)			if (kSoftTrace) SoftAbort(); else q.Abort()
 #define TRACE_CANDIDATE_BOX(q)		(kSoftTrace ? g_walk.candidateBox : q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
-#define TRACE_CANDIDATE_INSTANCE(q)	(kSoftTrace ? g_walk.instance : q.CandidateInstanceIndex())
-#define TRACE_CANDIDATE_ID(q)		(kSoftTrace ? 0u : q.CandidateInstanceID())
+#define TRACE_CANDIDATE_INSTANCE(q)	(kSoftTrace ? SoftInstance() : q.CandidateInstanceIndex())
+#define TRACE_CANDIDATE_ID(q)		(kSoftTrace ? SoftInstanceId(SoftInstance()) : q.CandidateInstanceID())
 #define TRACE_CANDIDATE_PRIMITIVE(q)	(kSoftTrace ? g_walk.candidatePrim : q.CandidatePrimitiveIndex())
 #define TRACE_CANDIDATE_T(q)		(kSoftTrace ? g_walk.candidateT : q.CandidateTriangleRayT())
 #define TRACE_COMMIT_TRIANGLE(q) \
@@ -407,12 +570,12 @@ bool SoftProceed()
 	(kSoftTrace ? g_walk.committed == SOFT_HIT_TRIANGLE : q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
 #define TRACE_HIT_T(q)			(kSoftTrace ? g_walk.committedT : q.CommittedRayT())
 #define TRACE_HIT_INSTANCE(q)		(kSoftTrace ? g_walk.committedInstance : q.CommittedInstanceIndex())
-#define TRACE_HIT_ID(q)			(kSoftTrace ? 0u : q.CommittedInstanceID())
-#define TRACE_HIT_GEOMETRY(q)		(kSoftTrace ? 0u : q.CommittedGeometryIndex())
+#define TRACE_HIT_ID(q)			(kSoftTrace ? SoftInstanceId(g_walk.committedInstance) : q.CommittedInstanceID())
+#define TRACE_HIT_GEOMETRY(q)		(kSoftTrace ? SoftHitGeometry() : q.CommittedGeometryIndex())
 #define TRACE_HIT_PRIMITIVE(q)		(kSoftTrace ? g_walk.committedPrim : q.CommittedPrimitiveIndex())
-#define TRACE_HIT_OBJECT_ORIGIN(q)	(kSoftTrace ? g_walk.origin : q.CommittedObjectRayOrigin())
-#define TRACE_HIT_OBJECT_DIRECTION(q)	(kSoftTrace ? g_walk.dir : q.CommittedObjectRayDirection())
-#define TRACE_HIT_TO_WORLD(q)		(kSoftTrace ? kSoftToWorld : q.CommittedObjectToWorld3x4())
+#define TRACE_HIT_OBJECT_ORIGIN(q)	(kSoftTrace ? SoftObjectOrigin() : q.CommittedObjectRayOrigin())
+#define TRACE_HIT_OBJECT_DIRECTION(q)	(kSoftTrace ? SoftObjectDirection() : q.CommittedObjectRayDirection())
+#define TRACE_HIT_TO_WORLD(q)		(kSoftTrace ? SoftToWorld() : q.CommittedObjectToWorld3x4())
 
 #endif
 

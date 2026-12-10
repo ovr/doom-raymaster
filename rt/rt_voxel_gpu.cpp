@@ -5,6 +5,7 @@
 // The voxel models on the GPU (rt_voxel.h): a level's models are meshed on the CPU, built in
 // batches as BLASes with a geometry per face direction, compacted, and their colour volumes
 // uploaded; models of other levels are freed. A frame the level did not list builds on demand.
+// With SoftTrace a model has no mesh: its BLAS is a voxel grid of its solid cells (rt_soft.cpp).
 
 #include "rt_voxel.h"
 #include "rt_diag.h"
@@ -22,6 +23,7 @@ namespace {
 constexpr VkBufferUsageFlags kBuildInput = VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
 constexpr uint32_t kBatchModels = 256;
 constexpr VkDeviceSize kBatchBytes = 256ull << 20;	// a batch's uncompacted BLASes and scratch
+constexpr VkDeviceSize kGridBatchBytes = 32ull << 20;
 
 struct GpuModel
 {
@@ -68,9 +70,9 @@ void FreeModel(int32_t id)
 bool Prepare()
 {
 	const int32_t count = VoxelModelCount();
-	if ((int32_t)G.models.size() == count && G.queries)
+	if ((int32_t)G.models.size() == count && G.table)
 		return true;
-	if (!G.queries && !CreateAccelSizeQueries(G.queries, kBatchModels))
+	if (!SoftTrace() && !G.queries && !CreateAccelSizeQueries(G.queries, kBatchModels))
 		return false;
 	G.models.resize(count);
 	DestroyBuffer(G.table);
@@ -258,24 +260,99 @@ bool BuildBatch(Pending *batch, uint32_t count)
 	return ok;
 }
 
+// SoftTrace: each model's volume and the grid of its solid, in batches of kGridBatchBytes of volumes.
+bool BuildGrids(std::vector<Pending> &pending)
+{
+	bool all = true;
+	for (size_t first = 0, last; first < pending.size(); first = last)
+	{
+		VkDeviceSize bytes = 0;
+		for (last = first; last < pending.size()
+			&& (last == first || bytes + pending[last].mesh.volume.size() <= kGridBatchBytes); last++)
+		{
+			pending[last].volumeOffset = bytes;
+			bytes = Align(bytes + pending[last].mesh.volume.size(), 16);
+		}
+		Buffer staging;
+		bool ok = CreateBuffer(staging, std::max<VkDeviceSize>(bytes, 16), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging,
+			"staging");
+		for (size_t i = first; ok && i < last; i++)
+		{
+			Pending &p = pending[i];
+			GpuModel &m = G.models[p.id];
+			const VoxelModel &model = VoxelModelAt(p.id);
+			memcpy(staging.mapped + p.volumeOffset, p.mesh.volume.data(), p.mesh.volume.size());
+			AccelGeometry &g = p.geometries[0];
+			g = AccelGeometry();
+			g.kind = AccelKind::Voxels;
+			g.host = p.mesh.solid.data();
+			g.cells[0] = (uint32_t)model.sx;
+			g.cells[1] = (uint32_t)model.sy;
+			g.cells[2] = (uint32_t)model.sz;
+			g.count = 1;
+			p.sizes = AccelBuildSizes(g, 0);
+			ok = CreateBuffer(m.volume, Align(p.mesh.volume.size(), 4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+					| VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, "voxel.volume")
+				&& CreateAccel(m.blas, AccelKind::Voxels, p.sizes.size, "voxel.grid");
+		}
+		if (ok)
+			FlushBuffer(staging);
+		Cmd cmd = ok ? BeginOneShot() : nullptr;
+		ok = cmd != nullptr;
+		if (ok)
+		{
+			PassScope pass(cmd, "voxel.build");
+			for (size_t i = first; i < last; i++)
+			{
+				Pending &p = pending[i];
+				GpuModel &m = G.models[p.id];
+				CopyBuffer(cmd, staging, p.volumeOffset, m.volume, 0, Align(p.mesh.volume.size(), 4));
+				BuildAccel(cmd, m.blas, p.geometries[0], 0, false, staging, 0);
+			}
+			GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT);
+			pass.End();
+			ok = EndOneShot(cmd);
+		}
+		for (size_t i = first; i < last; i++)
+		{
+			GpuModel &m = G.models[pending[i].id];
+			if (!ok)
+			{
+				FreeModel(pending[i].id);
+				m.failed = true;
+				continue;
+			}
+			const VoxelModel &model = VoxelModelAt(pending[i].id);
+			m.blasBytes = pending[i].sizes.size;
+			m.triangles = 0;
+			GpuVoxelModel entry = {};
+			entry.volume = Addr(m.volume.address);
+			entry.sx = (uint)model.sx;
+			entry.sy = (uint)model.sy;
+			entry.sz = (uint)model.sz;
+			WriteEntries(pending[i].id, entry);
+		}
+		DestroyBuffer(staging);
+		all &= ok;
+	}
+	return all;
+}
+
 // Meshes the models on every core, then builds them in batches that fit kBatchBytes.
 bool Build(const std::vector<int32_t> &ids)
 {
 	std::vector<Pending> pending(ids.size());
 	std::atomic<size_t> next{ 0 };
-	auto work = [&]() {
+	VoxelRunThreads([&]() {
 		for (size_t i; (i = next++) < ids.size();)
 		{
 			pending[i].id = ids[i];
-			VoxelMeshModel(VoxelModelAt(ids[i]), pending[i].mesh);
+			VoxelMeshModel(VoxelModelAt(ids[i]), pending[i].mesh, SoftTrace());
 		}
-	};
-	std::vector<std::thread> threads;
-	const unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-	for (unsigned i = 0; i < std::min<size_t>(n, ids.size()); i++)
-		threads.emplace_back(work);
-	for (std::thread &t : threads)
-		t.join();
+	}, ids.size());
+	if (SoftTrace())
+		return BuildGrids(pending);
 
 	// The index buffer first: Metal sizes a build without one as unindexed, with less scratch.
 	uint32_t quads = 0;
@@ -323,7 +400,7 @@ void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level
 	bool freeing = false;
 	for (size_t id = 0; id < G.models.size(); id++)
 		freeing |= G.models[id].blas && !G.needed[id];
-	if (freeing && WaitIdle("freeing voxel models"))
+	if (freeing && WaitBeforeFree("freeing voxel models"))
 		for (size_t id = 0; id < G.models.size(); id++)
 			if (G.models[id].blas && !G.needed[id])
 				FreeModel((int32_t)id);
@@ -345,10 +422,15 @@ void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level
 			volumes += m.volume.size;
 		}
 	const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-	printf("RT voxels: %s: %u models for %d frames (%zu built), %llu triangles, BLAS %.1f MB, volumes %.1f MB, %.0f ms%s\n",
-		level, models, count, build.size(), (unsigned long long)triangles, blas / 1048576.0, volumes / 1048576.0, ms,
-		ok ? "" : "; a build failed");
+	if (SoftTrace())
+		printf("RT voxels: %s: %u models for %d frames (%zu built), grids %.2f MB, volumes %.1f MB, %.0f ms%s\n", level,
+			models, count, build.size(), blas / 1048576.0, volumes / 1048576.0, ms, ok ? "" : "; a build failed");
+	else
+		printf("RT voxels: %s: %u models for %d frames (%zu built), %llu triangles, BLAS %.1f MB, volumes %.1f MB, %.0f ms%s\n",
+			level, models, count, build.size(), (unsigned long long)triangles, blas / 1048576.0, volumes / 1048576.0, ms,
+			ok ? "" : "; a build failed");
 	fflush(stdout);
+	HeapReport("voxels");
 }
 
 const Accel *VoxelBlas(int32_t frame, int32_t &model)
@@ -377,8 +459,7 @@ void VoxelSetShown(bool shown)
 
 bool VoxelShown()
 {
-	// The software walk has no voxel instances yet: things stay cards.
-	return G.shown && !SoftTrace();
+	return G.shown;
 }
 
 void VoxelGpuDestroy()

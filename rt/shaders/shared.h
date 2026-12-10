@@ -254,8 +254,7 @@ struct GpuSpriteLump
 };
 
 // A voxel model (rt_voxel_gpu.cpp). Its BLAS has one opaque geometry per face direction, the
-// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner. The volume
-// holds sx x sy x sz PLAYPAL indices, x fastest: the cell behind a hit gives its colour.
+// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner.
 #define RT_VOXEL_FACE_POS_X	0
 #define RT_VOXEL_FACE_NEG_X	1
 #define RT_VOXEL_FACE_POS_Y	2
@@ -265,7 +264,9 @@ struct GpuSpriteLump
 
 struct GpuVoxelModel
 {
-	rt_addr volume;	// 0: not built
+	// A word per brick of 4x4x4 cells, x fastest: the offset of its 64 PLAYPAL indices and 64
+	// smoothed normals (x | y << 2 | z << 4), 0 for a brick off the surface. 0: not built.
+	rt_addr volume;
 	uint sx, sy, sz;
 	uint pad;
 };

@@ -657,8 +657,8 @@ int RT_Init(void *window, int flags)
 
 	DevicePrintInfo(!RayTracing() ? "no 3D" : !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
 	if (SoftTrace() && s.modern)
-		printf("RT_Init: %s: the view traces in software, BVHs built on the CPU; things are cards, "
-			"voxel models are not traced yet\n", kSoftOnly ? "WebGPU" : "-rtsoft");
+		printf("RT_Init: %s: the view traces in software, BVHs and voxel grids built on the CPU\n",
+			kSoftOnly ? "WebGPU" : "-rtsoft");
 	fflush(stdout);
 	return 1;
 }
@@ -874,14 +874,14 @@ void RT_LoadSprites(const rt_sprites_t *sprites)
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
-		if (s.modern && !kSoftOnly)
+		if (s.modern)
 			VoxelLoadSprites(*sprites);
 	}
 }
 
 void RT_SetLevelFrames(const int32_t *frames, int32_t count)
 {
-	if (s.ready && !s.failed && s.modern && !SoftTrace())
+	if (s.ready && !s.failed && s.modern)
 		VoxelSetLevelFrames(frames, count, WorldMapName());
 }
 
