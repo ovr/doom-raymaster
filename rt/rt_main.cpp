@@ -92,18 +92,18 @@ double Ms(std::chrono::steady_clock::time_point since)
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
 }
 
-bool CreateTarget(Image &img, VkExtent2D extent, const char *name)
+bool CreateTarget(Image &img, VkExtent2D extent, VkImageUsageFlags shown, const char *name)
 {
 	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, extent,
-			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, name)
+			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | shown, name)
 		&& BindImage(img) && BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
 }
 
 bool CreateResources()
 {
 	if (!s.upload.Create(kUploadBytesPerFrame)
-		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, "screen")
-		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, "canvas")))
+		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, kImageShown, "screen")
+		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, 0, "canvas")))
 		return false;
 
 	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
@@ -206,6 +206,7 @@ void RecordPalettePass(Cmd cmd, const Image &target, const PalettePush &push)
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	BindPipeline(cmd, s.palettePipeline);
+	BindTarget(cmd, target);
 	Push(cmd, push);
 	Dispatch(cmd, (push.canvasWidth + 7) / 8, RT_SCREEN_HEIGHT / 8, 1);
 	ImageBarrier(cmd, target,
@@ -224,9 +225,9 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 	s.renderSize = layout.size;
 
 	PalettePush pp = {};
-	pp.screen = screenAddress;
-	pp.palette = paletteAddress;
-	pp.mask = maskAddress;
+	pp.screen = (rt_addr)screenAddress;
+	pp.palette = (rt_addr)paletteAddress;
+	pp.mask = (rt_addr)maskAddress;
 
 	if (!RayTracing())
 	{
@@ -267,8 +268,8 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 		if (view.indices)
 			FaultRecord(cmd, WorldTic());
 		StatsMark(cmd, s.frame, "world");
-		pp.view = view.indices;
-		pp.mask = view.mask;
+		pp.view = (rt_addr)view.indices;
+		pp.mask = (rt_addr)view.mask;
 		pp.dstImage = s.screen.imageSlot;
 		pp.viewX = view.x;
 		pp.viewY = view.y;
@@ -544,6 +545,8 @@ int RT_LoadBackend(void)
 {
 #ifdef RT_METAL
 	return LoadBackend() ? 2 : 0;
+#elif defined(RT_WGPU)
+	return LoadBackend() ? 3 : 0;
 #else
 	return LoadBackend() ? 1 : 0;
 #endif

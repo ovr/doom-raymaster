@@ -346,6 +346,12 @@ static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
 	}
 	break;
       case SDL_EVENT_WINDOW_EXPOSED:
+#ifdef __EMSCRIPTEN__
+	// A page's events come from JavaScript, where rt's waits can't suspend the wasm; the
+	// canvas keeps its picture anyway.
+	if (win_rt)
+	    break;
+#endif
 	I_Present ();
 	break;
       default:
@@ -773,6 +779,7 @@ static void I_CreateWindow (int backend)
 	flags |= SDL_WINDOW_VULKAN;
     else if (backend == 2)
 	flags |= SDL_WINDOW_METAL;
+    // WebGPU (3) makes its surface from the plain window, or the page's canvas.
 #ifdef __EMSCRIPTEN__
     // SDL's renderer is WebGL on a page (node has the dummy driver). Asked for later, SDL makes
     // the window again, and the canvas, which it can't destroy, is left with no size.
@@ -901,6 +908,11 @@ static void I_InitRenderer (void)
 	    I_Error ("I_InitGraphics: -rtnrdtest needs the rt renderer with ray tracing");
 	if (win_rt)
 	    return;
+#ifdef __EMSCRIPTEN__
+	// The canvas is WebGPU's from the moment rt asked for its surface: no WebGL after that.
+	I_Error ("I_InitGraphics: the rt renderer failed after it took the canvas; start with "
+		 "-renderer sw");
+#endif
 	// A Vulkan or Metal window may not take SDL's renderer: a plain one instead.
 	SDL_DestroyWindow (win_window);
     }

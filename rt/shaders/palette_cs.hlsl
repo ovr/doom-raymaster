@@ -8,16 +8,16 @@
 
 #include "common.hlsli"
 
-[[vk::push_constant]] PalettePush pc;
+RT_PUSH(PalettePush);
 
-uint ByteAt(uint64_t base, uint i)
+uint ByteAt(rt_addr base, uint i)
 {
-	return (vk::RawBufferLoad<uint>(base + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
+	return (RT_READ(uint, base + (i & ~3u)) >> ((i & 3u) * 8u)) & 0xffu;
 }
 
 float4 Color(uint index)
 {
-	uint rgb = vk::RawBufferLoad<uint>(pc.palette + index * 4u);
+	uint rgb = RT_READ(uint, pc.palette + index * 4u);
 	return float4((rgb >> 16) & 0xffu, (rgb >> 8) & 0xffu, rgb & 0xffu, 255u) / 255.0;
 }
 
@@ -38,7 +38,7 @@ void main(uint3 id : SV_DispatchThreadID)
 			if (pc.view == 0)
 				covered = false;
 			else if ((uint)x - pc.viewX < pc.viewW && id.y - pc.viewY < pc.viewH)
-				index = vk::RawBufferLoad<uint>(pc.view + i * 4u) & 0xffu;
+				index = RT_READ(uint, pc.view + i * 4u) & 0xffu;
 		}
 		if (covered)
 			color = Color(index);
@@ -46,8 +46,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	else if (pc.sides == RT_SIDES_FLAT || (pc.sides == RT_SIDES_STATUSBAR && id.y >= RT_STATUSBAR_Y))
 	{
 		// R_FillBackScreen's tiling from the screen's corner, continued past its edges.
-		const float index = g_textures[pc.flatTexture].Load(int3(x & 63, id.y & 63, 0)).r * 255.0 + 0.5;
+		const float index = TextureLoad(pc.flatTexture, int2(x & 63, id.y & 63)).r * 255.0 + 0.5;
 		color = Color((uint)index);
 	}
-	g_images[pc.dstImage][id.xy] = color;
+	ImageStore(pc.dstImage, int2(id.xy), color);
 }

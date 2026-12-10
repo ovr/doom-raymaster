@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// Inside the renderer: the GPU layer every pass records through. Two backends implement it,
-// chosen at build time: Vulkan (rt_vk.h) and Metal 4 (rt_mtl.h, RT_METAL). The layer speaks
-// Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access flags, image layouts): plain
-// types from vulkan_core.h, which the Metal backend translates.
+// Inside the renderer: the GPU layer every pass records through. Three backends implement it,
+// chosen at build time: Vulkan (rt_vk.h), Metal 4 (rt_mtl.h, RT_METAL) and WebGPU (rt_wgpu.h,
+// RT_WGPU). The layer speaks Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access
+// flags, image layouts): plain types from vulkan_core.h, which the other backends translate.
 //
 // Every pipeline shares one layout: set 0 is the bindless set (shaders/common.hlsli) and a
 // 128-byte push constant block visible to all stages carries buffer addresses and slots.
 
 #pragma once
 
-#ifdef RT_METAL
+// RT_HANDLES: a backend whose buffers, images and commands are its own objects, not Vulkan's.
+#if defined(RT_METAL) || defined(RT_WGPU)
+#define RT_HANDLES
+#endif
+
+#ifdef RT_HANDLES
 #include <vulkan/vulkan_core.h>
 #else
 // VMA takes its function pointers from volk (vmaImportVulkanFunctionsFromVolk).
@@ -46,6 +51,13 @@ struct MetalTimestamps;
 using Cmd = MetalCmd *;
 using Pipeline = MetalPipeline *;
 using TimestampPool = MetalTimestamps *;
+#elif defined(RT_WGPU)
+struct WgpuCmd;
+struct WgpuPipeline;
+struct WgpuTimestamps;
+using Cmd = WgpuCmd *;
+using Pipeline = WgpuPipeline *;
+using TimestampPool = WgpuTimestamps *;
 #else
 using Cmd = VkCommandBuffer;
 using Pipeline = VkPipeline;
@@ -54,8 +66,8 @@ using TimestampPool = VkQueryPool;
 
 struct Buffer
 {
-#ifdef RT_METAL
-	void *handle = nullptr;		// MTL::Buffer, retained
+#ifdef RT_HANDLES
+	void *handle = nullptr;		// MTL::Buffer, retained; WebGPU: its WgpuBuffer
 #else
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation allocation = nullptr;
@@ -68,8 +80,8 @@ struct Buffer
 
 struct Image
 {
-#ifdef RT_METAL
-	void *handle = nullptr;		// MTL::Texture, retained
+#ifdef RT_HANDLES
+	void *handle = nullptr;		// MTL::Texture, retained; WebGPU: its WgpuImage
 #else
 	VkImage image = VK_NULL_HANDLE;
 	VkImageView view = VK_NULL_HANDLE;
@@ -85,7 +97,7 @@ struct Image
 // An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances.
 struct Accel
 {
-#ifdef RT_METAL
+#ifdef RT_HANDLES
 	void *handle = nullptr;		// MTL::AccelerationStructure, retained
 #else
 	Buffer storage;
@@ -96,6 +108,14 @@ struct Accel
 };
 
 enum class Memory { Gpu, Upload, Readback };
+
+// CreateImage usage: the image present draws. On WebGPU it alone is a real texture, which a
+// dispatch writes as BindTarget's; every other image is texels in the heap. Nothing elsewhere.
+#ifdef RT_WGPU
+constexpr VkImageUsageFlags kImageShown = 0x40000000;
+#else
+constexpr VkImageUsageFlags kImageShown = 0;
+#endif
 
 // The debugging options of RT_Init (rt_api.h).
 struct DebugOptions
@@ -159,6 +179,12 @@ template<typename T> void Push(Cmd cmd, const T &constants)
 }
 // The push constants stay set across a pipeline change: shade_cs reads trace_cs's.
 void BindPipeline(Cmd cmd, Pipeline pipeline);
+// The kImageShown image the dispatches that follow write, as slot RT_IMAGE_TARGET (WebGPU).
+#ifdef RT_WGPU
+void BindTarget(Cmd cmd, const Image &image);
+#else
+inline void BindTarget(Cmd, const Image &) {}
+#endif
 void Dispatch(Cmd cmd, uint32_t x, uint32_t y, uint32_t z);
 
 void ImageBarrier(Cmd cmd, const Image &image,
@@ -232,7 +258,7 @@ inline void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry &geometry, uint32
 }
 // Compaction of BLASes built with kAccelAllowCompaction: their compacted sizes are written into
 // the queries, read once the one-shot is done, and each is copied into one of that size.
-#ifdef RT_METAL
+#ifdef RT_HANDLES
 using AccelSizeQueries = Buffer *;
 #else
 using AccelSizeQueries = VkQueryPool;

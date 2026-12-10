@@ -5,11 +5,32 @@
 # Only the headers and dxc come from the SDK (VULKAN_SDK: on a Mac its macOS folder): SDL loads the
 # Vulkan loader at run time, nothing links it. Metal takes the headers too (the layer speaks
 # Vulkan's vocabulary) and the SDK's spirv-cross, which turns the SPIR-V into MSL.
-find_package(Vulkan COMPONENTS dxc)
-if(NOT Vulkan_FOUND OR NOT Vulkan_dxc_EXECUTABLE)
-	message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK with dxc: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
+if(EMSCRIPTEN)
+	# The toolchain searches its sysroot only: the host's SDK by its path, for the headers (the
+	# layer's vocabulary) and dxc.
+	find_path(Vulkan_INCLUDE_DIRS vulkan/vulkan_core.h HINTS ENV VULKAN_SDK PATH_SUFFIXES Include include
+		NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+	find_program(Vulkan_dxc_EXECUTABLE dxc HINTS ENV VULKAN_SDK PATH_SUFFIXES Bin bin
+		NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH)
+	if(NOT Vulkan_INCLUDE_DIRS OR NOT Vulkan_dxc_EXECUTABLE)
+		message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK's headers and dxc: set VULKAN_SDK")
+	endif()
+else()
+	find_package(Vulkan COMPONENTS dxc)
+	if(NOT Vulkan_FOUND OR NOT Vulkan_dxc_EXECUTABLE)
+		message(FATAL_ERROR "DOOM_RT needs the Vulkan SDK with dxc: set VULKAN_SDK, or configure with -DDOOM_RT=OFF")
+	endif()
 endif()
 set(DXC_EXECUTABLE ${Vulkan_dxc_EXECUTABLE})
+if(DOOM_RT_WGPU)
+	# Tint turns the SPIR-V into WGSL. Dawn's releases ship it (bin/tint); its install does not.
+	file(GLOB tint_dirs C:/dawn/*/bin $ENV{DAWN_DIR}/bin)
+	find_program(RT_TINT tint HINTS ${tint_dirs} NO_CMAKE_FIND_ROOT_PATH
+		DOC "Tint, Dawn's shader compiler: SPIR-V to WGSL for DOOM_RT_WGPU")
+	if(NOT RT_TINT)
+		message(FATAL_ERROR "DOOM_RT_WGPU needs tint (a Dawn release's bin/tint): set RT_TINT")
+	endif()
+endif()
 if(DOOM_RT_METAL)
 	get_filename_component(dxc_dir ${DXC_EXECUTABLE} DIRECTORY)
 	find_program(SPIRV_CROSS_EXECUTABLE spirv-cross HINTS ${dxc_dir} NO_DEFAULT_PATH)
@@ -48,7 +69,22 @@ add_library(doom_rt STATIC
 target_compile_features(doom_rt PRIVATE cxx_std_20)
 target_include_directories(doom_rt PRIVATE ${Vulkan_INCLUDE_DIRS} ${THIRD_PARTY}/stb ${RT_SHADER_OUT})
 
-if(DOOM_RT_METAL)
+if(DOOM_RT_WGPU)
+	target_sources(doom_rt PRIVATE rt_wgpu.h rt_wgpu.cpp rt_frame_wgpu.cpp rt_diag_wgpu.cpp)
+	target_compile_definitions(doom_rt PRIVATE RT_WGPU)
+	if(EMSCRIPTEN)
+		# emdawnwebgpu: webgpu.h over the browser's WebGPU. Emscripten's own port by default; a
+		# Dawn release's emdawnwebgpu.port.py takes its place for that release's webgpu.h.
+		set(RT_EMDAWNWEBGPU emdawnwebgpu CACHE STRING "The emdawnwebgpu port: Emscripten's, or a path to emdawnwebgpu.port.py")
+		target_compile_options(doom_rt PRIVATE --use-port=${RT_EMDAWNWEBGPU})
+		target_link_options(doom_rt INTERFACE --use-port=${RT_EMDAWNWEBGPU})
+	else()
+		# Dawn (cmake --install of its build, or a release): -DCMAKE_PREFIX_PATH=<its folder>.
+		find_package(Threads REQUIRED)
+		find_package(Dawn REQUIRED GLOBAL)	# the root copies its DLL beside the exe
+		target_link_libraries(doom_rt PRIVATE dawn::webgpu_dawn)
+	endif()
+elseif(DOOM_RT_METAL)
 	# metal-cpp: Apple's C++ headers for Metal (Apache 2.0), vendored as Apple ships them.
 	target_sources(doom_rt PRIVATE rt_mtl.h rt_metal.cpp rt_frame_mtl.cpp rt_diag_mtl.cpp)
 	target_include_directories(doom_rt PRIVATE ${THIRD_PARTY}/metal-cpp)
@@ -89,9 +125,36 @@ file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
 # With DOOM_RT_METAL g_<name> is MSL instead: dxc with RT_METAL, then spirv-cross, compiled by
 # Metal when the renderer starts. Every shader keeps all of set 0 (-fspv-preserve-bindings, forced
 # active), so each argument buffer is the same struct; the first line names the group size.
+# With DOOM_RT_WGPU g_<name> is WGSL: dxc with RT_WGPU, then Tint (wgsl_embed.cmake), compiled by
+# WebGPU when the renderer starts. Only RT_WGSL_SHADERS are: the others are an empty array, and
+# their pipelines are never made.
+set(RT_WGSL_SHADERS palette_cs present_vs present_ps)
 function(rt_shader name stage)
 	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
 	set(out ${RT_SHADER_OUT}/${name}.h)
+	if(DOOM_RT_WGPU AND NOT name IN_LIST RT_WGSL_SHADERS)
+		file(CONFIGURE OUTPUT ${out} CONTENT "// ${name}.hlsl is not built for WebGPU yet (rt_shader).\nstatic const unsigned char g_${name}[] = { 0 };\n")
+		return()
+	endif()
+	if(DOOM_RT_WGPU)
+		set(spv ${RT_SHADER_OUT}/${name}.spv)
+		set(wgsl ${RT_SHADER_OUT}/${name}.wgsl)
+		add_custom_command(
+			OUTPUT ${out}
+			COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}
+			COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.1 -fvk-use-scalar-layout
+				-O3 -T ${stage}_6_6 -E main -D RT_WGPU=1 -Fo ${spv} ${ARGN} ${src}
+			COMMAND ${RT_TINT} ${spv} --format wgsl -o ${wgsl}
+			COMMAND ${CMAKE_COMMAND} -DIN=${wgsl} -DOUT=${out} -DNAME=g_${name}
+				-P ${CMAKE_CURRENT_SOURCE_DIR}/wgsl_embed.cmake
+			DEPENDS ${src} ${RT_SHADER_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/wgsl_embed.cmake
+			COMMENT "dxc, tint ${name}.hlsl"
+			VERBATIM
+		)
+		set_source_files_properties(${src} PROPERTIES HEADER_FILE_ONLY ON)
+		target_sources(doom_rt PRIVATE ${src} ${out})
+		return()
+	endif()
 	if(DOOM_RT_METAL)
 		set(spv ${RT_SHADER_OUT}/${name}.spv)
 		set(msl ${RT_SHADER_OUT}/${name}.metal)

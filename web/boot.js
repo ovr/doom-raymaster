@@ -4,7 +4,9 @@
 
 // Starts the game on the page: the IWAD the user chose goes into the wasm's memory file system,
 // the config and savegames live in IndexedDB (/save). ?iwad=<url> fetches one instead (a local
-// test server's), ?args=<command line> adds options.
+// test server's), ?args=<command line> adds options. With WebGPU the game starts with -renderer rt
+// unless the options name a renderer. ?post=1 (tests): at exit the files of the -capture folder
+// and the log are POSTed to /capture/<name>.
 'use strict';
 
 const $ = (id) => document.getElementById(id);
@@ -72,10 +74,31 @@ function ended(text, error)
 	$('log').style.display = 'block';
 }
 
+async function post(args)
+{
+	if (query.get('post') !== '1')
+		return;
+	const FS = Module.FS;
+	const at = args.indexOf('-capture');
+	const dir = at >= 0 && args[at + 1] ? args[at + 1] : '.';
+	const send = (name, body) => fetch('/capture/' + name, { method: 'POST', body }).catch((e) => log('not posted: ' + name + ': ' + e));
+	try
+	{
+		for (const name of FS.readdir(dir))
+			if (FS.isFile(FS.stat(dir + '/' + name).mode))
+				await send(name, FS.readFile(dir + '/' + name));
+	}
+	catch (e) { log('captures not posted: ' + e); }
+	await send('log.txt', lines.join('\n') + '\n');
+	document.title = 'posted';
+}
+
 function start(name, bytes)
 {
 	status('Starting ' + name + '...');
 	const args = ['-iwad', '/' + name].concat((query.get('args') || '').split(' ').filter(Boolean));
+	if (navigator.gpu && !args.includes('-renderer'))
+		args.push('-renderer', 'rt');
 	let quit = false;
 	window.Module = {
 		canvas: $('canvas'),
@@ -99,7 +122,8 @@ function start(name, bytes)
 		// The game left its loop: I_Quit (0) or I_Error.
 		onExit: (code) => {
 			quit = true;
-			Module.FS.syncfs(false, () => ended(code ? 'The game stopped with an error:' : 'The game has quit. Reload the page to play again.', code));
+			const text = code ? 'The game stopped with an error:' : 'The game has quit. Reload the page to play again.';
+			Module.FS.syncfs(false, () => post(args).then(() => ended(text, code)));
 		},
 		onAbort: (what) => { if (!quit) ended('The game crashed: ' + what, true); },
 	};
