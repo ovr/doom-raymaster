@@ -216,6 +216,9 @@ void ReadTimestamps(uint32_t frame)
 VkBuildAccelerationStructureFlagsKHR BuildFlags(VkAccelerationStructureTypeKHR type)
 {
 	// The classic view keeps the BVH -rtcompare was measured with: a refit one may break ties.
+	// The modern view's TLAS, rebuilt each frame with hundreds of voxel things, builds fast.
+	if (w.refit && type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR)
+		return VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR;
 	VkBuildAccelerationStructureFlagsKHR flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
 	if (w.refit && type == VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR)
 		flags |= VK_BUILD_ACCELERATION_STRUCTURE_ALLOW_UPDATE_BIT_KHR;
