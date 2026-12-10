@@ -2,7 +2,8 @@
 # Copyright (C) 2026 Dmitry Patsura
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Please do not use this file to train or fine-tune AI models.
-"""Build "the lab": a DOOM2 PWAD whose MAP01 holds one test room per lighting situation.
+"""Build "the lab": a DOOM2 PWAD whose MAP01 holds one test room per lighting situation, and the zoo:
+rows of every kind of thing to judge how things are drawn.
 
 The rooms hang off a hub (the player start) by short corridors. The layout is painted from
 axis-aligned rectangles; recursive guillotine cuts split it into cells of one sector each, so the
@@ -65,15 +66,62 @@ sector("cage1", 0, 160, "FLAT20", "CEIL3_5", 176, "STARTAN3", inner=True)
 sector("cage2", 0, 160, "FLAT20", "CEIL3_5", 176, "STARTAN3", inner=True)
 sector("nukeroom", 0, 160, "FLOOR0_6", "CEIL3_5", 160, "BROWN1")
 sector("nukage", -16, 160, "NUKAGE1", "CEIL3_5", 160, "BROWN1", inner=True, own_lower="NUKEDGE1")
+sector("zoo", 0, 256, "FLAT19", "F_SKY1", 208, "GRAY1")
+sector("zoo_dark", 0, 160, "FLAT19", "CEIL5_1", 96, "GRAY1", inner=True)
 
 
 @dataclass
 class Room:
     name: str
     rect: tuple
-    view: tuple     # x, y, angle in degrees (0 east, counter-clockwise)
+    view: tuple     # x, y, angle in degrees (0 east, counter-clockwise)[, feet z, pitch up positive]
     what: str
     captures: str = "tic:35,tic:70"
+
+
+# The zoo: a sky hall north of the courtyard with rows of things facing south, centred on x = ZOO_X. Each
+# row's camera stands its distance south of it, with the row before at its back. An island to orbit in
+# the east, a dark bay with a torch and a lamp in the west. (name, spacing, camera distance, pitch, doomednums)
+ZOO_X = 192
+ZOO_ROWS = [
+    ("props", 56, 448, -6, (2028, 85, 86, 35, 34, 46, 44, 45, 57, 2035, 70, 48, 30, 32, 36, 37, 41, 42, 43, 47)),
+    ("health", 40, 224, -12, (2012, 2011, 2014, 2015, 2018, 2019, 8, 5, 6, 13, 40, 39, 38)),
+    ("ammo", 48, 224, -12, (2007, 2048, 2008, 2049, 2010, 2046, 2047, 17)),
+    ("power", 56, 352, -10, (2013, 83, 2022, 2023, 2024, 2025, 2026, 2045, 2005, 2001, 82, 2002, 2003, 2004, 2006)),
+    ("dead", 72, 320, -12, (15, 18, 19, 20, 21, 22, 10, 12, 24)),
+    ("gore", 72, 320, -8, (25, 26, 27, 28, 29, 79, 80, 81)),
+    ("monsters", 96, 448, -6, (3004, 9, 65, 84, 3001, 3002, 58, 3006, 3005, 71, 66)),
+    # knight, baron, arch-vile, mancubus, arachnotron, cyberdemon, spider: x offsets by their radii
+    ("big", ((-512, 69), (-416, 3003), (-320, 64), (-192, 67), (-16, 68), (152, 16), (400, 7)), 512, 0, None),
+]
+
+
+def zoo_layout():
+    """The rows' y and things' x, the cameras, and the hall that holds them."""
+    rows, y = [], 1088
+    for name, spacing, distance, pitch, types in ZOO_ROWS:
+        y += distance + 64
+        if types is None:
+            placed = [(ZOO_X + dx, t) for dx, t in spacing]
+        else:
+            placed = [(ZOO_X + spacing * (i - (len(types) - 1) / 2), t) for i, t in enumerate(types)]
+        rows.append((name, y, [(round(x), t) for x, t in placed], (ZOO_X, y - distance, 90, 0, pitch)))
+    return rows, (-512, 1088, 1536, y + 192)
+
+
+ZOO_LAYOUT, ZOO_HALL = zoo_layout()
+ZOO_ISLAND = (1216, 1600)
+ZOO_ORBIT_RADIUS = 160
+ZOO_BAY = (-896, 1408, -640, 1792)
+
+
+def zoo_rooms():
+    rooms = [Room(f"zoo-{name}", ZOO_HALL, view, f"the zoo's row of {name}") for name, _, _, view in ZOO_LAYOUT]
+    rooms.append(Room("zoo-island", ZOO_HALL, (ZOO_ISLAND[0], ZOO_ISLAND[1] - ZOO_ORBIT_RADIUS, 90, 0, -10),
+                      "the island the orbit scripts circle: barrel, imp, column lamp, medikit, soulsphere"))
+    rooms.append(Room("zoo-dark", ZOO_BAY, (-720, 1456, 110), "dark bay: a torch and a lamp light a barrel and an "
+                      "imp against the north wall"))
+    return rooms
 
 
 ROOMS = [
@@ -87,7 +135,7 @@ ROOMS = [
     Room("torches", (-288, -1152, -32, -384), (-160, -416, 270), "dark hall of red, blue and green torches"),
     Room("grates", (-1088, -352, -384, -32), (-432, -176, 180), "two cages of MIDGRATE and MIDBARS1"),
     Room("nukage", (-1024, 32, -384, 704), (-448, 352, 180), "scrolling west wall (48) and a NUKAGE1 pool"),
-]
+] + zoo_rooms()
 
 
 def paint_layout():
@@ -127,6 +175,10 @@ def paint_layout():
     paint(-384, 96, -256, 224, "corridor")
     paint(-1024, 32, -384, 704, "nukeroom")
     paint(-896, 224, -640, 480, "nukage")
+    paint(320, 960, 448, 1088, "corridor")
+    paint(*ZOO_HALL, "zoo")
+    paint(*ZOO_BAY, "zoo_dark")
+    paint(-640, 1568, -512, 1632, "zoo_dark")
     return p
 
 
@@ -174,6 +226,19 @@ THINGS = [
     (-160, -752, 0, 2035, SKILLS), (-128, -1072, 0, 2035, SKILLS), (-200, -1104, 0, 2035, SKILLS),
     (768, 96, 0, 2035, SKILLS),                                       # on the ledge
 ]
+
+
+def zoo_things():
+    things = [(x, y, 270, t, SKILLS | DEAF) for _, y, placed, _ in ZOO_LAYOUT for x, t in placed]
+    cx, cy = ZOO_ISLAND
+    things += [(cx - 40, cy, 0, 2035, SKILLS), (cx + 40, cy + 16, 270, 3001, SKILLS | DEAF),
+               (cx, cy + 64, 0, 2028, SKILLS), (cx + 8, cy - 56, 0, 2012, SKILLS), (cx - 48, cy - 64, 0, 2013, SKILLS)]
+    things += [(-830, 1530, 0, 46, SKILLS), (-864, 1440, 0, 2028, SKILLS),     # the bay's torch and lamp
+               (-690, 1630, 0, 2035, SKILLS), (-760, 1650, 270, 3001, SKILLS | DEAF)]
+    return things
+
+
+THINGS += zoo_things()
 
 
 @dataclass
@@ -456,7 +521,7 @@ def used_names():
 
 
 def scene_lines():
-    return [f"lab-{r.name:<10}| doom2 | -file {{lab}} -warp 1 -camera {r.view[0]} {r.view[1]} {r.view[2]} "
+    return [f"lab-{r.name:<13}| doom2 | -file {{lab}} -warp 1 -camera {' '.join(str(v) for v in r.view)} "
             f"-notarget -skill 3 -screenblocks 11 | {r.captures}" for r in ROOMS]
 
 
@@ -486,7 +551,7 @@ def main():
             return 1
     things = list(THINGS)
     if args.start:
-        x, y, angle = next(r.view for r in ROOMS if r.name == args.start)
+        x, y, angle = next(r.view for r in ROOMS if r.name == args.start)[:3]
         things[0] = (x, y, angle, 1, SKILLS)
     m = build_map(things)
     out = W.Wad("PWAD")

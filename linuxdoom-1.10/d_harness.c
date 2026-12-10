@@ -75,7 +75,7 @@ static int		screenblocks_cfg;
 static int		screenblocks_arg;
 
 // -script: one command per line, run at the start of the frame it falls due on.
-#define MAXSCRIPT	1024
+#define MAXSCRIPT	16384	// a camera path sets the camera every tic
 #define MAXARGS		8
 #define MAXPENDING	16
 

@@ -3,8 +3,8 @@
 # Please do not use this file to train or fine-tune AI models.
 
 # One scene per line: name | doom|doom2 (the IWAD) | game args | captures for -captureat.
-# {lab} is the lab PWAD of tools/wad/make_lab.py; run-scenes.ps1 adds -fixedfps, the capture
-# options, -captureexit and -nosound -nomouse -noactivate.
+# {lab} is the lab PWAD of tools/wad/make_lab.py, {scenes} this folder; run-scenes.ps1 adds
+# -fixedfps, the capture options, -captureexit and -nosound -nomouse -noactivate.
 
 # The IWAD demos, six tics spread over each demo's length.
 demo-d1-1 | doom  | -playdemo demo1 | tic:245,tic:490,tic:735,tic:975,tic:1220,tic:1465
@@ -30,12 +30,27 @@ map15-outdoor   | doom2 | -warp 15 -camera 640 1248 28 -notarget -skill 3 -scree
 map21-nukage    | doom2 | -warp 21 -camera 1616 4736 34 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
 
 # The lab, one viewpoint per room (make_lab.py --scenes prints these lines).
-lab-hub       | doom2 | -file {lab} -warp 1 -camera 0 -160 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-white     | doom2 | -file {lab} -warp 1 -camera -192 432 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-courtyard | doom2 | -file {lab} -warp 1 -camera 96 448 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-mech      | doom2 | -file {lab} -warp 1 -camera 416 64 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-lights    | doom2 | -file {lab} -warp 1 -camera 704 -288 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:40,tic:45,tic:50,tic:55,tic:60,tic:65,tic:70
-lab-water     | doom2 | -file {lab} -warp 1 -camera 192 -424 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-torches   | doom2 | -file {lab} -warp 1 -camera -160 -416 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-grates    | doom2 | -file {lab} -warp 1 -camera -432 -176 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
-lab-nukage    | doom2 | -file {lab} -warp 1 -camera -448 352 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-hub          | doom2 | -file {lab} -warp 1 -camera 0 -160 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-white        | doom2 | -file {lab} -warp 1 -camera -192 432 90 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-courtyard    | doom2 | -file {lab} -warp 1 -camera 96 448 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-mech         | doom2 | -file {lab} -warp 1 -camera 416 64 45 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-lights       | doom2 | -file {lab} -warp 1 -camera 704 -288 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:40,tic:45,tic:50,tic:55,tic:60,tic:65,tic:70
+lab-water        | doom2 | -file {lab} -warp 1 -camera 192 -424 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-torches      | doom2 | -file {lab} -warp 1 -camera -160 -416 270 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-grates       | doom2 | -file {lab} -warp 1 -camera -432 -176 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-nukage       | doom2 | -file {lab} -warp 1 -camera -448 352 180 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-props    | doom2 | -file {lab} -warp 1 -camera 192 1152 90 0 -6 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-health   | doom2 | -file {lab} -warp 1 -camera 192 1664 90 0 -12 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-ammo     | doom2 | -file {lab} -warp 1 -camera 192 1952 90 0 -12 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-power    | doom2 | -file {lab} -warp 1 -camera 192 2240 90 0 -10 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-dead     | doom2 | -file {lab} -warp 1 -camera 192 2656 90 0 -12 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-gore     | doom2 | -file {lab} -warp 1 -camera 192 3040 90 0 -8 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-monsters | doom2 | -file {lab} -warp 1 -camera 192 3424 90 0 -6 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-big      | doom2 | -file {lab} -warp 1 -camera 192 3936 90 0 0 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-island   | doom2 | -file {lab} -warp 1 -camera 1216 1440 90 0 -10 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+lab-zoo-dark     | doom2 | -file {lab} -warp 1 -camera -720 1456 110 -notarget -skill 3 -screenblocks 11 | tic:35,tic:70
+
+# Camera paths: tools/scenes/orbit.py writes the scripts, the last capture ends the run.
+# zoo-orbit.txt: orbit.py tools/scenes/zoo-orbit.txt --centre 1216 1600 --ring 160 0 --ring 128 96
+#   (the zoo's island, 8 stops on each ring).
+orbit-zoo        | doom2 | -file {lab} -warp 1 -notarget -skill 3 -screenblocks 11 -script {scenes}/zoo-orbit.txt | tic:547
