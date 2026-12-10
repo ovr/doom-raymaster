@@ -20,6 +20,10 @@ extern int aspect_correct;
 // -rtlight classic|path overrides it for a run.
 extern int rt_lighting;
 
+// The config's voxels (m_misc.c): a folder, .pk3 or WAD of KVX models and VOXELDEF; -voxels
+// overrides it for a run.
+extern char *rt_voxelpack;
+
 // The showcase's state at start (config: rtsplit, rtsplitpos in %, rtshow, rtao in %, rtaorange)
 // and its keys. The keys switch the run's state only; the config keeps what it had.
 extern int rt_split, rt_splitpos, rt_show, rt_ao, rt_aorange;

@@ -23,6 +23,7 @@
 #include "rt_stats.h"
 #include "rt_nrd.h"
 #include "rt_diag.h"
+#include "rt_voxel.h"
 
 #include "palette_cs.h"
 #include "present_vs.h"
@@ -916,6 +917,7 @@ void RT_LoadResources(const rt_resources_t *resources)
 	{
 		WorldLoadResources(*resources);
 		PathLoadResources(*resources);
+		VoxelLoadResources(*resources);
 	}
 }
 
@@ -925,6 +927,8 @@ void RT_LoadSprites(const rt_sprites_t *sprites)
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
+		if (s.modern)
+			VoxelLoadSprites(*sprites);
 	}
 }
 
@@ -980,6 +984,7 @@ void RT_Shutdown(void)
 		DiagReport();
 	}
 	Destroy();
+	VoxelShutdown();
 	fflush(stdout);
 }
 

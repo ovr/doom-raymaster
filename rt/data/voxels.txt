@@ -1,0 +1,95 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+#
+# How the modern view makes a voxel model of a sprite frame that the voxel pack (-voxels) lacks.
+# One rule per line; "#" starts a comment.
+#
+#   <sprite> [<frames>] lathe|carve|extrude|card
+#
+# sprite    the 4-letter sprite name; frames the letters the rule covers (BCDE), none: every frame.
+#           A rule with frames comes before one without.
+# lathe     the front view turned round the sprite's origin column: barrels, columns, lamps, spheres.
+# carve     the 8 rotations' silhouettes intersected; a frame of one rotation is extruded.
+# extrude   the front view given a rounded thickness from its outline: items, bodies, flat props.
+# card      no model: the thing stays a sprite facing the eye (projectiles, effects, floor pools).
+#
+# Without a rule a frame with 8 rotations is carved, a frame of one rotation extruded.
+
+# --- round props --------------------------------------------------------------------------------
+BAR1        lathe       # barrel
+BEXP  A     lathe       # the barrel as it starts to burst
+FCAN        lathe       # burning barrel
+COLU        lathe       # floor lamp
+TLMP        lathe       # tall techno lamp
+TLP2        lathe       # short techno lamp
+CAND        lathe       # candle
+ELEC        lathe       # tall techno column
+CEYE        lathe       # evil eye on its stand
+COL1        lathe       # tall green pillar
+COL2        lathe       # short green pillar
+COL3        lathe       # tall red pillar
+COL4        lathe       # short red pillar
+COL5        lathe       # short green pillar with a heart
+COL6        lathe       # short red pillar with a skull
+SMIT        lathe       # stalagmite
+TBLU        lathe       # tall torches
+TGRN        lathe
+TRED        lathe
+SMBT        lathe       # short torches
+SMGT        lathe
+SMRT        lathe
+POL3        lathe       # pile of skulls and candles
+
+# --- round items --------------------------------------------------------------------------------
+SOUL        lathe       # soulsphere
+MEGA        lathe       # megasphere
+PINV        lathe       # invulnerability
+PINS        lathe       # partial invisibility
+BON1        lathe       # health potion
+
+# --- effects and projectiles ----------------------------------------------------------------------
+BEXP  BCDE  card        # barrel explosion
+BAL1        card        # imp fireball
+BAL2        card        # cacodemon ball
+BAL7        card        # baron ball
+PLSS        card        # plasma
+PLSE        card
+BFS1        card        # BFG ball
+BFE1        card
+BFE2        card
+MISL        card        # rocket and its blast
+APLS        card        # arachnotron plasma
+APBX        card
+MANF        card        # mancubus fire
+FATB        card        # revenant missile
+FBXP        card
+FIRE        card        # arch-vile fire
+BOSF        card        # boss cube
+PUFF        card
+BLUD        card
+TFOG        card        # teleport fog
+IFOG        card        # item respawn fog
+
+# --- flat on the floor: a vertical model would stand up -----------------------------------------
+POB1        card        # pools of blood
+POB2        card
+BRS1        card        # pool of brains
+POL5        card        # pool of blood and flesh
+
+# --- the weapon in hand (psprites, never things) ------------------------------------------------
+PUNG        card
+PISG        card
+PISF        card
+SHTG        card
+SHTF        card
+SHT2        card
+CHGG        card
+CHGF        card
+MISG        card
+MISF        card
+SAWG        card
+PLSG        card
+PLSF        card
+BFGG        card
+BFGF        card

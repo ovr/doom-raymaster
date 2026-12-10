@@ -63,6 +63,16 @@ typedef struct
 // Before RT_Init.
 void RT_SetPathOptions (const rt_path_options_t *options);
 
+// Voxel models for things in the modern view. Before RT_Init.
+typedef struct
+{
+    const char	*pack;		// -voxels: a folder, .pk3 or WAD with KVX models and VOXELDEF; NULL
+    int32_t	generate;	// 1: frames the pack lacks are made from their sprites (rt/data/voxels.txt)
+    const char	*dump;		// -rtvoxdump: every model written there as MagicaVoxel .vox; NULL
+} rt_voxel_options_t;
+
+void RT_SetVoxelOptions (const rt_voxel_options_t *options);
+
 // What the modern view shows (the showcase keys, -rtsplit, -rtshow, -rtao): set every frame,
 // it changes nothing in the game.
 enum

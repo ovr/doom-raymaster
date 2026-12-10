@@ -32,6 +32,8 @@
 int		aspect_correct = 1;
 // The config's rtlight: the modern view path traced (1) or lit by id's COLORMAP (0).
 int		rt_lighting = 1;
+// The config's voxels: a voxel pack for things in the modern view; "" for none.
+char		*rt_voxelpack = "";
 
 // The showcase's config: its state at start and its keys.
 int		rt_split = 0;

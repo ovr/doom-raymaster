@@ -309,6 +309,7 @@ default_t	defaults[] =
     {"fps_limit",&fps_limit, 0},
     {"aspect_correct",&aspect_correct, 1},
     {"rtlight",&rt_lighting, 1},
+    {"voxels",&rt_voxelpack, (intptr_t) ""},
     {"rtsplit",&rt_split, 0},
     {"rtsplitpos",&rt_splitpos, 50},
     {"rtshow",&rt_show, 0},
