@@ -5,13 +5,15 @@
 # How the modern view makes a voxel model of a sprite frame that the voxel pack (-voxels) lacks.
 # One rule per line; "#" starts a comment.
 #
-#   <sprite> [<frames>] lathe|carve|extrude|card
+#   <sprite> [<frames>] lathe|carve|hull|extrude|box|card
 #
 # sprite    the 4-letter sprite name; frames the letters the rule covers (BCDE), none: every frame.
 #           A rule with frames comes before one without.
 # lathe     the front view turned round the sprite's origin column: barrels, columns, lamps, spheres.
 # carve     the 8 rotations' silhouettes intersected, cut to the front view's outline, which it
 #           fills where the others disagree (thin legs); a frame of one rotation is extruded.
+# hull      the 8 silhouettes intersected and no more: legs that spread to every side (spiders),
+#           which the front view's outline can't place in depth.
 # extrude   the front view given a rounded thickness from its outline: items, bodies, flat props.
 # box       the front view given a flat depth of 0.6 of its width: kits, ammo boxes, crates.
 # card      no model: the thing stays a sprite facing the eye (projectiles, effects, floor pools).
@@ -106,3 +108,7 @@ PLSG        card
 PLSF        card
 BFGG        card
 BFGF        card
+
+# --- legs to every side: the front view can't place them --------------------------------------
+BSPI        hull        # arachnotron
+SPID        hull        # spider mastermind

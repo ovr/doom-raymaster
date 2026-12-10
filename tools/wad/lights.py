@@ -35,7 +35,7 @@ WADS = r"C:\Program Files (x86)\Steam\steamapps\common\DOOM 3 BFG Edition\base\w
 DEFAULT_IWADS = [os.path.join(WADS, "DOOM.WAD"), os.path.join(WADS, "DOOM2.WAD")]
 DEFAULT_TABLE = Path(__file__).resolve().parents[2] / "rt" / "data" / "lights.txt"
 DEFAULT_VOXELS = DEFAULT_TABLE.with_name("voxels.txt")
-VOXEL_METHODS = ("lathe", "carve", "extrude", "box", "card")
+VOXEL_METHODS = ("lathe", "carve", "hull", "extrude", "box", "card")
 KINDS = ("wall", "flat", "sprite")
 # The player's weapons are drawn over the view, not in the world; the sky is a light of its own.
 HUD = {"PUNG", "PISG", "PISF", "SHTG", "SHTF", "SHT2", "CHGG", "CHGF", "MISG", "MISF", "SAWG", "PLSG",

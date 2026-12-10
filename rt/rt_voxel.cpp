@@ -39,8 +39,8 @@ constexpr int kMaxGrid = 512;
 // average; hand-drawn views don't line up, and a hard 7 of 8 left pits, crumbs and no thin legs.
 constexpr float kCarveVotes = 6.0f;
 
-enum Method { kNone, kCard, kLathe, kCarve, kExtrude, kBox, kMethods };
-const char *const kMethodNames[kMethods] = { "none", "card", "lathe", "carve", "extrude", "box" };
+enum Method { kNone, kCard, kLathe, kCarve, kExtrude, kBox, kHull, kMethods };
+const char *const kMethodNames[kMethods] = { "none", "card", "lathe", "carve", "extrude", "box", "hull" };
 
 struct Rule
 {
@@ -398,7 +398,7 @@ void DropCrumbs(Grid &g)
 
 // The 8 rotations' silhouettes intersected (see kCarveVotes); each surface voxel takes
 // the colour of the view that sees it most head-on.
-bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
+bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m, bool outline = true)
 {
 	const rt_sprite_lump_t *views[8];
 	double ex[8], ey[8];
@@ -465,6 +465,7 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 
 	// The front view is the model's outline: cells outside it go, and a texel the carving left
 	// bare (thin legs the views disagree on) gets cells at a depth its neighbours agree on.
+	if (outline)
 	{
 		const rt_sprite_lump_t &l = *views[0];
 		const size_t texels = (size_t)l.width * l.height;
@@ -590,7 +591,8 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 			}
 		}
 	}
-	DropCrumbs(g);	// what the front view shows apart from the body would hang in the air
+	if (outline)
+		DropCrumbs(g);	// what the front view shows apart from the body would hang in the air
 	Surface(g, m);
 	if (m.voxels.empty())
 		return false;
@@ -674,7 +676,7 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 		if (!changed)
 			break;
 	}
-	m.source = "carve";
+	m.source = outline ? "carve" : "hull";
 	return true;
 }
 
@@ -1285,7 +1287,8 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 			case kExtrude: ok[j] = Extrude(s.lumps[lump], made[j]); break;
 			case kBox: ok[j] = Extrude(s.lumps[lump], made[j], true); break;
 			case kCarve:	// a rotation missing or too large: the front view extruded
-				ok[j] = (f.rotate && Carve(s, f, made[j])) || Extrude(s.lumps[lump], made[j]);
+			case kHull:
+				ok[j] = (f.rotate && Carve(s, f, made[j], jobs[j].method == kCarve)) || Extrude(s.lumps[lump], made[j]);
 				break;
 			}
 		}
@@ -1305,7 +1308,7 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 			failedNames += " " + FrameName(s, jobs[j].frame);
 			continue;
 		}
-		count[jobs[j].method == kCarve && made[j].source == "extrude" ? kExtrude : jobs[j].method]++;
+		count[made[j].source == "extrude" ? kExtrude : jobs[j].method == kHull ? kCarve : jobs[j].method]++;
 		V.frameModel[jobs[j].frame] = (int32_t)V.models.size();
 		V.models.push_back(std::move(made[j]));
 	}
