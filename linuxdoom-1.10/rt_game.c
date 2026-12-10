@@ -453,6 +453,7 @@ static void RTG_CheckLevel (void)
     RTG_LevelName (gameepisode, gamemap, rtg_levelname);
     RTG_ExportLevel (&level);
     RT_LoadLevel (&level);
+    RTG_LevelFrames ();
 }
 
 // The software view's eye (R_SetupFrame), at r_frac.

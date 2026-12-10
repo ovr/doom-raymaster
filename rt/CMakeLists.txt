@@ -26,6 +26,9 @@ add_library(doom_rt STATIC
 	rt_light.cpp
 	rt_voxel.h
 	rt_voxel.cpp
+	rt_voxel_gpu.cpp
+	rt_accel.h
+	rt_accel.cpp
 	rt_path.h
 	rt_path.cpp
 	rt_stats.h

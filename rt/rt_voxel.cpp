@@ -1108,6 +1108,141 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 	fflush(stdout);
 }
 
+int32_t VoxelModelIndex(int32_t frame)
+{
+	return frame >= 0 && frame < (int32_t)V.frameModel.size() ? V.frameModel[frame] : -1;
+}
+
+int32_t VoxelModelCount()
+{
+	return (int32_t)V.models.size();
+}
+
+const VoxelModel &VoxelModelAt(int32_t model)
+{
+	return V.models[model];
+}
+
+// Exact for the grid's whole numbers, which is all a vertex holds.
+static uint16_t Half(float f)
+{
+	uint32_t x;
+	memcpy(&x, &f, 4);
+	const uint32_t sign = (x >> 16) & 0x8000;
+	const int exp = (int)((x >> 23) & 0xff) - 127 + 15;
+	if ((x & 0x7fffffff) == 0 || exp <= 0)
+		return (uint16_t)sign;
+	if (exp >= 31)
+		return (uint16_t)(sign | 0x7c00);
+	return (uint16_t)(sign | (uint32_t)exp << 10 | ((x >> 13) & 0x3ff));
+}
+
+// The solid is what the surface shell encloses: cells a flood from outside does not reach.
+void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
+{
+	const int size[3] = { m.sx, m.sy, m.sz };
+	const int px = m.sx + 2, py = m.sy + 2, pz = m.sz + 2;
+	enum : uint8_t { kUnknown, kSurface, kOutside };
+	std::vector<uint8_t> cell((size_t)px * py * pz, kUnknown);
+	auto padded = [&](int x, int y, int z) { return ((size_t)z * py + y) * px + x; };
+	for (const VoxelModel::Voxel &v : m.voxels)
+		cell[padded(v.x + 1, v.y + 1, v.z + 1)] = kSurface;
+	std::vector<size_t> stack = { 0 };
+	cell[0] = kOutside;
+	while (!stack.empty())
+	{
+		const size_t i = stack.back();
+		stack.pop_back();
+		const int x = (int)(i % px), y = (int)(i / px % py), z = (int)(i / ((size_t)px * py));
+		const int n[6][3] = { { x + 1, y, z }, { x - 1, y, z }, { x, y + 1, z }, { x, y - 1, z }, { x, y, z + 1 }, { x, y, z - 1 } };
+		for (const auto &c : n)
+			if (c[0] >= 0 && c[1] >= 0 && c[2] >= 0 && c[0] < px && c[1] < py && c[2] < pz)
+			{
+				const size_t j = padded(c[0], c[1], c[2]);
+				if (cell[j] == kUnknown)
+				{
+					cell[j] = kOutside;
+					stack.push_back(j);
+				}
+			}
+	}
+	auto solid = [&](const int c[3]) { return cell[padded(c[0] + 1, c[1] + 1, c[2] + 1)] != kOutside; };
+
+	mesh.vertices.clear();
+	std::vector<uint8_t> mask;
+	for (int d = 0; d < 6; d++)
+	{
+		const int a = d / 2, u = (a + 1) % 3, v = (a + 2) % 3, sign = d % 2 ? -1 : 1;
+		const int su = size[u], sv = size[v];
+		mask.resize((size_t)su * sv);
+		mesh.quads[d] = 0;
+		for (int k = 0; k < size[a]; k++)
+		{
+			for (int j = 0; j < sv; j++)
+				for (int i = 0; i < su; i++)
+				{
+					int c[3], o[3];
+					c[a] = k;
+					c[u] = i;
+					c[v] = j;
+					o[a] = k + sign;
+					o[u] = i;
+					o[v] = j;
+					mask[(size_t)j * su + i] = solid(c) && !solid(o);
+				}
+			const float plane = (float)(sign > 0 ? k + 1 : k);
+			for (int j = 0; j < sv; j++)
+				for (int i = 0; i < su; i++)
+				{
+					if (!mask[(size_t)j * su + i])
+						continue;
+					int w = 1, h = 1;
+					while (i + w < su && mask[(size_t)j * su + i + w])
+						w++;
+					for (bool grow = true; grow && j + h < sv; h += grow)
+						for (int t = 0; t < w && grow; t++)
+							grow = mask[(size_t)(j + h) * su + i + t] != 0;
+					for (int jj = j; jj < j + h; jj++)
+						memset(&mask[(size_t)jj * su + i], 0, w);
+					const int corner[4][2] = { { i, j }, { i + w, j }, { i + w, j + h }, { i, j + h } };
+					for (int q = 0; q < 4; q++)
+					{
+						const int *cu = corner[sign > 0 ? q : 3 - q];
+						float p[3];
+						p[a] = plane;
+						p[u] = (float)cu[0];
+						p[v] = (float)cu[1];
+						mesh.vertices.insert(mesh.vertices.end(), { Half(p[0]), Half(p[1]), Half(p[2]), 0 });
+					}
+					mesh.quads[d]++;
+				}
+		}
+	}
+
+	// Each surface voxel's colour; every other cell a neighbour's, for hits on a quad's edge.
+	const size_t cells = (size_t)m.sx * m.sy * m.sz;
+	std::vector<int16_t> colour(cells, -1);
+	auto index = [&](int x, int y, int z) { return ((size_t)z * m.sy + y) * m.sx + x; };
+	for (const VoxelModel::Voxel &v : m.voxels)
+		colour[index(v.x, v.y, v.z)] = v.color;
+	mesh.volume.assign(cells, 0);
+	for (int z = 0; z < m.sz; z++)
+		for (int y = 0; y < m.sy; y++)
+			for (int x = 0; x < m.sx; x++)
+			{
+				int16_t c = colour[index(x, y, z)];
+				for (int dz = -1; dz <= 1 && c < 0; dz++)
+					for (int dy = -1; dy <= 1 && c < 0; dy++)
+						for (int dx = -1; dx <= 1 && c < 0; dx++)
+						{
+							const int nx = x + dx, ny = y + dy, nz = z + dz;
+							if (nx >= 0 && ny >= 0 && nz >= 0 && nx < m.sx && ny < m.sy && nz < m.sz)
+								c = colour[index(nx, ny, nz)];
+						}
+				mesh.volume[index(x, y, z)] = (uint8_t)std::max<int16_t>(c, 0);
+			}
+}
+
 const VoxelModel *VoxelModelOf(int32_t frame)
 {
 	if (frame < 0 || frame >= (int32_t)V.frameModel.size() || V.frameModel[frame] < 0)

@@ -13,6 +13,7 @@
 // palette_cs then puts the last of them into the view window; -rtcompare reads it back.
 
 #include "rt_world.h"
+#include "rt_accel.h"
 #include "rt_light.h"
 #include "rt_diag.h"
 #include "rt_level.h"
@@ -70,7 +71,6 @@ struct World
 	VkPipeline heights = VK_NULL_HANDLE;
 	VkPipeline trace = VK_NULL_HANDLE;
 	VkPipeline shade = VK_NULL_HANDLE;
-	VkDeviceSize scratchAlignment = 256;
 	VkQueryPool queries = VK_NULL_HANDLE;
 	bool blasTimed[kFramesInFlight] = {};
 	bool traceTimed[kFramesInFlight] = {};
@@ -163,11 +163,6 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	return ok;
 }
 
-VkDeviceAddress Aligned(VkDeviceAddress address, VkDeviceSize alignment)
-{
-	return (address + alignment - 1) & ~(alignment - 1);
-}
-
 void DestroyLevel()
 {
 	for (VkAccelerationStructureKHR *as : { &w.blas, &w.maskedBlas })
@@ -182,13 +177,6 @@ void DestroyLevel()
 			&w.segColumns, &w.blasBuffer, &w.maskedIndices, &w.maskedTriSurface, &w.maskedBlasBuffer })
 		DestroyBuffer(*b);
 	w.level = w.built = w.view = false;
-}
-
-VkDeviceAddress AccelerationStructureAddress(VkAccelerationStructureKHR as)
-{
-	VkAccelerationStructureDeviceAddressInfoKHR ai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
-	ai.accelerationStructure = as;
-	return vkGetAccelerationStructureDeviceAddressKHR(ctx.device, &ai);
 }
 
 // Changes that move vertices: sector heights, sky ceilings and which wall textures are set.
@@ -244,7 +232,7 @@ void Build(VkCommandBuffer cmd, VkAccelerationStructureTypeKHR type, VkAccelerat
 	info.dstAccelerationStructure = target;
 	info.geometryCount = 1;
 	info.pGeometries = &geometry;
-	info.scratchData.deviceAddress = Aligned(w.scratch.address, w.scratchAlignment) + scratchOffset;
+	info.scratchData.deviceAddress = AccelScratchAddress(w.scratch, scratchOffset);
 	VkAccelerationStructureBuildRangeInfoKHR range = {};
 	range.primitiveCount = primitives;
 	const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;
@@ -286,24 +274,7 @@ VkAccelerationStructureBuildSizesInfoKHR BuildSizes(VkAccelerationStructureTypeK
 	info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
 	info.geometryCount = 1;
 	info.pGeometries = &geometry;
-	VkAccelerationStructureBuildSizesInfoKHR sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-	vkGetAccelerationStructureBuildSizesKHR(ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &primitives, &sizes);
-	return sizes;
-}
-
-bool CreateAccelerationStructure(Buffer &buffer, VkAccelerationStructureKHR &as,
-	VkAccelerationStructureTypeKHR type, VkDeviceSize size, const char *name)
-{
-	if (!CreateBuffer(buffer, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Memory::Gpu, name))
-		return false;
-	VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
-	ci.buffer = buffer.buffer;
-	ci.size = size;
-	ci.type = type;
-	if (!Check(vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &as), "vkCreateAccelerationStructureKHR"))
-		return false;
-	SetName(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, as, name);
-	return true;
+	return AccelBuildSizes(info, &primitives);
 }
 
 // Software | GPU | difference (red where they differ) for the worst -rtcompare frame.
@@ -350,12 +321,6 @@ bool WorldCreate(bool compare, bool refit)
 {
 	w.compare = compare;
 	w.refit = refit;
-	VkPhysicalDeviceAccelerationStructurePropertiesKHR as = {
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
-	VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &as };
-	vkGetPhysicalDeviceProperties2(ctx.physical, &properties);
-	w.scratchAlignment = std::max<VkDeviceSize>(as.minAccelerationStructureScratchOffsetAlignment, 1);
-
 	w.heights = CreateComputePipeline(RT_SPIRV(heights_cs));
 	w.trace = CreateComputePipeline(RT_SPIRV(trace_cs));
 	w.shade = CreateComputePipeline(RT_SPIRV(shade_cs));
@@ -381,7 +346,7 @@ bool WorldCreate(bool compare, bool refit)
 	const VkAccelerationStructureBuildSizesInfoKHR sizes =
 		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, InstanceGeometry(), kMaxInstances);
 	w.tlasScratch = sizes.buildScratchSize;
-	if (!CreateAccelerationStructure(w.tlasBuffer, w.tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+	if (!CreateAccel(w.tlasBuffer, w.tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
 			sizes.accelerationStructureSize, "world.tlas"))
 		return false;
 	VkWriteDescriptorSetAccelerationStructureKHR asWrite = {
@@ -560,10 +525,10 @@ void WorldLoadLevel(const rt_level_t &level)
 
 	const VkAccelerationStructureBuildSizesInfoKHR sizes =
 		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(), w.triangleCount);
-	if (!CreateAccelerationStructure(w.blasBuffer, w.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+	if (!CreateAccel(w.blasBuffer, w.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
 			sizes.accelerationStructureSize, "level.blas"))
 		return;
-	w.blasAddress = AccelerationStructureAddress(w.blas);
+	w.blasAddress = AccelAddress(w.blas);
 	VkDeviceSize scratch = std::max({ sizes.buildScratchSize, sizes.updateScratchSize, w.tlasScratch });
 
 	w.maskedTriangles = (uint32_t)g.maskedTriSurface.size();
@@ -576,14 +541,15 @@ void WorldLoadLevel(const rt_level_t &level)
 			return;
 		const VkAccelerationStructureBuildSizesInfoKHR masked =
 			BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, TriangleGeometry(true), w.maskedTriangles);
-		if (!CreateAccelerationStructure(w.maskedBlasBuffer, w.maskedBlas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+		if (!CreateAccel(w.maskedBlasBuffer, w.maskedBlas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
 				masked.accelerationStructureSize, "level.maskedBlas"))
 			return;
-		w.maskedBlasAddress = AccelerationStructureAddress(w.maskedBlas);
-		w.maskedScratchOffset = Aligned(scratch, w.scratchAlignment);
+		w.maskedBlasAddress = AccelAddress(w.maskedBlas);
+		const VkDeviceSize a = AccelScratchAlignment();
+		w.maskedScratchOffset = (scratch + a - 1) & ~(a - 1);
 		scratch = w.maskedScratchOffset + std::max(masked.buildScratchSize, masked.updateScratchSize);
 	}
-	scratch += w.scratchAlignment;
+	scratch = AccelScratchBytes(scratch);
 	if (w.scratch.size < scratch)
 	{
 		DestroyBuffer(w.scratch);

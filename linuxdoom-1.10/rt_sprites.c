@@ -28,6 +28,7 @@
 #define RTG_BASEYCENTER	100	// r_things.c's BASEYCENTER
 
 static int*		rtg_framebase;	// per sprite: its first frame in rt_sprites_t::frames
+static int		rtg_numframes;
 static rt_thing_t*	rtg_things;
 static int		rtg_maxthings;
 static rt_things_t	rtg_set;
@@ -133,6 +134,7 @@ void RTG_LoadSprites (void)
     s.spritenames = (const char (*)[4]) names;
     s.firstframe = rtg_framebase;
     RT_LoadSprites (&s);
+    rtg_numframes = n;
 
     for (i = 0 ; i < numspritelumps ; i++)
 	free ((void *) lumps[i].pixels);
@@ -251,6 +253,73 @@ const rt_things_t* RTG_ExportThings (player_t* player)
     for (i = 0 ; i < 2 ; i++)
 	RTG_ExportPSprite (player, &player->psprites[i], &rtg_set.psprites[i]);
     return &rtg_set;
+}
+
+// The types on the map, what they drop or spawn, and the states their chains reach: every
+// frame the level can show without a cheat or a savegame from elsewhere.
+void RTG_LevelFrames (void)
+{
+    static const mobjtype_t	spitted[] = { MT_TROOP, MT_SERGEANT, MT_SHADOWS, MT_PAIN, MT_HEAD,
+					      MT_VILE, MT_UNDEAD, MT_BABY, MT_FATSO, MT_KNIGHT, MT_BRUISER };
+    static boolean	types[NUMMOBJTYPES];
+    static boolean	seen[NUMSTATES];
+    static byte*	marked;
+    static int32_t*	list;
+    thinker_t*		th;
+    mobjinfo_t*		info;
+    statenum_t		start[9];
+    int			i, j, s, n, frame;
+
+    if (!rtg_numframes)
+	return;
+    memset (types, 0, sizeof(types));
+    memset (seen, 0, sizeof(seen));
+    for (th = thinkercap.next ; th != &thinkercap ; th = th->next)
+	if (th->function.acp1 == (actionf_p1) P_MobjThinker)
+	    types[((mobj_t *) th)->type] = true;
+    types[MT_PLAYER] = true;
+    if (types[MT_BOSSSPIT])
+	for (i = 0 ; i < (int) (sizeof(spitted) / sizeof(spitted[0])) ; i++)
+	    types[spitted[i]] = true;
+    types[MT_CLIP] |= types[MT_POSSESSED] || types[MT_WOLFSS];
+    types[MT_SHOTGUN] |= types[MT_SHOTGUY];
+    types[MT_CHAINGUN] |= types[MT_CHAINGUY];
+    types[MT_SKULL] |= types[MT_PAIN];
+
+    marked = RTG_Grow (marked, rtg_numframes);
+    list = RTG_Grow (list, rtg_numframes * sizeof(*list));
+    memset (marked, 0, rtg_numframes);
+    n = 0;
+    for (i = 0 ; i < NUMMOBJTYPES ; i++)
+    {
+	if (!types[i])
+	    continue;
+	info = &mobjinfo[i];
+	start[0] = info->spawnstate;
+	start[1] = info->seestate;
+	start[2] = info->painstate;
+	start[3] = info->meleestate;
+	start[4] = info->missilestate;
+	start[5] = info->deathstate;
+	start[6] = info->xdeathstate;
+	start[7] = info->raisestate;
+	start[8] = S_GIBS;	// a crushed body
+	for (j = 0 ; j < 9 ; j++)
+	    for (s = start[j] ; s > S_NULL && s < NUMSTATES && !seen[s] ; s = states[s].nextstate)
+	    {
+		seen[s] = true;
+		frame = states[s].frame & FF_FRAMEMASK;
+		if (states[s].sprite >= numsprites || frame >= sprites[states[s].sprite].numframes)
+		    continue;
+		frame += rtg_framebase[states[s].sprite];
+		if (!marked[frame])
+		{
+		    marked[frame] = 1;
+		    list[n++] = frame;
+		}
+	    }
+    }
+    RT_SetLevelFrames (list, n);
 }
 
 #endif

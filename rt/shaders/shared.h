@@ -192,6 +192,23 @@ struct GpuSpriteLump
 	uint pad;
 };
 
+// A voxel model (rt_voxel_gpu.cpp). Its BLAS has one opaque geometry per face direction, the
+// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner. The volume
+// holds sx x sy x sz PLAYPAL indices, x fastest: the cell behind a hit gives its colour.
+#define RT_VOXEL_FACE_POS_X	0
+#define RT_VOXEL_FACE_NEG_X	1
+#define RT_VOXEL_FACE_POS_Y	2
+#define RT_VOXEL_FACE_NEG_Y	3
+#define RT_VOXEL_FACE_POS_Z	4
+#define RT_VOXEL_FACE_NEG_Z	5
+
+struct GpuVoxelModel
+{
+	uint64_t volume;	// 0: not built
+	uint sx, sy, sz;
+	uint pad;
+};
+
 // rt_thing_t and rt_psprite_t (rt_api.h) as they are uploaded.
 #define RT_THING_BYTES		32
 #define RT_PSPRITE_BYTES	32

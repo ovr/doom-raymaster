@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "rt_local.h"
 #include "../linuxdoom-1.10/rt_api.h"
 
 #include <cstdint>
@@ -34,12 +35,36 @@ struct VoxelModel
 	std::string source;		// "pack:<entry>", "lathe", "carve", "extrude"
 };
 
+// A model as the GPU takes it: greedy quads of the solid's faces by direction (VoxelModel's k*
+// order: +x, -x, +y, -y, +z, -z), 4 vertices each as R16G16B16A16_SFLOAT in voxels from the
+// grid's corner; the volume gives every cell a PLAYPAL index, x fastest, an empty cell a neighbour's.
+struct VoxelMesh
+{
+	std::vector<uint16_t> vertices;
+	uint32_t quads[6] = {};
+	std::vector<uint8_t> volume;
+};
+void VoxelMeshModel(const VoxelModel &model, VoxelMesh &mesh);
+
 void VoxelSetOptions(const rt_voxel_options_t &options);
 void VoxelLoadResources(const rt_resources_t &resources);
 // Loads the pack and makes the models; frames are rt_sprites_t's.
 void VoxelLoadSprites(const rt_sprites_t &sprites);
 // The model of a sprite frame (rt_thing_t::frame), or null: the thing stays a card.
 const VoxelModel *VoxelModelOf(int32_t frame);
+// The model's number, -1 for none; models are numbered from 0 to VoxelModelCount() - 1.
+int32_t VoxelModelIndex(int32_t frame);
+int32_t VoxelModelCount();
+const VoxelModel &VoxelModelAt(int32_t model);
 void VoxelShutdown();
+
+// The GPU side (rt_voxel_gpu.cpp). A level's frames: their models' BLASes are built (logged as
+// "RT voxels: <level>: ..."), those of other levels freed.
+void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level);
+// The BLAS of a frame's model, built now if the level did not list the frame; 0 for none.
+VkDeviceAddress VoxelBlas(int32_t frame, int32_t &model);
+// GpuVoxelModel per model.
+VkDeviceAddress VoxelModelTable();
+void VoxelGpuDestroy();
 
 }

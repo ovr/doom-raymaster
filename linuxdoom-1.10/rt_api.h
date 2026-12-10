@@ -274,6 +274,10 @@ typedef struct
 // Once, with RT_LoadResources.
 void RT_LoadSprites (const rt_sprites_t *sprites);
 
+// After RT_LoadLevel: every sprite frame (rt_sprites_t's numbering) the level's things can show.
+// The modern view builds their voxel models now and frees those of other levels.
+void RT_SetLevelFrames (const int32_t *frames, int32_t count);
+
 
 enum
 {

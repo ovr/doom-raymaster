@@ -14,6 +14,9 @@
 // Once, with the textures: every sprite patch, the sprite frames, the translation tables.
 void RTG_LoadSprites (void);
 
+// After a new level: the frames its things can show, for RT_SetLevelFrames.
+void RTG_LevelFrames (void);
+
 // The mobjs the software view would project for this player, and its weapon, at r_frac.
 const rt_things_t* RTG_ExportThings (player_t* player);
 

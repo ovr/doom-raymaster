@@ -7,6 +7,7 @@
 // the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit.
 
 #include "rt_things.h"
+#include "rt_accel.h"
 #include "rt_diag.h"
 
 #include "things_cs.h"
@@ -36,7 +37,6 @@ struct FrameBounds
 struct Things
 {
 	VkPipeline pass = VK_NULL_HANDLE;
-	VkDeviceSize scratchAlignment = 256;
 
 	bool sprites = false;
 	int32_t numlumps = 0;
@@ -86,13 +86,10 @@ VkAccelerationStructureBuildGeometryInfoKHR BuildInfo(const VkAccelerationStruct
 
 void DestroyBlas()
 {
-	if (th.blas)
-		vkDestroyAccelerationStructureKHR(ctx.device, th.blas, nullptr);
-	th.blas = VK_NULL_HANDLE;
+	DestroyAccel(th.blasBuffer, th.blas);
 	th.blasAddress = 0;
 	for (Buffer &b : th.aabbs)
 		DestroyBuffer(b);
-	DestroyBuffer(th.blasBuffer);
 	DestroyBuffer(th.scratch);
 	th.capacity = 0;
 }
@@ -115,23 +112,13 @@ bool Grow(uint32_t count)
 
 	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(0);
 	const VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
-	VkAccelerationStructureBuildSizesInfoKHR sizes = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
-	vkGetAccelerationStructureBuildSizesKHR(ctx.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, &capacity, &sizes);
-	if (!CreateBuffer(th.blasBuffer, sizes.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR,
-			Memory::Gpu, "things.blas")
-		|| !CreateBuffer(th.scratch, sizes.buildScratchSize + th.scratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-			Memory::Gpu, "things.scratch"))
+	const VkAccelerationStructureBuildSizesInfoKHR sizes = AccelBuildSizes(info, &capacity);
+	if (!CreateBuffer(th.scratch, AccelScratchBytes(sizes.buildScratchSize), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+			Memory::Gpu, "things.scratch")
+		|| !CreateAccel(th.blasBuffer, th.blas, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+			sizes.accelerationStructureSize, "things.blas"))
 		return false;
-	VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
-	ci.buffer = th.blasBuffer.buffer;
-	ci.size = sizes.accelerationStructureSize;
-	ci.type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR;
-	if (!Check(vkCreateAccelerationStructureKHR(ctx.device, &ci, nullptr, &th.blas), "vkCreateAccelerationStructureKHR"))
-		return false;
-	SetName(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, th.blas, "things.blas");
-	VkAccelerationStructureDeviceAddressInfoKHR ai = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR };
-	ai.accelerationStructure = th.blas;
-	th.blasAddress = vkGetAccelerationStructureDeviceAddressKHR(ctx.device, &ai);
+	th.blasAddress = AccelAddress(th.blas);
 	th.capacity = capacity;
 	return true;
 }
@@ -225,11 +212,6 @@ namespace rt {
 
 bool ThingsCreate()
 {
-	VkPhysicalDeviceAccelerationStructurePropertiesKHR as = {
-		VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR };
-	VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &as };
-	vkGetPhysicalDeviceProperties2(ctx.physical, &properties);
-	th.scratchAlignment = std::max<VkDeviceSize>(as.minAccelerationStructureScratchOffsetAlignment, 1);
 	th.pass = CreateComputePipeline(RT_SPIRV(things_cs));
 	return th.pass != VK_NULL_HANDLE;
 }
@@ -421,7 +403,7 @@ void ThingsRecordBuild(VkCommandBuffer cmd)
 	const VkAccelerationStructureGeometryKHR geometry = AabbGeometry(th.frame);
 	VkAccelerationStructureBuildGeometryInfoKHR info = BuildInfo(geometry);
 	info.dstAccelerationStructure = th.blas;
-	info.scratchData.deviceAddress = (th.scratch.address + th.scratchAlignment - 1) & ~(th.scratchAlignment - 1);
+	info.scratchData.deviceAddress = AccelScratchAddress(th.scratch);
 	VkAccelerationStructureBuildRangeInfoKHR range = {};
 	range.primitiveCount = th.built;
 	const VkAccelerationStructureBuildRangeInfoKHR *ranges = &range;

@@ -175,6 +175,7 @@ void DestroyResources()
 	if (!ctx.device)
 		return;
 	vkDeviceWaitIdle(ctx.device);
+	VoxelGpuDestroy();
 	StatsDestroy();
 	PathDestroy();
 	ViewDestroy();
@@ -930,6 +931,12 @@ void RT_LoadSprites(const rt_sprites_t *sprites)
 		if (s.modern)
 			VoxelLoadSprites(*sprites);
 	}
+}
+
+void RT_SetLevelFrames(const int32_t *frames, int32_t count)
+{
+	if (s.ready && !s.failed && s.modern)
+		VoxelSetLevelFrames(frames, count, WorldMapName());
 }
 
 void RT_LoadLevel(const rt_level_t *level)
