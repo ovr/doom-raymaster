@@ -4,7 +4,7 @@
 # Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time; rt on Metal on
 # macOS) and for the web (WebAssembly, run by node), plays Freedoom's demo1 under the harness with
 # sw and swsplit, and checks that all three give the same game state every tic and the same
-# frames. On macOS rt plays it too.
+# frames. On macOS rt plays it too. The page's build (WebGPU) is built and kept, not run.
 name: build
 
 on:
@@ -138,6 +138,58 @@ jobs:
         with:
           name: run-web
           path: run
+
+  # The page: the browser's build with rt on WebGPU. No browser runs it here; the site folder
+  # (index.html, boot.js, doom.js, doom.wasm) is kept as an artifact.
+  web-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DAWN: v20261209.214942
+      DAWN_SHA: a7b7e01214203c12146cd6e136360edc20ef8bda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.4
+
+      # Its headers and dxc only.
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.1
+          cache: true
+
+      # Tint (SPIR-V to WGSL) and the emdawnwebgpu port of the same Dawn release.
+      - name: Dawn
+        run: |
+          base=https://github.com/google/dawn/releases/download/$DAWN
+          mkdir dawn
+          curl -sL $base/Dawn-$DAWN_SHA-ubuntu-latest-Release.tar.gz | tar xz -C dawn --strip-components=1
+          curl -sL -o port.zip $base/emdawnwebgpu_pkg-$DAWN.zip
+          python3 -m zipfile -e port.zip .
+          test -x dawn/bin/tint && test -f emdawnwebgpu_pkg/emdawnwebgpu.port.py
+          echo "DAWN_DIR=$PWD/dawn" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDOOM_RT_WGPU=ON \
+            -DRT_EMDAWNWEBGPU=$PWD/emdawnwebgpu_pkg/emdawnwebgpu.port.py
+          cmake --build build -j4 > build.log 2>&1 || { grep -E "error" build.log; exit 1; }
+
+      # Nothing but the four files may be in the folder a host serves: no game data.
+      - name: The site folder
+        run: |
+          test "$(ls build/site | sort | tr '\n' ' ')" = "boot.js doom.js doom.wasm index.html "
+          ls -l build/site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: build/site
 
   compare:
     needs: [build, web]

@@ -53,16 +53,47 @@
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
 
-// The browser's next frame: its vsync, and the page's events run meanwhile. A hidden tab has
-// no frames, so 100 ms at most; node has none at all.
-EM_ASYNC_JS(void, I_WebFrame, (void), {
+// The browser's next frame: its vsync, and the page's events run meanwhile; node has none. A
+// hidden tab has no frames: the game waits here until it shows again (Module.runHidden: tests
+// in a background tab, 100 ms a frame) and gets back the ms it has spent hidden so far.
+EM_ASYNC_JS(double, I_WebFrame, (void), {
+    if (typeof requestAnimationFrame != 'function')
+    {
+	await new Promise((resolve) => setTimeout(resolve, 0));
+	return 0;
+    }
+    // For the page's frame graph: this frame's work ended here, its wait begins.
+    let begun = performance.now();
+    if (document.hidden && !Module.runHidden)
+    {
+	const since = performance.now();
+	begun = 0;
+	await new Promise((resolve) => {
+	    const shown = () => {
+		if (document.hidden)
+		    return;
+		document.removeEventListener('visibilitychange', shown);
+		resolve();
+	    };
+	    document.addEventListener('visibilitychange', shown);
+	});
+	Module.hiddenMs = (Module.hiddenMs || 0) + performance.now() - since;
+    }
     await new Promise((resolve) => {
-	if (typeof requestAnimationFrame != 'function')
-	    return setTimeout(resolve, 0);
 	const timer = setTimeout(resolve, 100);
 	requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
     });
+    if (Module.frameTimed)
+	Module.frameTimed(begun, performance.now());
+    return Module.hiddenMs || 0;
 });
+
+EM_JS(int, I_WebHidden, (void), {
+    return typeof document == 'object' && document.hidden && !Module.runHidden ? 1 : 0;
+});
+
+// The time the tab was hidden is not the game's: the clock stands still for it.
+static double	web_hidden_ms;
 #endif
 
 
@@ -134,6 +165,9 @@ int64_t I_GetTimeFixed (void)
 
     // Whole seconds apart, or counter * 35 * 65536 overflows after days.
     ticks = (int64_t) (SDL_GetPerformanceCounter () - base);
+#ifdef __EMSCRIPTEN__
+    ticks -= (int64_t) (web_hidden_ms * (double) freq / 1000.0);
+#endif
     return ticks / (int64_t) freq * TICRATE * FRACUNIT
 	+ ticks % (int64_t) freq * TICRATE * FRACUNIT / (int64_t) freq;
 }
@@ -148,7 +182,14 @@ void I_Sleep (int ms)
     if (fixedfps)
 	virtualclock += (int64_t) ms * fixedfps;
     else
+    {
+#ifdef __EMSCRIPTEN__
+	// Capped frames wait here, not for the browser's frame.
+	if (I_WebHidden ())
+	    web_hidden_ms = I_WebFrame ();
+#endif
 	SDL_Delay (ms);
+    }
 }
 
 void I_LimitFrameRate (int fps)
@@ -161,7 +202,7 @@ void I_LimitFrameRate (int fps)
 #ifdef __EMSCRIPTEN__
     // Every frame, presented or not: a loop that never waits would freeze the page.
     if (!fixedfps)
-	I_WebFrame ();
+	web_hidden_ms = I_WebFrame ();
 #endif
     if (fixedfps || fps <= 0)
     {

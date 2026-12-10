@@ -164,10 +164,12 @@ void OnDevice(WGPURequestDeviceStatus status, WGPUDevice device, WGPUStringView 
 	wg.device = device;
 }
 
+// WgpuShutdown destroys the device; destroyed by anyone else (a page's script) it is lost.
+bool closing;
+
 void OnLost(WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringView message, void *, void *)
 {
-	// Destroyed: our own shutdown.
-	if (reason != WGPUDeviceLostReason_Destroyed && reason != WGPUDeviceLostReason_CallbackCancelled)
+	if (reason != WGPUDeviceLostReason_CallbackCancelled && !(reason == WGPUDeviceLostReason_Destroyed && closing))
 		DiagGpuError("device lost", Text(message), true);
 }
 
@@ -544,8 +546,10 @@ void WgpuShutdown()
 		wgpuQueueRelease(wg.queue);
 	if (wg.device)
 	{
+		closing = true;
 		wgpuDeviceDestroy(wg.device);
 		wgpuDeviceRelease(wg.device);
+		closing = false;
 	}
 	if (wg.adapter)
 		wgpuAdapterRelease(wg.adapter);

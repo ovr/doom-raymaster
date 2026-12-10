@@ -37,6 +37,7 @@
 #include "m_argv.h"
 #include "d_main.h"
 #include "d_replay.h"
+#include "m_menu.h"
 
 #include "doomdef.h"
 
@@ -88,6 +89,41 @@ static float		win_mousedy;
 
 // Keys held down, released by hand when the window loses focus.
 static byte		win_keydown[256];
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#include <emscripten/html5.h>
+
+// A page holds the mouse only under pointer lock, which the browser gives on a click and takes
+// back on Esc without a key event; unlocked, the cursor moving over the canvas is not a turn.
+// Bit 0: locked; bit 1: the page has the focus (the lock went by Esc, not to another window).
+EM_JS(int, I_WebLocked, (void), {
+    if (typeof document != 'object')
+	return 0;
+    return (document.pointerLockElement === Module.canvas ? 1 : 0) | (document.hasFocus() ? 2 : 0);
+});
+
+void M_ClearMenus (void);
+extern int		messageToPrint;
+
+// The page's own fullscreen (boot.js): the whole document, so its overlays stay; -1 without it.
+EM_JS(int, I_WebFullscreen, (int toggle), {
+    if (typeof document != 'object' || !Module.pageFullscreen)
+	return -1;
+    if (toggle)
+	Module.pageFullscreen();
+    return document.fullscreenElement ? 1 : 0;
+});
+
+static int		web_width;	// the canvas in device pixels as the page measured it
+static int		web_height;
+static boolean		win_locked;
+static boolean		win_lockmenu;	// the menu is up because the lock went: a click resumes
+static uint64_t		win_esc;	// when Esc last came as a key (fullscreen locks the keyboard)
+#define I_MouseHeld()	(win_usemouse && win_locked)
+#else
+#define I_MouseHeld()	win_grabbed
+#endif
 
 
 // Translates a key by its position (US layout) to a DOOM key, 0 for none,
@@ -233,8 +269,55 @@ static void I_UpdateGrab (void)
     if (grab == win_grabbed)
 	return;
     win_grabbed = grab;
+#ifdef __EMSCRIPTEN__
+    // The page asks for the pointer lock itself, on a click (boot.js): two askers would race.
+    if (!strcmp (SDL_GetCurrentVideoDriver (), "emscripten"))
+	return;
+#endif
     SDL_SetWindowRelativeMouseMode (win_window, grab);
 }
+
+#ifdef __EMSCRIPTEN__
+// The browser keeps the Esc that ends the lock, so the lock's end stands for the key: the menu
+// opens, or an open one steps back. To another window it only opens; a click then resumes.
+static void I_WebLock (void)
+{
+    event_t	event;
+    int		state;
+
+    state = I_WebLocked ();
+    if (!menuactive)
+	win_lockmenu = false;
+    if (win_locked == (state & 1))
+	return;
+    win_locked = state & 1;
+    if (win_locked)
+    {
+	if (win_lockmenu && menuactive && !messageToPrint)
+	    M_ClearMenus ();
+	win_lockmenu = false;
+	return;
+    }
+    I_ReleaseInput ();
+    // Fullscreen locks the keyboard: Esc came as a key and did it all itself.
+    if (SDL_GetTicks () - win_esc < 500)
+	return;
+    if (!menuactive)
+    {
+	M_StartControlPanel ();
+	win_lockmenu = true;
+    }
+    else if (state & 2)
+    {
+	event.type = ev_keydown;
+	event.data1 = KEY_ESCAPE;
+	event.data2 = event.data3 = 0;
+	D_PostEvent (&event);
+	event.type = ev_keyup;
+	D_PostEvent (&event);
+    }
+}
+#endif
 
 static void I_MouseButton (int button, boolean down)
 {
@@ -258,12 +341,20 @@ static void I_MouseButton (int button, boolean down)
 
 static boolean I_Fullscreen (void)
 {
+#ifdef __EMSCRIPTEN__
+    if (I_WebFullscreen (0) >= 0)
+	return I_WebFullscreen (0);
+#endif
     return (SDL_GetWindowFlags (win_window) & SDL_WINDOW_FULLSCREEN) != 0;
 }
 
 // Borderless fullscreen on the window's display and back.
 static void I_ToggleFullscreen (void)
 {
+#ifdef __EMSCRIPTEN__
+    if (I_WebFullscreen (1) >= 0)
+	return;
+#endif
     SDL_SetWindowFullscreen (win_window, !I_Fullscreen ());
     SDL_SyncWindow (win_window);
 }
@@ -320,6 +411,21 @@ static void I_Present (void)
 }
 
 
+#ifdef __EMSCRIPTEN__
+// The page's ResizeObserver (boot.js): the canvas' box in device pixels, which SDL's size of
+// whole CSS pixels times the ratio misses by one. Called between frames, from JavaScript.
+EMSCRIPTEN_KEEPALIVE void I_WebResize (int width, int height)
+{
+    web_width = width;
+    web_height = height;
+    if (!win_ready)
+	return;
+    emscripten_set_canvas_element_size ("#canvas", width, height);
+    if (win_rt)
+	RT_Resize (width, height);
+}
+#endif
+
 // Called as each event is pushed, also from inside a move or a live resize, while the game loop
 // waits there (Windows' modal loop, macOS live resize): the size follows and the last frame shows.
 static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
@@ -329,6 +435,11 @@ static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
     switch (ev->type)
     {
       case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+#ifdef __EMSCRIPTEN__
+	// The page's size follows (I_WebResize), and is the exact one.
+	if (web_width)
+	    break;
+#endif
 	if (win_rt)
 	    RT_Resize (ev->window.data1, ev->window.data2);
 	break;
@@ -442,6 +553,10 @@ void I_PumpEvents (void)
 		    I_ToggleFullscreen ();
 		break;
 	    }
+#ifdef __EMSCRIPTEN__
+	    if (ev.key.scancode == SDL_SCANCODE_ESCAPE)
+		win_esc = SDL_GetTicks ();
+#endif
 	    if (!ev.key.repeat)
 		I_PostKey (ev_keydown, ev.key.scancode);
 	    break;
@@ -451,7 +566,7 @@ void I_PumpEvents (void)
 	    break;
 
 	  case SDL_EVENT_MOUSE_MOTION:
-	    if (win_grabbed)
+	    if (I_MouseHeld ())
 	    {
 		win_mousedx += ev.motion.xrel;
 		win_mousedy += ev.motion.yrel;
@@ -460,7 +575,7 @@ void I_PumpEvents (void)
 
 	  case SDL_EVENT_MOUSE_BUTTON_DOWN:
 	  case SDL_EVENT_MOUSE_BUTTON_UP:
-	    if (win_grabbed)
+	    if (I_MouseHeld ())
 		I_MouseButton (ev.button.button, ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
 	    break;
 
@@ -468,6 +583,11 @@ void I_PumpEvents (void)
 	    break;
 	}
     }
+
+#ifdef __EMSCRIPTEN__
+    if (win_usemouse)
+	I_WebLock ();
+#endif
 
     if (win_quit)
 	I_Quit ();
@@ -967,4 +1087,8 @@ void I_InitGraphics(void)
 
     SDL_AddEventWatch (I_EventWatch, NULL);
     win_ready = true;
+#ifdef __EMSCRIPTEN__
+    if (web_width)
+	I_WebResize (web_width, web_height);
+#endif
 }

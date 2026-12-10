@@ -168,13 +168,21 @@ if(EMSCRIPTEN)
 	if(DOOM_WEB_NODE)
 		target_link_options(doom PRIVATE -sENVIRONMENT=node,worker -sNODERAWFS=1 -sPTHREAD_POOL_SIZE=4)
 	else()
-		# The page (web/) starts it: boot.js writes the IWAD, mounts /save in IndexedDB, then runs main.
+		# The page (web/) starts it: boot.js writes the IWAD, mounts /save in IndexedDB, then runs main,
+		# and saves the config (M_SaveDefaults) when the tab is hidden: a closed tab never quits.
 		target_link_options(doom PRIVATE -sENVIRONMENT=web,worker -sFORCE_FILESYSTEM=1 -lidbfs.js
 			-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency
+			-sEXPORTED_FUNCTIONS=_main,_M_SaveDefaults,_I_WebResize
 			-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency)
+		# site/: the files a server needs and nothing else. The page is also copied beside doom.js.
+		set(site ${CMAKE_CURRENT_BINARY_DIR}/site)
 		foreach(file index.html boot.js)
 			configure_file(${CMAKE_CURRENT_SOURCE_DIR}/web/${file} ${CMAKE_CURRENT_BINARY_DIR}/${file} COPYONLY)
+			configure_file(${CMAKE_CURRENT_SOURCE_DIR}/web/${file} ${site}/${file} COPYONLY)
 		endforeach()
+		add_custom_command(TARGET doom POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE_DIR:doom>/doom.js $<TARGET_FILE_DIR:doom>/doom.wasm ${site}
+			VERBATIM)
 	endif()
 endif()
 
