@@ -24,10 +24,10 @@ extern int rt_lighting;
 // overrides it for a run.
 extern char *rt_voxelpack;
 
-// The showcase's state at start (config: rtsplit, rtsplitpos in %, rtshow, rtao in %, rtaorange)
-// and its keys. The keys switch the run's state only; the config keeps what it had.
-extern int rt_split, rt_splitpos, rt_show, rt_ao, rt_aorange;
-extern int key_rtlight, key_rtsplit, key_rtshow, key_rtao, key_rtsplitleft, key_rtsplitright;
+// The showcase's state at start (config: rtsplit, rtsplitpos in %, rtshow, rtao in %, rtaorange,
+// rtvoxels) and its keys. The keys switch the run's state only; the config keeps what it had.
+extern int rt_split, rt_splitpos, rt_show, rt_ao, rt_aorange, rt_voxels;
+extern int key_rtlight, key_rtsplit, key_rtshow, key_rtao, key_rtsplitleft, key_rtsplitright, key_rtvoxels;
 
 // The lighting the modern view starts with: -rtlight classic|path, else the config's rtlight.
 int RTG_StartLighting (void);

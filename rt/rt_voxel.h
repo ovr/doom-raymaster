@@ -55,6 +55,7 @@ const VoxelModel *VoxelModelOf(int32_t frame);
 // The model's number, -1 for none; models are numbered from 0 to VoxelModelCount() - 1.
 int32_t VoxelModelIndex(int32_t frame);
 int32_t VoxelModelCount();
+int32_t VoxelFrameCount();
 const VoxelModel &VoxelModelAt(int32_t model);
 void VoxelShutdown();
 
@@ -63,8 +64,11 @@ void VoxelShutdown();
 void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level);
 // The BLAS of a frame's model, built now if the level did not list the frame; 0 for none.
 VkDeviceAddress VoxelBlas(int32_t frame, int32_t &model);
-// GpuVoxelModel per model.
+// GpuVoxelModel per sprite frame: its model's, zero where none is built.
 VkDeviceAddress VoxelModelTable();
+// The showcase's switch: things with a model drawn as voxels (1) or as cards.
+void VoxelSetShown(bool shown);
+bool VoxelShown();
 void VoxelGpuDestroy();
 
 }

@@ -43,8 +43,9 @@ static_assert(sizeof(GpuSeg) == 32 && sizeof(GpuSurface) == 16 && sizeof(GpuText
 
 namespace {
 
-constexpr uint32_t kMaxInstances = 16;
-constexpr uint32_t kInstances = 3;		// the world, the things, the masked middles
+constexpr uint32_t kInstances = 3;		// the world, the things, the masked middles; then voxel things
+constexpr uint32_t kMaxInstances = kInstances + RT_MAX_VOXEL_THINGS;
+static_assert(kInstances == RT_VOXEL_INSTANCE_BASE);
 // Begin and end of: the world's BLASes, trace and shade, things BLAS and TLAS, things_cs.
 constexpr uint32_t kQueriesPerFrame = 8;
 constexpr uint32_t kRefitsPerBuild = 64;
@@ -79,7 +80,8 @@ struct World
 
 	Buffer dst, hits, depth, final, readback;
 	const Buffer *shown = nullptr;	// dst or final: what palette_cs got last
-	Buffer tlasBuffer, instances, scratch;
+	Buffer tlasBuffer, scratch;
+	Buffer instances[kFramesInFlight];	// host-visible, written before the frame records
 	VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
 	VkDeviceSize tlasScratch = 0;
 
@@ -122,7 +124,7 @@ struct World
 	std::vector<uint8_t> mask;
 
 	Stats traceTime, buildTime, tlasTime, thingsTime;
-	uint64_t thingsInBlas = 0;
+	uint64_t thingsInBlas = 0, voxelThings = 0;
 
 	uint32_t frames = 0;
 	double matchSum = 0, worst = 2;
@@ -256,12 +258,12 @@ VkAccelerationStructureGeometryKHR TriangleGeometry(bool masked = false)
 	return g;
 }
 
-VkAccelerationStructureGeometryKHR InstanceGeometry()
+VkAccelerationStructureGeometryKHR InstanceGeometry(uint32_t frame)
 {
 	VkAccelerationStructureGeometryKHR g = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
 	g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
 	g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-	g.geometry.instances.data.deviceAddress = w.instances.address;
+	g.geometry.instances.data.deviceAddress = w.instances[frame].address;
 	return g;
 }
 
@@ -331,10 +333,12 @@ bool WorldCreate(bool compare, bool refit)
 		|| !CreateBuffer(w.hits, kScreenPixels * 4, kShaderBuffer, Memory::Gpu, "classic.hits")
 		|| !CreateBuffer(w.depth, kScreenPixels * 4, kShaderBuffer, Memory::Gpu, "classic.depth")
 		|| (compare && !CreateBuffer(w.readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback,
-			"compare.readback"))
-		|| !CreateBuffer(w.instances, sizeof(VkAccelerationStructureInstanceKHR) * kMaxInstances,
-			kBuildInput | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, "world.instances"))
+			"compare.readback")))
 		return false;
+	for (Buffer &b : w.instances)
+		if (!CreateBuffer(b, sizeof(VkAccelerationStructureInstanceKHR) * kMaxInstances, kBuildInput, Memory::Upload,
+				"world.instances"))
+			return false;
 
 	VkQueryPoolCreateInfo qi = { VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO };
 	qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
@@ -344,7 +348,7 @@ bool WorldCreate(bool compare, bool refit)
 
 	// The TLAS is made once, big enough for every level, so set 0 is written before any frame.
 	const VkAccelerationStructureBuildSizesInfoKHR sizes =
-		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, InstanceGeometry(), kMaxInstances);
+		BuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, InstanceGeometry(0), kMaxInstances);
 	w.tlasScratch = sizes.buildScratchSize;
 	if (!CreateAccel(w.tlasBuffer, w.tlas, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
 			sizes.accelerationStructureSize, "world.tlas"))
@@ -378,7 +382,9 @@ void WorldDestroy()
 		vkDestroyPipeline(ctx.device, w.shade, nullptr);
 	for (Image &img : w.images)
 		DestroyImage(img);
-	for (Buffer *b : { &w.dst, &w.final, &w.hits, &w.depth, &w.readback, &w.tlasBuffer, &w.instances, &w.scratch,
+	for (Buffer &b : w.instances)
+		DestroyBuffer(b);
+	for (Buffer *b : { &w.dst, &w.final, &w.hits, &w.depth, &w.readback, &w.tlasBuffer, &w.scratch,
 			&w.textures, &w.colormaps, &w.tables })
 		DestroyBuffer(*b);
 	w = World();
@@ -668,17 +674,23 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 
 	// The things' AABBs first: growing their BLAS moves it, and the instances name it.
 	const VkDeviceAddress thingsBlas = ThingsPrepare(frame, w.frame);
-	VkAccelerationStructureInstanceKHR instances[kInstances] = {};
+	VkAccelerationStructureInstanceKHR *instances = (VkAccelerationStructureInstanceKHR *)w.instances[frame].mapped;
 	const VkDeviceAddress blases[kInstances] = { w.blasAddress, thingsBlas, w.maskedBlasAddress };
 	const uint32_t masks[kInstances] = { RT_MASK_WORLD, RT_MASK_THINGS, RT_MASK_MASKED };
 	for (uint32_t i = 0; i < kInstances; i++)
 	{
 		VkAccelerationStructureInstanceKHR &instance = instances[i];
+		instance = {};
 		instance.transform.matrix[0][0] = instance.transform.matrix[1][1] = instance.transform.matrix[2][2] = 1.0f;
 		instance.mask = masks[i];
 		instance.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
 		instance.accelerationStructureReference = blases[i];	// 0: inactive
 	}
+	const std::vector<VkAccelerationStructureInstanceKHR> &voxels = ThingsVoxelInstances();
+	const uint32_t numInstances = kInstances + (uint32_t)std::min<size_t>(voxels.size(), RT_MAX_VOXEL_THINGS);
+	if (numInstances > kInstances)
+		memcpy(instances + kInstances, voxels.data(), (numInstances - kInstances) * sizeof(VkAccelerationStructureInstanceKHR));
+	vmaFlushAllocation(ctx.allocator, w.instances[frame].allocation, 0, numInstances * sizeof(VkAccelerationStructureInstanceKHR));
 
 	PassScope worldPass(cmd, "world");
 	const uint32_t query = frame * kQueriesPerFrame;
@@ -686,7 +698,6 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 	// The frame before may still trace the BLASes this one rebuilds, or read w.dst.
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT);
-	vkCmdUpdateBuffer(cmd, w.instances.buffer, 0, sizeof(instances), instances);
 
 	const bool rebuild = !w.built || w.key != w.builtKey;
 	if (rebuild)
@@ -704,9 +715,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		Push(cmd, hp);
 		vkCmdDispatch(cmd, (w.vertexCount + 63) / 64, 1, 1);
 	}
-	// vkCmdUpdateBuffer runs in the clear stage.
-	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT,
-		VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
 		VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_2_SHADER_READ_BIT);
 	if (rebuild)
 	{
@@ -735,7 +744,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
 	{
 		PassScope pass(cmd, "world.tlas");
-		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, w.tlas, InstanceGeometry(), kInstances);
+		Build(cmd, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, w.tlas, InstanceGeometry(frame), numInstances);
 	}
 	vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, w.queries, query + 5);
 	GlobalBarrier(cmd, VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
@@ -743,6 +752,7 @@ WorldOutput WorldRecord(VkCommandBuffer cmd, UploadRing &upload, uint32_t frame,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR);
 	w.tlasTimed[frame] = true;
 	w.thingsInBlas += ThingsInBlas();
+	w.voxelThings += numInstances - kInstances;
 
 	out.frame = view;
 	out.sectors = sectors;
@@ -936,9 +946,10 @@ void WorldReport()
 			w.traceTime.count, w.traceTime.Mean(), w.traceTime.max,
 			w.buildTime.count, w.triangleCount, w.maskedTriangles, w.buildTime.Mean(), w.buildTime.max);
 	if (w.tlasTime.count)
-		printf("RT things: things BLAS and TLAS %.3f ms mean, %.3f ms max, %.1f things in the BLAS; "
+		printf("RT things: things BLAS and TLAS %.3f ms mean, %.3f ms max, %.1f things in the BLAS, %.1f voxel things; "
 			"things_cs %.3f ms mean, %.3f ms max over %u frames\n", w.tlasTime.Mean(), w.tlasTime.max,
-			(double)w.thingsInBlas / w.tlasTime.count, w.thingsTime.Mean(), w.thingsTime.max, w.thingsTime.count);
+			(double)w.thingsInBlas / w.tlasTime.count, (double)w.voxelThings / w.tlasTime.count, w.thingsTime.Mean(),
+			w.thingsTime.max, w.thingsTime.count);
 	if (w.compare && w.frames)
 	{
 		printf("RT compare: %u frames, view pixels matching: mean %.3f%%, worst %.3f%% (tic %d)\n",

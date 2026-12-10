@@ -1118,6 +1118,11 @@ int32_t VoxelModelCount()
 	return (int32_t)V.models.size();
 }
 
+int32_t VoxelFrameCount()
+{
+	return (int32_t)V.frameModel.size();
+}
+
 const VoxelModel &VoxelModelAt(int32_t model)
 {
 	return V.models[model];

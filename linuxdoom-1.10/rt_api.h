@@ -99,12 +99,16 @@ typedef struct
     int32_t	show;		// RT_SHOW_*, right of the divider
     float	ao;		// the fill's occlusion: 0 none, 1 full
     float	aorange;	// its rays' length, map units
+    int32_t	voxels;		// 1: things with a voxel model drawn as the model, 0: all as cards
 } rt_showcase_t;
 
 void RT_SetShowcase (const rt_showcase_t *showcase);
 
 // 1 when the modern view can path trace: the showcase's switches have something to show.
 int RT_PathReady (void);
+
+// 1 when the modern view has voxel models of sprite frames to show.
+int RT_VoxelsReady (void);
 
 // The modern view's render size: width x height, or 0x0 to follow the window. Its targets are made
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.

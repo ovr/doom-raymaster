@@ -38,12 +38,24 @@ struct VoxelGpu
 	VkQueryPool queries = VK_NULL_HANDLE;
 	Buffer indices;		// 0 1 2 0 2 3, 4 5 6 4 6 7, ...: every geometry's quads
 	uint32_t indexQuads = 0;
-	Buffer table;		// GpuVoxelModel per model, host-visible
+	Buffer table;		// GpuVoxelModel per sprite frame, host-visible
 	std::vector<GpuModel> models;
 	std::vector<uint8_t> needed;
+	bool shown = true;
 };
 
 VoxelGpu G;
+
+// The table's entries of every frame that shows the model.
+void WriteEntries(int32_t id, const GpuVoxelModel &entry)
+{
+	if (!G.table.mapped)
+		return;
+	for (int32_t f = 0; f < VoxelFrameCount(); f++)
+		if (VoxelModelIndex(f) == id)
+			memcpy(G.table.mapped + f * sizeof(GpuVoxelModel), &entry, sizeof(entry));
+	vmaFlushAllocation(ctx.allocator, G.table.allocation, 0, VK_WHOLE_SIZE);
+}
 
 void FreeModel(int32_t id)
 {
@@ -52,8 +64,7 @@ void FreeModel(int32_t id)
 	DestroyBuffer(m.volume);
 	m.address = 0;
 	m.triangles = 0;
-	if (G.table.mapped)
-		memset(G.table.mapped + id * sizeof(GpuVoxelModel), 0, sizeof(GpuVoxelModel));
+	WriteEntries(id, GpuVoxelModel{});
 }
 
 bool Prepare()
@@ -71,8 +82,8 @@ bool Prepare()
 	}
 	G.models.resize(count);
 	DestroyBuffer(G.table);
-	if (!CreateBuffer(G.table, std::max<VkDeviceSize>(count, 1) * sizeof(GpuVoxelModel), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-			Memory::Upload, "voxel.models"))
+	if (!CreateBuffer(G.table, std::max<VkDeviceSize>(VoxelFrameCount(), 1) * sizeof(GpuVoxelModel),
+			VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, Memory::Upload, "voxel.models"))
 		return false;
 	memset(G.table.mapped, 0, G.table.size);
 	return true;
@@ -263,9 +274,8 @@ bool BuildBatch(Pending *batch, uint32_t count)
 		entry.sx = (uint)model.sx;
 		entry.sy = (uint)model.sy;
 		entry.sz = (uint)model.sz;
-		memcpy(G.table.mapped + p.id * sizeof(GpuVoxelModel), &entry, sizeof(entry));
+		WriteEntries(p.id, entry);
 	}
-	vmaFlushAllocation(ctx.allocator, G.table.allocation, 0, VK_WHOLE_SIZE);
 	DestroyBuffer(scratch);
 	DestroyBuffer(staging);
 	DestroyBuffer(vertices);
@@ -379,6 +389,16 @@ VkDeviceAddress VoxelBlas(int32_t frame, int32_t &model)
 VkDeviceAddress VoxelModelTable()
 {
 	return G.table.address;
+}
+
+void VoxelSetShown(bool shown)
+{
+	G.shown = shown;
+}
+
+bool VoxelShown()
+{
+	return G.shown;
 }
 
 void VoxelGpuDestroy()

@@ -19,6 +19,7 @@
 #include "rt_diag.h"
 #include "rt_things.h"
 #include "rt_path.h"
+#include "rt_voxel.h"
 
 #include "view_cs.h"
 #include "composite_cs.h"
@@ -220,6 +221,8 @@ void ViewPrepare(const Layout &layout)
 	const ThingsFrustum frustum = MakeFrustum(vw.camera, vw.rect);
 	ThingsSetFrustum(&frustum);
 	ThingsKeepAll(PathOn());
+	// The path tracer does not take voxels yet: they would vanish from its view.
+	ThingsUseVoxels(VoxelShown() && !PathOn());
 }
 
 bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
@@ -262,6 +265,8 @@ bool ViewRecord(VkCommandBuffer cmd, UploadRing &upload, const WorldOutput &worl
 		d.translations = things.translations;
 		d.psprites = things.psprites;
 		d.numthings = things.numthings;
+		d.numvoxels = things.numvoxels;
+		d.voxelModels = things.numvoxels ? VoxelModelTable() : 0;
 	}
 	d.maskedTriSurface = world.maskedTriSurface;
 	d.area = { layout.areaX, layout.areaY, layout.areaW, layout.areaH };

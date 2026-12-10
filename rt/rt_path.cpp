@@ -9,6 +9,7 @@
 #include "rt_nrd.h"
 #include "rt_stats.h"
 #include "rt_diag.h"
+#include "rt_voxel.h"
 
 #include "pt_gbuffer_cs.h"
 #include "pt_light_cs.h"
@@ -322,7 +323,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	lf.sides = f.world->sideState;
 	lf.translation = f.world->translationState;
 	lf.things = f.things->list;
-	lf.numthings = f.things->numthings;
+	lf.numthings = f.things->numthings + f.things->numvoxels;
 	lf.grid = p.options.lightgrid != 0;
 	LightsOutput lights;
 	const auto start = std::chrono::steady_clock::now();
@@ -550,8 +551,15 @@ void RT_SetPathOptions(const rt_path_options_t *options)
 
 void RT_SetShowcase(const rt_showcase_t *showcase)
 {
-	if (showcase)
-		PathSetShowcase(*showcase);
+	if (!showcase)
+		return;
+	PathSetShowcase(*showcase);
+	VoxelSetShown(showcase->voxels != 0);
+}
+
+int RT_VoxelsReady(void)
+{
+	return VoxelModelCount() > 0;
 }
 
 int RT_PathReady(void)

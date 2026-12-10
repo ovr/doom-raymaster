@@ -4,11 +4,13 @@
 
 // A thing's AABB holds its sprite card at every rotation, so a ray through any pixel the card
 // covers enters the box; things_cs or view_cs builds the card itself. Left out: things outside
-// the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit.
+// the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit. In the
+// modern view a thing with a voxel model is an instance of the model's BLAS instead.
 
 #include "rt_things.h"
 #include "rt_accel.h"
 #include "rt_diag.h"
+#include "rt_voxel.h"
 
 #include "things_cs.h"
 
@@ -45,8 +47,11 @@ struct Things
 	std::vector<FrameBounds> bounds;
 
 	bool given = false;
-	std::vector<rt_thing_t> all, visible;	// visible: in front of the view, in the BLAS
-	bool frustumSet = false, keepAll = false;
+	std::vector<rt_thing_t> all, visible;	// visible: the cards in the BLAS, then the voxel things
+	std::vector<rt_thing_t> voxelThings;
+	std::vector<VkAccelerationStructureInstanceKHR> instances;	// per voxel thing
+	uint32_t numvoxels = 0;
+	bool frustumSet = false, keepAll = false, voxels = false, voxelsFull = false;
 	ThingsFrustum frustum = {};
 	std::unordered_map<int32_t, std::array<float, 3>> last;	// by mobj, as the frame recorded before had it
 	std::vector<std::array<float, 3>> motion;
@@ -329,17 +334,81 @@ void ThingsSetFrustum(const ThingsFrustum *frustum)
 		th.frustum = *frustum;
 }
 
+void ThingsUseVoxels(bool voxels)
+{
+	th.voxels = voxels;
+}
+
+static bool SphereInFrustum(const rt_thing_t &t, double up, double radius)
+{
+	const double c[3] = { t.x / 65536.0 - th.frustum.origin[0], t.y / 65536.0 - th.frustum.origin[1],
+		t.z / 65536.0 + up - th.frustum.origin[2] };
+	for (const float *n : th.frustum.planes)
+		if (n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < -radius)
+			return false;
+	return true;
+}
+
 // The bounding sphere of the thing's frame against the modern view's planes.
 static bool InFrustum(const rt_thing_t &t)
 {
 	const FrameBounds &b = th.bounds[t.frame];
 	const double half = (b.top - b.bottom) / 2;
-	const double c[3] = { t.x / 65536.0 - th.frustum.origin[0], t.y / 65536.0 - th.frustum.origin[1],
-		t.z / 65536.0 + b.bottom + half - th.frustum.origin[2] };
-	const double radius = std::sqrt((double)b.radius * b.radius + half * half) + 2;
-	for (const float *n : th.frustum.planes)
-		if (n[0] * c[0] + n[1] * c[1] + n[2] * c[2] < -radius)
-			return false;
+	return SphereInFrustum(t, b.bottom + half, std::sqrt((double)b.radius * b.radius + half * half) + 2);
+}
+
+static bool InFrustum(const rt_thing_t &t, const VoxelModel &m)
+{
+	const double k = m.scale, half = m.sz * k / 2;
+	const double rx = std::max(std::abs(m.px), std::abs(m.sx - m.px)), ry = std::max(std::abs(m.py), std::abs(m.sy - m.py));
+	return SphereInFrustum(t, k * (m.sz / 2.0 - m.pz), std::sqrt((rx * rx + ry * ry) * k * k + half * half) + 2);
+}
+
+// The model's grid in the map: (cell - pivot) x scale, turned by the mobj's angle and the
+// model's, at the thing.
+static VkAccelerationStructureInstanceKHR VoxelInstance(const rt_thing_t &t, const VoxelModel &m, VkDeviceAddress blas)
+{
+	const double a = t.angle * (6.283185307179586 / 4294967296.0) + m.angle * (3.141592653589793 / 180.0);
+	const double k = m.scale, c = std::cos(a) * k, s = std::sin(a) * k;
+	const double x = t.x / 65536.0, y = t.y / 65536.0, z = t.z / 65536.0;
+	VkAccelerationStructureInstanceKHR i = {};
+	float (*r)[4] = i.transform.matrix;
+	r[0][0] = (float)c;
+	r[0][1] = (float)-s;
+	r[0][3] = (float)(x - c * m.px + s * m.py);
+	r[1][0] = (float)s;
+	r[1][1] = (float)c;
+	r[1][3] = (float)(y - s * m.px - c * m.py);
+	r[2][2] = (float)k;
+	r[2][3] = (float)(z - k * m.pz);
+	i.mask = RT_MASK_VOXEL;
+	i.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+	i.accelerationStructureReference = blas;
+	return i;
+}
+
+// Whether the thing is drawn as its voxel model; one outside the frustum is then not drawn at all.
+static bool VoxelThing(const rt_thing_t &t)
+{
+	if (!th.voxels || !th.frustumSet || (t.flags & RT_THING_SHADOW) || !VoxelModelOf(t.frame))
+		return false;
+	if (th.voxelThings.size() >= RT_MAX_VOXEL_THINGS)
+	{
+		if (!th.voxelsFull)
+			printf("RT voxels: more than %d voxel things in a frame, the rest are cards\n", RT_MAX_VOXEL_THINGS);
+		th.voxelsFull = true;
+		return false;
+	}
+	int32_t model;
+	const VkDeviceAddress blas = VoxelBlas(t.frame, model);
+	if (!blas)
+		return false;
+	const VoxelModel &m = VoxelModelAt(model);
+	if (th.keepAll || InFrustum(t, m))
+	{
+		th.voxelThings.push_back(t);
+		th.instances.push_back(VoxelInstance(t, m, blas));
+	}
 	return true;
 }
 
@@ -347,7 +416,10 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 {
 	th.frame = frame;
 	th.built = 0;
+	th.numvoxels = 0;
 	th.visible.clear();
+	th.voxelThings.clear();
+	th.instances.clear();
 	if (!ThingsShown())
 		return 0;
 
@@ -361,7 +433,7 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 			continue;
 		if (th.frustumSet)
 		{
-			if (th.keepAll || InFrustum(t))
+			if (!VoxelThing(t) && (th.keepAll || InFrustum(t)))
 				th.visible.push_back(t);
 			continue;
 		}
@@ -371,16 +443,22 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 			continue;
 		th.visible.push_back(t);
 	}
-	if (th.visible.empty() || !Grow((uint32_t)th.visible.size()))
-	{
+	if (!th.visible.empty() && !Grow((uint32_t)th.visible.size()))
 		th.visible.clear();
+	const uint32_t cards = (uint32_t)th.visible.size();
+	for (size_t i = 0; i < th.instances.size(); i++)
+		th.instances[i].instanceCustomIndex = cards + (uint32_t)i;
+	th.numvoxels = (uint32_t)th.voxelThings.size();
+	if (!cards)
+	{
+		th.visible = th.voxelThings;
 		return 0;
 	}
 
 	// A ray finds the classic card within a column or two of where id's projection puts it; the
 	// modern card lies in the box.
 	VkAabbPositionsKHR *boxes = (VkAabbPositionsKHR *)th.aabbs[frame].mapped;
-	for (size_t i = 0; i < th.visible.size(); i++)
+	for (size_t i = 0; i < cards; i++)
 	{
 		const rt_thing_t &t = th.visible[i];
 		const FrameBounds &b = th.bounds[t.frame];
@@ -391,7 +469,8 @@ VkDeviceAddress ThingsPrepare(uint32_t frame, const rt_view_t &view)
 			(float)(x + r), (float)(y + r), (float)(z + b.top + margin) };
 	}
 	vmaFlushAllocation(ctx.allocator, th.aabbs[frame].allocation, 0, VK_WHOLE_SIZE);
-	th.built = (uint32_t)th.visible.size();
+	th.built = cards;
+	th.visible.insert(th.visible.end(), th.voxelThings.begin(), th.voxelThings.end());
 	return th.blasAddress;
 }
 
@@ -415,6 +494,11 @@ uint32_t ThingsInBlas()
 	return th.built;
 }
 
+const std::vector<VkAccelerationStructureInstanceKHR> &ThingsVoxelInstances()
+{
+	return th.instances;
+}
+
 void ThingsLimits(GpuLimits &l)
 {
 	l.numthings = (uint32_t)th.visible.size();
@@ -436,7 +520,8 @@ bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 	out.lumps = th.lumps.address;
 	out.translations = th.translations.address;
 	out.psprites = psprites;
-	out.numthings = (uint32_t)th.visible.size();
+	out.numthings = (uint32_t)th.visible.size() - th.numvoxels;
+	out.numvoxels = th.numvoxels;
 	out.list = th.visible.data();
 
 	// A teleport or a new level jumps: no motion rather than a streak.

@@ -324,7 +324,7 @@ static void CheckCommand (scriptcmd_t* c)
     {
 	if (!RTG_ScriptCommand (c->argc - 1, c->argv + 1, false))
 	    I_Error ("%s:%d: rt light classic|path, split off|on|sweep|<0..1>, show <view>, "
-		     "ao <0..1> or aorange <8..1024>", scriptname, c->line);
+		     "ao <0..1>, aorange <8..1024> or voxels on|off", scriptname, c->line);
     }
     else
 	I_Error ("%s:%d: unknown command \"%s\"", scriptname, c->line, cmd);
