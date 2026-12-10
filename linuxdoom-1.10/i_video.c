@@ -725,6 +725,25 @@ static void I_InitPathOptions (void)
     o.sky = I_FloatParm ("-rtsky");
     RT_SetPathOptions (&o);
 }
+
+// -voxels <folder|.pk3|.wad> (else the config's voxels), -novoxelgen, -rtvoxdump <dir>.
+static void I_InitVoxelOptions (void)
+{
+    rt_voxel_options_t	o;
+    int			p;
+
+    memset (&o, 0, sizeof(o));
+    p = M_CheckParm ("-voxels");
+    if (p && p == myargc-1)
+	I_Error ("I_InitGraphics: -voxels <folder|.pk3|.wad>");
+    o.pack = p ? myargv[p+1] : rt_voxelpack && rt_voxelpack[0] ? rt_voxelpack : NULL;
+    o.generate = !M_CheckParm ("-novoxelgen");
+    p = M_CheckParm ("-rtvoxdump");
+    if (p && p == myargc-1)
+	I_Error ("I_InitGraphics: -rtvoxdump <dir>");
+    o.dump = p ? myargv[p+1] : NULL;
+    RT_SetVoxelOptions (&o);
+}
 #endif
 
 
@@ -820,6 +839,7 @@ static void I_InitRenderer (void)
     if (M_CheckParm ("-rtcompare"))
 	flags |= RT_INIT_COMPARE;
     I_InitPathOptions ();
+    I_InitVoxelOptions ();
     win_rt = RT_Init (win_hwnd, flags) != 0;
     // The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
     // software view draw into screens[0] under it, to compare with.

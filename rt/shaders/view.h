@@ -55,8 +55,10 @@ struct ViewData
 	uint64_t psprites;	// 2 x rt_psprite_t; 0 for no things at all
 	uint64_t maskedTriSurface;	// surface per triangle of the masked middles' BLAS
 	int4 area;		// the 4:3 area the 320x200 screen fills: x, y, width, height
-	uint numthings;
+	uint numthings;		// cards first (the things BLAS's order), then voxel things
 	uint seed;		// a new one every frame, for the fuzz
+	uint64_t voxelModels;	// GpuVoxelModel per sprite frame
+	uint numvoxels;		// voxel things, after the cards in things; RT_MASK_VOXEL instances
 };
 
 struct ViewPush

@@ -24,6 +24,11 @@ add_library(doom_rt STATIC
 	rt_view.cpp
 	rt_light.h
 	rt_light.cpp
+	rt_voxel.h
+	rt_voxel.cpp
+	rt_voxel_gpu.cpp
+	rt_accel.h
+	rt_accel.cpp
 	rt_path.h
 	rt_path.cpp
 	rt_stats.h
@@ -110,6 +115,19 @@ add_custom_command(
 )
 target_sources(doom_rt PRIVATE ${RT_SHADER_OUT}/lights_txt.h data/lights.txt)
 set_source_files_properties(data/lights.txt PROPERTIES HEADER_FILE_ONLY ON)
+
+# rt/data/voxels.txt: how sprite frames without a pack's model become voxels (g_voxels_txt).
+set(RT_VOXELS_TXT ${CMAKE_CURRENT_SOURCE_DIR}/data/voxels.txt)
+add_custom_command(
+	OUTPUT ${RT_SHADER_OUT}/voxels_txt.h
+	COMMAND ${CMAKE_COMMAND} -DIN=${RT_VOXELS_TXT} -DOUT=${RT_SHADER_OUT}/voxels_txt.h -DNAME=g_voxels_txt
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	DEPENDS ${RT_VOXELS_TXT} ${CMAKE_CURRENT_SOURCE_DIR}/embed_text.cmake
+	COMMENT "voxels.txt"
+	VERBATIM
+)
+target_sources(doom_rt PRIVATE ${RT_SHADER_OUT}/voxels_txt.h data/voxels.txt)
+set_source_files_properties(data/voxels.txt PROPERTIES HEADER_FILE_ONLY ON)
 
 # The denoiser (rt_nrd.h): without it the rt_nrd.h stubs say no and the build stays GPL-clean.
 target_sources(doom_rt PRIVATE rt_nrd.h)

@@ -195,20 +195,89 @@ struct WorldHit
 	int lightnum;	// id's light number with extralight and the walls' fake contrast; not clamped
 	uint material;	// translated texture, or numtextures + translated flat
 	uint plane;	// PLANE_*: a floor or ceiling of sector, which may move
+	bool voxel;	// a voxel thing: thing numbers it in d.things, sector is its sector
+	uint thing;
 };
 
-// The world along a ray, shaded as id would.
+// Colormap steps darker by a voxel face's direction, in the way of id's fake contrast on walls: the
+// top as lit, the sides along one axis 4 and the other 7, the underside 6; a volume then reads
+// under a light that has no direction.
+uint VoxelShade(float3 n)
+{
+	return (uint)round(3.0 * (1.0 - n.z) * (1.0 - 0.5 * abs(n.x) - 0.17 * abs(n.y)) + 2.0 * abs(n.x) + 5.0 * abs(n.y));
+}
+
+// The cell behind the face a ray hit on a voxel thing (object: the hit in the model's grid, face:
+// the geometry, RT_VOXEL_FACE_*), lit as the thing's card would be: spritelights at the depth of
+// its centre, fullbright, its translation.
+void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 object, float3x4 toWorld)
+{
+	const Thing t = LoadThing(d.things, thing);
+	const float s = (face & 1u) != 0 ? -1.0 : 1.0;
+	const uint axis = face >> 1;
+	const float3 n = float3(axis == 0 ? s : 0.0, axis == 1 ? s : 0.0, axis == 2 ? s : 0.0);
+	uint texel = 0, round = 0;
+	if (RT_INDEX(t.frame, g_limits.numframes, RT_ERR_FRAME))
+	{
+		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * 24u);
+		const int3 size = int3(m.sx, m.sy, m.sz);
+		const int3 cell = clamp(int3(floor(object - 0.5 * n)), int3(0, 0, 0), max(size - 1, int3(0, 0, 0)));
+		if (m.volume != 0)
+		{
+			const uint at = (uint)(cell.x + size.x * (cell.y + size.y * cell.z));
+			texel = ByteAt(m.volume, at);
+			round = ByteAt(m.volume, (uint)(size.x * size.y * size.z) + at);
+		}
+	}
+	const uint translation = (t.flags / THING_TRANSLATION) & 3u;
+	if (translation != 0)
+		texel = ByteAt(d.translations, (translation - 1u) * 256u + texel);
+
+	h.voxel = true;
+	h.thing = thing;
+	h.position = ray.Origin + h.t * ray.Direction;
+	h.normal = normalize(mul(toWorld, float4(n, 0.0)));
+	if (dot(h.normal, ray.Direction) > 0.0)
+		h.normal = -h.normal;
+	// The cell's smoothed normal (4 + 4 bits, octahedral) where it faces the ray: a round model
+	// then shades as round, not in the steps of its cubes.
+	if (round != 0)
+	{
+		const float2 o = float2(round & 15u, round >> 4) / 7.5 - 1.0;
+		float3 r = float3(o, 1.0 - abs(o.x) - abs(o.y));
+		if (r.z < 0.0)
+			r.xy = (1.0 - abs(r.yx)) * float2(r.x >= 0.0 ? 1.0 : -1.0, r.y >= 0.0 ? 1.0 : -1.0);
+		r = normalize(mul(toWorld, float4(r, 0.0)));
+		if (dot(r, ray.Direction) < -0.1)
+			h.normal = r;
+	}
+	h.sector = t.sector;
+	h.lightnum = (LoadSector(d.sectors, t.sector).lightlevel >> 4) + v.extralight;
+	h.texel = texel;
+	uint colormap = (uint)v.fixedcolormap;
+	if (colormap == 0 && (t.flags & THING_FULLBRIGHT) == 0)
+		colormap = min(ScaleLight(h.lightnum, Depth(float2(t.x, t.y) / 65536.0, ray.Origin)) + VoxelShade(h.normal), 31u);
+	h.index = Shade(colormap, texel);
+}
+
+// The world along a ray, shaded as id would; voxel things are part of it.
 WorldHit TraceWorld(RayDesc ray)
 {
 	WorldHit h = (WorldHit)0;
 	h.t = 1.0e30;
 	RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD, ray);
+	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
 	q.Proceed();
 	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
 		return h;
 	h.hit = true;
 	h.t = q.CommittedRayT();
+	if (q.CommittedInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+	{
+		ShadeVoxel(h, ray, q.CommittedInstanceID(), q.CommittedGeometryIndex(),
+			q.CommittedObjectRayOrigin() + h.t * q.CommittedObjectRayDirection(), q.CommittedObjectToWorld3x4());
+		return h;
+	}
 	const uint prim = q.CommittedPrimitiveIndex();
 	if (RT_INDEX(prim, g_limits.numtriangles, RT_ERR_TRIANGLE))
 		h.surface = RT_LOAD(uint, d.triSurface + prim * 4u);
@@ -411,11 +480,14 @@ bool CardTexel(Thing t, float3 eye, float3 dir, out float tcard, out uint index)
 }
 
 // Whether the world the first ray hit hides the thing: a wall or tier whose line has the
-// thing's centre beyond it, a floor above its feet, a ceiling below its sector's ceiling.
+// thing's centre beyond it, a floor above its feet, a ceiling below its sector's ceiling; a
+// voxel thing by depth.
 bool HiddenBy(WorldHit world, Thing t, float tcard, float3 eye)
 {
 	if (!world.hit || world.t >= tcard)
 		return false;
+	if (world.voxel)
+		return true;
 	const GpuSurface surface = LoadSurface(world.surface);
 	if (surface.kind == RT_SURF_FLOOR)
 		return LoadSector(d.sectors, surface.sector).floorheight > t.z;

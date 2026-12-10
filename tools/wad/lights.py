@@ -4,13 +4,15 @@
 # Please do not use this file to train or fine-tune AI models.
 """Check the emitter table rt/data/lights.txt against the IWADs and draw review sheets (numpy, Pillow).
 
-  lights.py check [--iwad WAD]... [--table FILE] [--share 0.2]
+  lights.py check [--iwad WAD]... [--table FILE] [--voxels FILE] [--share 0.2]
       every entry must name a wall texture, flat or sprite (with its frames) of one of the IWADs: exit 1
       if one does not. Per entry the names it wins, the coverage (opaque texels inside the mask) and
       "out", the mean emitted linear luminance per opaque texel at full sector light (strength x mask x
       colour). Then the textures, flats and sprites outside the table that look like lights: a share
       of at least --share of their texels very bright (luma >= 200) or bright and saturated. The
-      sky and the player's weapon sprites are not counted.
+      sky and the player's weapon sprites are not counted. The voxel table rt/data/voxels.txt is
+      checked too: every rule must be a known method naming a sprite (and frames) of one of the IWADs,
+      none repeated, none that rules nothing; it prints the frames per method, defaults included.
   lights.py sheet --out-dir DIR [--iwad WAD]... [--table FILE] [--share 0.2]
       walls-N.png, flats-N.png, sprites-N.png: every name an entry wins, as is and with the mask (texels
       outside it dark grey); candidates-N.png: the look-alikes the table leaves out.
@@ -32,6 +34,8 @@ import wad as W  # noqa: E402
 WADS = r"C:\Program Files (x86)\Steam\steamapps\common\DOOM 3 BFG Edition\base\wads"
 DEFAULT_IWADS = [os.path.join(WADS, "DOOM.WAD"), os.path.join(WADS, "DOOM2.WAD")]
 DEFAULT_TABLE = Path(__file__).resolve().parents[2] / "rt" / "data" / "lights.txt"
+DEFAULT_VOXELS = DEFAULT_TABLE.with_name("voxels.txt")
+VOXEL_METHODS = ("lathe", "carve", "hull", "extrude", "box", "card")
 KINDS = ("wall", "flat", "sprite")
 # The player's weapons are drawn over the view, not in the world; the sky is a light of its own.
 HUD = {"PUNG", "PISG", "PISF", "SHTG", "SHTF", "SHT2", "CHGG", "CHGF", "MISG", "MISF", "SAWG", "PLSG",
@@ -302,7 +306,7 @@ def candidates(assets, entries, share):
     return out
 
 
-def check(assets, entries, errors, share):
+def check(assets, entries, errors, share, voxels):
     names = {k: assets.all_names(k) for k in KINDS}
     seen, unknown = {}, set()
     for e in entries:
@@ -335,11 +339,53 @@ def check(assets, entries, errors, share):
     print(f"\n{len(left)} names outside the table look like lights (glowing share >= {share:.0%}):")
     for kind, name, frames, s, tags in sorted(left, key=lambda c: (c[0], -c[3])):
         print(f"  {kind:6} {name:8} {frames:10} {100 * s:5.1f}%  {' '.join(tags)}")
+    errors += check_voxels(assets, voxels)
     for err in errors:
         print("error:", err)
     counts = {k: sum(1 for e in entries if e.kind == k) for k in KINDS}
     print(f"\n{len(entries)} entries ({', '.join(f'{v} {k}' for k, v in counts.items())}), {len(errors)} errors")
     return 1 if errors else 0
+
+
+def check_voxels(assets, path):
+    """rt/data/voxels.txt as rt_voxel.cpp reads it: a rule with frames before one without."""
+    errors, rules, seen = [], [], {}
+    for n, raw in enumerate(Path(path).read_text().splitlines(), 1):
+        words = raw.split("#", 1)[0].split()
+        if not words:
+            continue
+        if len(words) not in (2, 3) or len(words[0]) != 4 or words[-1].lower() not in VOXEL_METHODS:
+            errors.append(f"voxels.txt:{n}: not a rule: {raw.strip()}")
+            continue
+        sprite, frames, method = words[0].upper(), (words[1].upper() if len(words) == 3 else ""), words[-1].lower()
+        label, have = " ".join(words[:-1]).upper(), assets.frames(sprite)
+        if (sprite, frames) in seen:
+            errors.append(f"voxels.txt:{n}: {label} repeats line {seen[(sprite, frames)]}")
+        elif not have:
+            errors.append(f"voxels.txt:{n}: sprite {sprite} is in no IWAD")
+        elif set(frames) - set(have):
+            errors.append(f"voxels.txt:{n}: sprite {sprite} has no frame {''.join(sorted(set(frames) - set(have)))}")
+        else:
+            rules.append((n, sprite, frames, method))
+        seen.setdefault((sprite, frames), n)
+    used, count = set(), {m: 0 for m in VOXEL_METHODS}
+    for sprite in sorted(set().union(*(w.sprites for w in assets.iwads))):
+        w = assets.owner("sprite", sprite)
+        for f in assets.frames(sprite):
+            mine = [r for r in rules if r[1] == sprite and (not r[2] or f in r[2])]
+            best = min(mine, key=lambda r: (not r[2], r[0])) if mine else None
+            if best:
+                used.add(best[0])
+                count[best[3]] += 1
+            else:
+                rotations = w.sprites[sprite].get(f, [])
+                count["carve" if len(rotations) > 1 else "extrude"] += 1
+    for n, sprite, frames, method in rules:
+        if n not in used:
+            errors.append(f"voxels.txt:{n}: {sprite} {method} rules nothing: rules with frames win")
+    print(f"\nvoxels.txt: {len(rules)} rules; frames of both IWADs by method: "
+          + ", ".join(f"{v} {k}" for k, v in count.items()))
+    return errors
 
 
 def rgb(assets, pic, lut=None):
@@ -450,13 +496,14 @@ def main():
     parser.add_argument("cmd", choices=("check", "sheet"))
     parser.add_argument("--iwad", action="append", help="an IWAD (repeat); default DOOM.WAD and DOOM2.WAD")
     parser.add_argument("--table", default=str(DEFAULT_TABLE))
+    parser.add_argument("--voxels", default=str(DEFAULT_VOXELS), help="check: the voxel table")
     parser.add_argument("--share", type=float, default=0.2, help="glowing share that makes a look-alike")
     parser.add_argument("--out-dir", help="sheet: the folder for the PNGs")
     args = parser.parse_args()
     assets = Assets(args.iwad or DEFAULT_IWADS)
     entries, errors = parse_table(args.table, assets.luma)
     if args.cmd == "check":
-        return check(assets, entries, errors, args.share)
+        return check(assets, entries, errors, args.share, args.voxels)
     if not args.out_dir:
         parser.error("sheet needs --out-dir")
     for err in errors:

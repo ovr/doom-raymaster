@@ -23,6 +23,7 @@
 #include "rt_stats.h"
 #include "rt_nrd.h"
 #include "rt_diag.h"
+#include "rt_voxel.h"
 
 #include "palette_cs.h"
 #include "present_vs.h"
@@ -174,6 +175,7 @@ void DestroyResources()
 	if (!ctx.device)
 		return;
 	vkDeviceWaitIdle(ctx.device);
+	VoxelGpuDestroy();
 	StatsDestroy();
 	PathDestroy();
 	ViewDestroy();
@@ -916,6 +918,7 @@ void RT_LoadResources(const rt_resources_t *resources)
 	{
 		WorldLoadResources(*resources);
 		PathLoadResources(*resources);
+		VoxelLoadResources(*resources);
 	}
 }
 
@@ -925,7 +928,15 @@ void RT_LoadSprites(const rt_sprites_t *sprites)
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
+		if (s.modern)
+			VoxelLoadSprites(*sprites);
 	}
+}
+
+void RT_SetLevelFrames(const int32_t *frames, int32_t count)
+{
+	if (s.ready && !s.failed && s.modern)
+		VoxelSetLevelFrames(frames, count, WorldMapName());
 }
 
 void RT_LoadLevel(const rt_level_t *level)
@@ -980,6 +991,7 @@ void RT_Shutdown(void)
 		DiagReport();
 	}
 	Destroy();
+	VoxelShutdown();
 	fflush(stdout);
 }
 

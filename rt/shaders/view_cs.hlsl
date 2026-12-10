@@ -11,6 +11,7 @@
 //   a floor hit first            if it is above the thing's feet
 //   a ceiling hit first          if it is below the ceiling of the thing's sector
 //   a masked middle              if its line has the thing's centre on the far side
+//   a voxel thing                by depth: it is part of the world the first ray meets
 //
 // The weapon is id's 320x200 sprite scaled into the 4:3 area, over everything. The tracing
 // itself is in view_trace.hlsli, which the path tracer shares.

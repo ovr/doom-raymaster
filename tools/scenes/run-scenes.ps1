@@ -99,7 +99,8 @@ foreach ( $r in $Renderer ) {
 	foreach ( $scene in $selected ) {
 		$dir = Join-Path $Out "$r\$( $scene.Name )"
 		$gameArgs = @( '-iwad', $iwads[$scene.Iwad] ) +
-			@( $scene.Args -split '\s+' | Where-Object { $_ } | ForEach-Object { $_ -replace '\{lab\}', $Lab } ) +
+			@( $scene.Args -split '\s+' | Where-Object { $_ } |
+				ForEach-Object { $_ -replace '\{lab\}', $Lab -replace '\{scenes\}', $PSScriptRoot } ) +
 			@( '-renderer', $r, '-fixedfps', $FixedFps, '-capture', $dir, '-captureat', $scene.Captures, '-captureexit',
 				'-statehash', ( Join-Path $dir 'statehash.txt' ), '-nosound', '-nomouse', '-noactivate' ) + $ExtraArgs
 		$argLine = ( $gameArgs | ForEach-Object { Format-Argument "$_" } ) -join ' '

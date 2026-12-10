@@ -9,6 +9,7 @@
 #include "rt_nrd.h"
 #include "rt_stats.h"
 #include "rt_diag.h"
+#include "rt_voxel.h"
 
 #include "pt_gbuffer_cs.h"
 #include "pt_light_cs.h"
@@ -67,6 +68,7 @@ struct Path
 	uint32_t current = 0;
 	uint64_t lastSerial = ~0ull;
 	bool restart = true;
+	bool voxels = true;		// what the history was made with: voxel things or cards
 	ViewCamera last = {};
 	uint32_t frameIndex = 0;
 	uint32_t signal = PT_SIGNAL_LIGHT;	// what the denoiser's history holds
@@ -322,7 +324,7 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 	lf.sides = f.world->sideState;
 	lf.translation = f.world->translationState;
 	lf.things = f.things->list;
-	lf.numthings = f.things->numthings;
+	lf.numthings = f.things->numthings + f.things->numvoxels;
 	lf.grid = p.options.lightgrid != 0;
 	LightsOutput lights;
 	const auto start = std::chrono::steady_clock::now();
@@ -345,9 +347,11 @@ bool PathRecord(VkCommandBuffer cmd, UploadRing &upload, const PathFrame &f)
 		: show == PT_SHOW_SHADOW ? PT_SIGNAL_SHADOW : show == PT_SHOW_PICKS ? PT_SIGNAL_PICKS : PT_SIGNAL_LIGHT;
 	const float dx = vd.camera.origin.x - p.last.origin.x, dy = vd.camera.origin.y - p.last.origin.y,
 		dz = vd.camera.origin.z - p.last.origin.z;
+	const bool voxels = VoxelShown();
 	const bool restart = p.restart || f.serial != p.lastSerial + 1 || dx * dx + dy * dy + dz * dz > kCut * kCut
-		|| signal != p.signal;
+		|| signal != p.signal || voxels != p.voxels;
 	p.restart = false;
+	p.voxels = voxels;
 	p.lastSerial = f.serial;
 	p.last = vd.camera;
 	p.restarts += restart;
@@ -550,8 +554,15 @@ void RT_SetPathOptions(const rt_path_options_t *options)
 
 void RT_SetShowcase(const rt_showcase_t *showcase)
 {
-	if (showcase)
-		PathSetShowcase(*showcase);
+	if (!showcase)
+		return;
+	PathSetShowcase(*showcase);
+	VoxelSetShown(showcase->voxels != 0);
+}
+
+int RT_VoxelsReady(void)
+{
+	return VoxelModelCount() > 0;
 }
 
 int RT_PathReady(void)

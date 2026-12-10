@@ -309,17 +309,20 @@ default_t	defaults[] =
     {"fps_limit",&fps_limit, 0},
     {"aspect_correct",&aspect_correct, 1},
     {"rtlight",&rt_lighting, 1},
+    {"voxels",&rt_voxelpack, (intptr_t) ""},
     {"rtsplit",&rt_split, 0},
     {"rtsplitpos",&rt_splitpos, 50},
     {"rtshow",&rt_show, 0},
     {"rtao",&rt_ao, 60},
     {"rtaorange",&rt_aorange, 96},
+    {"rtvoxels",&rt_voxels, 1},
     {"key_rtlight",&key_rtlight, KEY_INS},
     {"key_rtsplit",&key_rtsplit, KEY_HOME},
     {"key_rtshow",&key_rtshow, '\\'},
     {"key_rtao",&key_rtao, ';'},
     {"key_rtsplitleft",&key_rtsplitleft, '['},
     {"key_rtsplitright",&key_rtsplitright, ']'},
+    {"key_rtvoxels",&key_rtvoxels, '\''},
 
     {"chatmacro0", &chat_macros[0], (intptr_t) HUSTR_CHATMACRO0 },
     {"chatmacro1", &chat_macros[1], (intptr_t) HUSTR_CHATMACRO1 },
@@ -380,7 +383,7 @@ void M_LoadDefaults (void)
     int		len;
     FILE*	f;
     char	def[80];
-    char	strparm[100];
+    char	strparm[512];	// a path fits: the voxels key holds one
     char*	newstring;
     int		parm;
     boolean	isstring;
@@ -412,7 +415,7 @@ void M_LoadDefaults (void)
 	while (!feof(f))
 	{
 	    isstring = false;
-	    if (fscanf (f, "%79s %[^\n]\n", def, strparm) == 2)
+	    if (fscanf (f, "%79s %511[^\n]\n", def, strparm) == 2)
 	    {
 		if (strparm[0] == '"')
 		{

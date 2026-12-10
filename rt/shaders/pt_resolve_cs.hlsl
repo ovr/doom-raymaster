@@ -128,7 +128,7 @@ float3 Lit(int2 p, out bool sky)
 	if (P.show == PT_SHOW_SHADOW)
 		return saturate(PathLight(p, s)) * (0.4 + 0.6 * grey);
 
-	float level = FillFactor(s.lightnum, s.viewZ, s.normal);
+	float level = FillFactor(s.lightnum, s.viewZ, s.normal, (s.flags & PT_G_VOXEL) != 0);
 	if (v.fixedcolormap > 0 && v.fixedcolormap < 32)
 		level = pow((32.0 - (float)v.fixedcolormap) / 32.0, 2.2);
 	const bool fill = P.show != PT_SHOW_PATH && P.show != PT_SHOW_DIRECT && P.show != PT_SHOW_BOUNCE;

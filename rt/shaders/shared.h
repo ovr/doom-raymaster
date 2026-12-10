@@ -71,6 +71,10 @@ struct PresentPush
 #define RT_MASK_WORLD		1	// opaque walls, floors and ceilings
 #define RT_MASK_THINGS		2	// an AABB per thing: its sprite is a card tested in the candidate loop
 #define RT_MASK_MASKED		4	// masked middles: non-opaque, their texels tested in the candidate loop
+#define RT_MASK_VOXEL		8	// an instance per thing drawn as a voxel model: opaque triangles
+#define RT_MASK_VOXEL_EMIT	16	// one whose frame emits: not opaque, so its own light's rays pass
+#define RT_MAX_VOXEL_THINGS	16384	// more stay cards
+#define RT_VOXEL_INSTANCE_BASE	3	// the TLAS's first voxel instance, after the world, things, masked
 
 struct GpuSurface
 {
@@ -189,6 +193,23 @@ struct GpuSpriteLump
 	int width, height;
 	int leftoffset, topoffset;
 	uint mask[2];		// 8x8 cells of the patch, bit y*8+x set where a texel is covered
+	uint pad;
+};
+
+// A voxel model (rt_voxel_gpu.cpp). Its BLAS has one opaque geometry per face direction, the
+// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner. The volume
+// holds sx x sy x sz PLAYPAL indices, x fastest: the cell behind a hit gives its colour.
+#define RT_VOXEL_FACE_POS_X	0
+#define RT_VOXEL_FACE_NEG_X	1
+#define RT_VOXEL_FACE_POS_Y	2
+#define RT_VOXEL_FACE_NEG_Y	3
+#define RT_VOXEL_FACE_POS_Z	4
+#define RT_VOXEL_FACE_NEG_Z	5
+
+struct GpuVoxelModel
+{
+	uint64_t volume;	// 0: not built
+	uint sx, sy, sz;
 	uint pad;
 };
 
