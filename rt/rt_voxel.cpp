@@ -469,7 +469,8 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 		const rt_sprite_lump_t &l = *views[0];
 		const size_t texels = (size_t)l.width * l.height;
 		std::vector<float> at(texels, 0.0f), want(texels, 0.0f), half(texels, 0.0f);
-		std::vector<int32_t> count(texels, 0), score(texels, INT32_MIN);
+		std::vector<int32_t> count(texels, 0), score(texels, INT32_MIN), placed(texels, 0);
+		std::vector<uint8_t> beside(g.cell.size(), 0);	// within 2 texels of what a side view shows
 		for (int k = 0; k < g.sz; k++)
 		{
 			const int row = (int)std::floor(l.topoffset - (k - m.pz + 0.5));
@@ -492,16 +493,24 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 				}
 				const size_t t = (size_t)row * l.width + c;
 				const float d = (float)(ij % g.sx) - r + 0.5f;
-				if (g.cell[cell] >= 0)
-				{
-					at[t] += d;
-					count[t]++;
-				}
 				int sc = votes[cell] * 64 - std::min(63, (int)std::fabs(d));
 				for (int n = 0; n < 2; n++)
 				{
 					const int pc = cols[(size_t)(2 + 4 * n) * slice + ij];
-					sc += side[n] && pc >= 0 && side[n][pc * 2 + 1] ? 1 << 20 : 0;
+					if (!side[n] || pc < 0)
+						continue;
+					sc += side[n][pc * 2 + 1] ? 1 << 20 : 0;
+					const int w = views[2 + 4 * n]->width;
+					for (int o = std::max(pc - 2, 0); o <= std::min(pc + 2, w - 1); o++)
+						beside[cell] |= side[n][o * 2 + 1];
+				}
+				// The side views bound the depth: the votes of the six others can't put an arm behind.
+				if (!beside[cell])
+					g.cell[cell] = -1;
+				if (g.cell[cell] >= 0)
+				{
+					at[t] += d;
+					count[t]++;
 				}
 				if (sc > score[t])
 				{
@@ -559,8 +568,25 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 				if (c < 0)
 					continue;
 				const size_t t = (size_t)row * l.width + c;
-				if (score[t] != INT32_MIN && !count[t])
-					g.cell[k * slice + ij] = std::fabs((float)(ij % g.sx) - r + 0.5f - at[t]) <= half[t] ? 0 : -1;
+				if (score[t] == INT32_MIN || count[t])
+					continue;
+				const bool in = std::fabs((float)(ij % g.sx) - r + 0.5f - at[t]) <= half[t];
+				g.cell[k * slice + ij] = in && beside[k * slice + ij] ? 0 : -1;
+				placed[t] += in && beside[k * slice + ij];
+			}
+		}
+		for (int k = 0; k < g.sz; k++)	// a texel the side views leave no room for still shows
+		{
+			const int row = (int)std::floor(l.topoffset - (k - m.pz + 0.5));
+			if (row < 0 || row >= l.height)
+				continue;
+			for (size_t ij = 0; ij < slice; ij++)
+			{
+				const int c = cols[ij];
+				const size_t t = c < 0 ? 0 : (size_t)row * l.width + c;
+				if (c >= 0 && score[t] != INT32_MIN && !count[t] && !placed[t]
+					&& std::fabs((float)(ij % g.sx) - r + 0.5f - at[t]) <= half[t])
+					g.cell[k * slice + ij] = 0;
 			}
 		}
 	}
