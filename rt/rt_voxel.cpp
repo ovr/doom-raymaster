@@ -462,6 +462,109 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 		if (votes[i] >= 27 * kCarveVotes)
 			g.cell[i] = 0;
 	DropCrumbs(g);
+
+	// The front view is the model's outline: cells outside it go, and a texel the carving left
+	// bare (thin legs the views disagree on) gets cells at a depth its neighbours agree on.
+	{
+		const rt_sprite_lump_t &l = *views[0];
+		const size_t texels = (size_t)l.width * l.height;
+		std::vector<float> at(texels, 0.0f), want(texels, 0.0f), half(texels, 0.0f);
+		std::vector<int32_t> count(texels, 0), score(texels, INT32_MIN);
+		for (int k = 0; k < g.sz; k++)
+		{
+			const int row = (int)std::floor(l.topoffset - (k - m.pz + 0.5));
+			const uint8_t *px = row < 0 || row >= l.height ? nullptr : &l.pixels[(size_t)row * l.width * 2];
+			const uint8_t *side[2];	// the views at right angles say best how deep a part lies
+			for (int n = 0; n < 2; n++)
+			{
+				const rt_sprite_lump_t &p = *views[2 + 4 * n];
+				const int prow = (int)std::floor(p.topoffset - (k - m.pz + 0.5));
+				side[n] = prow < 0 || prow >= p.height ? nullptr : &p.pixels[(size_t)prow * p.width * 2];
+			}
+			for (size_t ij = 0; ij < slice; ij++)
+			{
+				const int c = cols[ij];
+				const size_t cell = k * slice + ij;
+				if (!px || c < 0 || !px[c * 2 + 1])
+				{
+					g.cell[cell] = -1;
+					continue;
+				}
+				const size_t t = (size_t)row * l.width + c;
+				const float d = (float)(ij % g.sx) - r + 0.5f;
+				if (g.cell[cell] >= 0)
+				{
+					at[t] += d;
+					count[t]++;
+				}
+				int sc = votes[cell] * 64 - std::min(63, (int)std::fabs(d));
+				for (int n = 0; n < 2; n++)
+				{
+					const int pc = cols[(size_t)(2 + 4 * n) * slice + ij];
+					sc += side[n] && pc >= 0 && side[n][pc * 2 + 1] ? 1 << 20 : 0;
+				}
+				if (sc > score[t])
+				{
+					score[t] = sc;
+					want[t] = d;
+				}
+			}
+			if (!px)
+				continue;
+			float *h = &half[(size_t)row * l.width];
+			for (int c = 0, run = 0; c < l.width; c++)
+				h[c] = (float)(run = px[c * 2 + 1] ? run + 1 : 0);
+			for (int c = l.width - 1, run = 0; c >= 0; c--)
+				h[c] = std::clamp(std::min(h[c], (float)(run = px[c * 2 + 1] ? run + 1 : 0)) - 0.5f, 1.0f, 6.0f);
+		}
+		// A ray the carving left thinner than the part is wide is rags: it is laid again, where they were.
+		for (size_t t = 0; t < texels; t++)
+		{
+			if (count[t] && count[t] < half[t])
+			{
+				want[t] = at[t] / count[t];
+				count[t] = 0;
+			}
+			at[t] = count[t] ? at[t] / count[t] : want[t];
+		}
+		// Bare texels lean on their neighbours' depth, so a limb hangs on the body it grows from.
+		for (int pass = 0; pass < 24; pass++)
+			for (int row = 0; row < l.height; row++)
+				for (int c = 0; c < l.width; c++)
+				{
+					const size_t t = (size_t)row * l.width + c;
+					if (count[t] || score[t] == INT32_MIN)
+						continue;
+					float sum = 0.0f;
+					int n = 0;
+					for (int d = 0; d < 4; d++)
+					{
+						const int c2 = c + (d == 0) - (d == 1), r2 = row + (d == 2) - (d == 3);
+						if (c2 < 0 || r2 < 0 || c2 >= l.width || r2 >= l.height || score[(size_t)r2 * l.width + c2] == INT32_MIN)
+							continue;
+						sum += at[(size_t)r2 * l.width + c2];
+						n++;
+					}
+					if (n)
+						at[t] = 0.15f * want[t] + 0.85f * sum / n;
+				}
+		for (int k = 0; k < g.sz; k++)
+		{
+			const int row = (int)std::floor(l.topoffset - (k - m.pz + 0.5));
+			if (row < 0 || row >= l.height)
+				continue;
+			for (size_t ij = 0; ij < slice; ij++)
+			{
+				const int c = cols[ij];
+				if (c < 0)
+					continue;
+				const size_t t = (size_t)row * l.width + c;
+				if (score[t] != INT32_MIN && !count[t])
+					g.cell[k * slice + ij] = std::fabs((float)(ij % g.sx) - r + 0.5f - at[t]) <= half[t] ? 0 : -1;
+			}
+		}
+	}
+	DropCrumbs(g);	// what the front view shows apart from the body would hang in the air
 	Surface(g, m);
 	if (m.voxels.empty())
 		return false;
@@ -503,7 +606,8 @@ bool Carve(const rt_sprites_t &s, const rt_sprite_frame_t &f, VoxelModel &m)
 				const double nx = ((fc & VoxelModel::kPosX) ? 1 : 0) - ((fc & VoxelModel::kNegX) ? 1 : 0);
 				const double ny = ((fc & VoxelModel::kPosY) ? 1 : 0) - ((fc & VoxelModel::kNegY) ? 1 : 0);
 				const double len = std::hypot(nx, ny);
-				const float facing = len > 0 ? (float)((nx * ex[v] + ny * ey[v]) / len) : -1.0f;
+				// What the front shows is the front sprite's, so a face stays a face; then the back's.
+				const float facing = (len > 0 ? (float)((nx * ex[v] + ny * ey[v]) / len) : -1.0f) + (v == 0 ? 4.0f : v == 4 ? 2.0f : 0.0f);
 				if (facing > best[i])
 				{
 					best[i] = facing;
