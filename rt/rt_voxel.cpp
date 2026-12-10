@@ -786,12 +786,21 @@ struct Pack
 		if (fs::is_directory(where, ec))
 		{
 			kind = kFolder;
-			for (const auto &it : fs::recursive_directory_iterator(where, ec))
-				if (it.is_regular_file(ec))
+			// increment(ec), not ++: that throws on a folder it can't read, and so does a name
+			// outside the code page.
+			fs::recursive_directory_iterator it(where, fs::directory_options::skip_permission_denied, ec), end;
+			for (; !ec && it != end; it.increment(ec))
+				try
 				{
+					std::error_code skip;
+					if (!it->is_regular_file(skip))
+						continue;
 					Entry e;
-					e.name = Lower(fs::relative(it.path(), where, ec).generic_string());
+					e.name = Lower(fs::relative(it->path(), where, skip).generic_string());
 					entries.push_back(e);
+				}
+				catch (const std::exception &)
+				{
 				}
 			return true;
 		}

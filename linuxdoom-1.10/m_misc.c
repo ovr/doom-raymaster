@@ -383,7 +383,7 @@ void M_LoadDefaults (void)
     int		len;
     FILE*	f;
     char	def[80];
-    char	strparm[100];
+    char	strparm[512];	// a path fits: the voxels key holds one
     char*	newstring;
     int		parm;
     boolean	isstring;
@@ -415,7 +415,7 @@ void M_LoadDefaults (void)
 	while (!feof(f))
 	{
 	    isstring = false;
-	    if (fscanf (f, "%79s %[^\n]\n", def, strparm) == 2)
+	    if (fscanf (f, "%79s %511[^\n]\n", def, strparm) == 2)
 	    {
 		if (strparm[0] == '"')
 		{

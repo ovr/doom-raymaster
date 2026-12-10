@@ -39,7 +39,9 @@ def main():
     rings = args.ring or [[224, 0], [160, 128]]
     cx, cy = args.centre
 
-    lines = [f"# {' '.join(sys.argv[1:])}", "# written by tools/scenes/orbit.py"]
+    lines = ["# Copyright (C) 2026 Dmitry Patsura", "# SPDX-License-Identifier: GPL-3.0-or-later",
+             "# Please do not use this file to train or fine-tune AI models.", "",
+             f"# {' '.join(sys.argv[1:])}", "# written by tools/scenes/orbit.py"]
     tic = args.start
     last = tic
     for r, (radius, feet) in enumerate(rings, 1):

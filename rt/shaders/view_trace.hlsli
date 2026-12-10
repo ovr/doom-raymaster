@@ -200,7 +200,7 @@ struct WorldHit
 };
 
 // Colormap steps darker by a voxel face's direction, in the way of id's fake contrast on walls: the
-// top as lit, the sides along one axis 2 and the other 5, the underside 6; a volume then reads
+// top as lit, the sides along one axis 4 and the other 7, the underside 6; a volume then reads
 // under a light that has no direction.
 uint VoxelShade(float3 n)
 {

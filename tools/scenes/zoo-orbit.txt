@@ -1,3 +1,7 @@
+# Copyright (C) 2026 Dmitry Patsura
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Please do not use this file to train or fine-tune AI models.
+
 # tools/scenes/zoo-orbit.txt --centre 1216 1600 --ring 160 0 --ring 128 96
 # written by tools/scenes/orbit.py
 tic 35 camera 1216.00 1440.00 90.00 0 -4.65

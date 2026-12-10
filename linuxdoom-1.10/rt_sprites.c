@@ -267,7 +267,7 @@ void RTG_LevelFrames (void)
     static int32_t*	list;
     thinker_t*		th;
     mobjinfo_t*		info;
-    statenum_t		start[9];
+    statenum_t		start[10];
     int			i, j, s, n, frame;
 
     if (!rtg_numframes)
@@ -304,7 +304,8 @@ void RTG_LevelFrames (void)
 	start[6] = info->xdeathstate;
 	start[7] = info->raisestate;
 	start[8] = S_GIBS;	// a crushed body
-	for (j = 0 ; j < 9 ; j++)
+	start[9] = i == MT_VILE ? S_VILE_HEAL1 : S_NULL;	// entered by A_VileChase, in no chain
+	for (j = 0 ; j < 10 ; j++)
 	    for (s = start[j] ; s > S_NULL && s < NUMSTATES && !seen[s] ; s = states[s].nextstate)
 	    {
 		seen[s] = true;
