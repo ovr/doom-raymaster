@@ -60,7 +60,7 @@ The page shows the wasm's download and compiles it while it arrives. Its log end
 
 ## What the page keeps
 
-In the visitor's browser only: the WAD (IndexedDB `doom-iwad`), the config and the savegames (IndexedDB `/save`), the renderer and the render scale (`localStorage`). "Forget the WAD, savegames and settings kept in this browser" under the controls removes all three. Without IndexedDB (some private windows) the page says that nothing will be kept and plays.
+In the visitor's browser only: the WAD (IndexedDB `doom-iwad`), the config and the savegames (IndexedDB `/save`), the renderer, the render scale and the light's size (`localStorage`). "Forget the WAD, savegames and settings kept in this browser" under the controls removes all three. Without IndexedDB (some private windows) the page says that nothing will be kept and plays.
 
 ## Testing failures
 

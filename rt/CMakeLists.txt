@@ -131,7 +131,7 @@ file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
 # WebGPU when the renderer starts. Only RT_WGSL_SHADERS are: the others are an empty array, and
 # their pipelines are never made.
 set(RT_WGSL_SHADERS palette_cs present_vs present_ps view_cs composite_cs
-	pt_gbuffer_cs pt_light_cs pt_accum_cs pt_resolve_cs pt_ao_cs)
+	pt_gbuffer_cs pt_light_cs pt_accum_cs pt_filter_cs pt_resolve_cs pt_ao_cs)
 function(rt_shader name stage)
 	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
 	set(out ${RT_SHADER_OUT}/${name}.h)
@@ -207,6 +207,7 @@ rt_shader(composite_cs cs)
 rt_shader(pt_gbuffer_cs cs)
 rt_shader(pt_light_cs cs)
 rt_shader(pt_accum_cs cs)
+rt_shader(pt_filter_cs cs)
 rt_shader(pt_resolve_cs cs)
 rt_shader(pt_ao_cs cs)
 rt_shader(fault_cs cs)

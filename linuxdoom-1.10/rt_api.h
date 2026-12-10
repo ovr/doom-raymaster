@@ -48,7 +48,7 @@ enum
 {
     RT_DENOISE_FULL	= 0,	// NRD's defaults but 3 a-trous passes, the pre-pass blur
     RT_DENOISE_FAST	= 1,	// no pre-pass
-    RT_DENOISE_HALF	= 2	// light and NRD at half size, upsampled by depth and normal
+    RT_DENOISE_HALF	= 2	// light and its denoiser at half size, upsampled by plane and normal
 };
 
 typedef struct
@@ -101,12 +101,16 @@ typedef struct
     float	ao;		// the fill's occlusion: 0 none, 1 full
     float	aorange;	// its rays' length, map units
     int32_t	voxels;		// 1: things with a voxel model drawn as the model, 0: all as cards
+    int32_t	filter;		// 1: without NRD, the filter over the accumulated light; 0: that alone
 } rt_showcase_t;
 
 void RT_SetShowcase (const rt_showcase_t *showcase);
 
 // 1 when the modern view can path trace: the showcase's switches have something to show.
 int RT_PathReady (void);
+
+// 1 when the path tracer denoises with its own accumulation: the filter can be switched.
+int RT_PathFilters (void);
 
 // 1 when the modern view has voxel models of sprite frames to show.
 int RT_VoxelsReady (void);

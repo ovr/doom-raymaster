@@ -8,6 +8,7 @@
 //   pt_gbuffer  the first hit as view_cs finds it, unlit: texel, normal, viewZ, motion, overlay
 //   pt_light    a path per pixel: RIS direct light, one bounce; albedo divided out
 //   denoise     NRD ReLAX (DOOM_NRD, pt_nrd packs the normals), else pt_accum: reprojected history
+//               and pt_filter, an a-trous filter over it (-rtfilter)
 //   pt_resolve  albedo x (fill + light) + emission, PBR Neutral, weapon, fuzz, flash tint
 //
 // -rtref N sums N paths a pixel without a denoiser on the frames the harness captures.

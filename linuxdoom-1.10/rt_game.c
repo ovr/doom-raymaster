@@ -47,6 +47,7 @@ int		rt_show = 0;
 int		rt_ao = 60;
 int		rt_aorange = 96;
 int		rt_voxels = 1;
+int		rt_filter = 1;
 int		key_rtlight = KEY_INS;
 int		key_rtsplit = KEY_HOME;
 int		key_rtshow = '\\';
@@ -54,6 +55,7 @@ int		key_rtao = ';';
 int		key_rtsplitleft = '[';
 int		key_rtsplitright = ']';
 int		key_rtvoxels = '\'';
+int		key_rtfilter = '/';
 
 int RTG_StartLighting (void)
 {
@@ -629,6 +631,7 @@ static void RTG_ShowcaseInit (void)
     rtg_show.ao = RTG_Clamp (rt_ao / 100.0, 0, 1);
     rtg_show.aorange = RTG_Clamp (rt_aorange, 8, 1024);
     rtg_show.voxels = rt_voxels != 0;
+    rtg_show.filter = rt_filter != 0;
 
     // -rtsplit [<0..1>|sweep]
     p = M_CheckParm ("-rtsplit");
@@ -672,6 +675,13 @@ static void RTG_ShowcaseInit (void)
 	if (p == myargc-1 || (strcmp (myargv[p+1], "0") && strcmp (myargv[p+1], "1")))
 	    I_Error ("-rtvoxels 0|1");
 	rtg_show.voxels = myargv[p+1][0] == '1';
+    }
+    p = M_CheckParm ("-rtfilter");
+    if (p)
+    {
+	if (p == myargc-1 || (strcmp (myargv[p+1], "0") && strcmp (myargv[p+1], "1")))
+	    I_Error ("-rtfilter 0|1");
+	rtg_show.filter = myargv[p+1][0] == '1';
     }
     rtg_aoon = rtg_show.ao > 0 ? rtg_show.ao : rt_ao > 0 ? rt_ao / 100.0f : 0.6f;
     if (rtg_show.split && sweep)
@@ -721,7 +731,7 @@ boolean RTG_Responder (event_t* ev)
 	return true;
     }
     if (key != key_rtlight && key != key_rtsplit && key != key_rtshow && key != key_rtao
-	&& key != key_rtsplitleft && key != key_rtsplitright)
+	&& key != key_rtsplitleft && key != key_rtsplitright && key != key_rtfilter)
 	return false;
     RTG_ShowcaseInit ();
     if (!RT_PathReady ())
@@ -762,6 +772,16 @@ boolean RTG_Responder (event_t* ev)
 	if (!rtg_show.split)
 	    rtg_show.lighting = RT_LIGHT_PATH;
 	RTG_Message (rtg_showtitles[rtg_show.show]);
+    }
+    else if (key == key_rtfilter)
+    {
+	if (!RT_PathFilters ())
+	    RTG_Message ("Light filter: NRD denoises here");
+	else
+	{
+	    rtg_show.filter = !rtg_show.filter;
+	    RTG_Message (rtg_show.filter ? "Light filter: on" : "Light filter: off, the frames' average alone");
+	}
     }
     else if (key == key_rtao)
     {
@@ -828,14 +848,17 @@ boolean RTG_ScriptCommand (int argc, char** argv, boolean run)
 	RTG_ShowcaseInit ();
 	rtg_show.show = show;
     }
-    else if (!strcmp (argv[0], "voxels"))
+    else if (!strcmp (argv[0], "voxels") || !strcmp (argv[0], "filter"))
     {
 	if (strcmp (argv[1], "on") && strcmp (argv[1], "off"))
 	    return false;
 	if (!run)
 	    return true;
 	RTG_ShowcaseInit ();
-	rtg_show.voxels = argv[1][1] == 'n';
+	if (argv[0][0] == 'v')
+	    rtg_show.voxels = argv[1][1] == 'n';
+	else
+	    rtg_show.filter = argv[1][1] == 'n';
     }
     else if (!strcmp (argv[0], "ao") || !strcmp (argv[0], "aorange"))
     {

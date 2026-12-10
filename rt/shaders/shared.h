@@ -346,7 +346,8 @@ struct ThingsPush
 #define RT_FILE_PT_NRD_CS	16
 #define RT_FILE_PT_AO_CS	17
 #define RT_FILE_TRACE_HLSLI	18
-#define RT_FILE_COUNT		19
+#define RT_FILE_PT_FILTER_CS	19
+#define RT_FILE_COUNT		20
 
 struct GpuCheck
 {

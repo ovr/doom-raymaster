@@ -16,7 +16,7 @@ const query = new URLSearchParams(location.search);
 const tests = (query.get('test') || '').split(',');
 const lines = [];
 const marks = {};
-const options = { renderer: 'path', scale: 'auto', graph: false };
+const options = { renderer: 'path', scale: 'auto', light: 'half', graph: false };
 let playing = false;	// the game was started; over: and has ended
 let over = false;
 let ready = false;	// the renderer is up: the config is loaded, frames are drawn
@@ -96,16 +96,19 @@ function loadOptions()
 	catch (e) { }
 	$('renderer').value = navigator.gpu ? options.renderer : 'sw';
 	$('scale').value = options.scale;
+	$('light').value = options.light;
 	$('graph').checked = !!options.graph;
 	if (!$('renderer').value)
 		$('renderer').value = 'path';
 	if (!$('scale').value)
 		$('scale').value = 'auto';
+	if (!$('light').value)
+		$('light').value = 'half';
 	if (!navigator.gpu)
 	{
 		for (const option of $('renderer').options)
 			option.disabled = option.value !== 'sw';
-		$('scale').disabled = true;
+		$('scale').disabled = $('light').disabled = true;
 		$('storage').hidden = false;
 		$('storage').textContent += 'This browser has no WebGPU: the software renderer draws the game. ';
 	}
@@ -116,6 +119,7 @@ function saveOptions()
 	if (navigator.gpu)
 		options.renderer = $('renderer').value;
 	options.scale = $('scale').value;
+	options.light = $('light').value;
 	try { localStorage.setItem('doom-options', JSON.stringify(options)); }
 	catch (e) { }
 	$('restart').hidden = !playing;
@@ -201,6 +205,8 @@ function commandLine(name)
 			args.push('-rtlight', $('renderer').value === 'classic' ? 'classic' : 'path');
 		if (rt && $('scale').value !== 'auto' && !args.includes('-rtscale') && !args.includes('-rtsize'))
 			args.push('-rtscale', $('scale').value);
+		if (rt && $('light').value === 'half' && !args.includes('-rtdenoise'))
+			args.push('-rtdenoise', 'half');
 	}
 	return args;
 }
@@ -250,6 +256,7 @@ async function forget()
 	catch (e) { }
 	options.renderer = 'path';
 	options.scale = 'auto';
+	options.light = 'half';
 	options.graph = false;
 	loadOptions();
 	$('again').hidden = true;
@@ -562,7 +569,7 @@ function listen()
 			chosen(files.find((file) => /\.wad$/i.test(file.name)) || files[0]);
 	});
 
-	$('renderer').onchange = $('scale').onchange = saveOptions;
+	$('renderer').onchange = $('scale').onchange = $('light').onchange = saveOptions;
 	$('graph').onchange = () => showGraph($('graph').checked);
 	$('restart').onclick = $('reload').onclick = restart;
 	$('software').onclick = () => { $('renderer').value = 'sw'; restart(); };

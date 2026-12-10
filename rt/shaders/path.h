@@ -179,13 +179,21 @@ struct PathData
 	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
 	uint halfMotionImage;
 	uint gridEntryCount;	// the entries gridEntries holds, for the shader checks
+	// PT_F_FILTER: pt_filter_cs's passes go from accumImage to lightImage, on to historyImage
+	// (pt_accum has read it by then) and back; denoisedImage is the last one's.
+	uint accumImage;	// RGBA16F: pt_accum's light, a = its frames: the next frame's history
+	uint momentsImage;	// RG16F: the raw light's mean luminance and variance over those frames
+	uint prevMoments;	// the frame before's
+	float filterLuma;	// the luminance a tap may be off, in standard deviations of the noise
+	float antilag;		// standard deviations the light around may be off the history's; 0: any
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid
 #define PT_F_INVERSE		2u	// invulnerability: inverted grey, sky excepted
 #define PT_F_REF		4u	// -rtref: the light pass adds into refImage
 #define PT_F_RAW		8u	// the resolve reads lightImage: neither NRD nor the accumulation ran
-#define PT_F_HALF		16u	// -rtdenoise half: light and NRD at half size, from each 2x2's top left
+#define PT_F_HALF		16u	// -rtdenoise half: light and its denoiser at half size, from each 2x2's top left
+#define PT_F_FILTER		32u	// the accumulation feeds pt_filter_cs
 
 // The shadow signal's colours: lit, blocked.
 #define PT_SHADOW_LIT		float3(1.0, 0.9, 0.7)
@@ -194,7 +202,7 @@ struct PathData
 struct PathPush
 {
 	rt_addr data;		// PathData
-	uint pass;		// pt_light_cs: which sample of -rtref
+	uint pass;		// pt_light_cs: which sample of -rtref; pt_filter_cs: which pass
 	uint image;		// pt_nrd_cs: NRD's normal image
 };
 
