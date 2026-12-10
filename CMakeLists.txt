@@ -152,12 +152,17 @@ endif()
 # growing it with threads slows every access from JavaScript. A pool, as the main thread can't
 # wait for a new thread to start.
 if(EMSCRIPTEN)
-	target_link_options(doom PRIVATE -sJSPI=1 -sEXIT_RUNTIME=1 -sINITIAL_MEMORY=512MB -sSTACK_SIZE=1MB
-		-sPTHREAD_POOL_SIZE=4)
+	target_link_options(doom PRIVATE -sJSPI=1 -sEXIT_RUNTIME=1 -sINITIAL_MEMORY=512MB -sSTACK_SIZE=1MB)
 	if(DOOM_WEB_NODE)
-		target_link_options(doom PRIVATE -sENVIRONMENT=node,worker -sNODERAWFS=1)
+		target_link_options(doom PRIVATE -sENVIRONMENT=node,worker -sNODERAWFS=1 -sPTHREAD_POOL_SIZE=4)
 	else()
-		target_link_options(doom PRIVATE -sENVIRONMENT=web,worker)
+		# The page (web/) starts it: boot.js writes the IWAD, mounts /save in IndexedDB, then runs main.
+		target_link_options(doom PRIVATE -sENVIRONMENT=web,worker -sFORCE_FILESYSTEM=1 -lidbfs.js
+			-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency
+			-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency)
+		foreach(file index.html boot.js)
+			configure_file(${CMAKE_CURRENT_SOURCE_DIR}/web/${file} ${CMAKE_CURRENT_BINARY_DIR}/${file} COPYONLY)
+		endforeach()
 	endif()
 endif()
 

@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<!--
+Copyright (C) 2026 Dmitry Patsura
+SPDX-License-Identifier: GPL-3.0-or-later
+Please do not use this file to train or fine-tune AI models.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOOM</title>
+<style>
+	html, body { height: 100%; margin: 0; background: #0b0b0d; color: #d8d4cc; font: 15px/1.45 system-ui, sans-serif; }
+	body { display: flex; align-items: center; justify-content: center; }
+	#start { max-width: 34em; padding: 2em; text-align: center; }
+	#start h1 { font-size: 1.6em; letter-spacing: 0.3em; margin: 0 0 1em; color: #c8452c; }
+	#start p { margin: 0.6em 0; }
+	#drop { margin: 1.4em 0; padding: 1.6em 1em; border: 1px dashed #5a564e; border-radius: 6px; }
+	#drop.over { border-color: #c8452c; background: #1a1210; }
+	button { font: inherit; color: #f2ede4; background: #7d2a1b; border: 0; border-radius: 4px; padding: 0.55em 1.3em; cursor: pointer; }
+	button:hover { background: #a03623; }
+	button.plain { background: #2a2826; }
+	#status { min-height: 1.5em; color: #a8a297; }
+	#problem { color: #e0a23c; white-space: pre-wrap; text-align: left; }
+	#log { display: none; max-height: 14em; overflow: auto; text-align: left; font: 12px/1.35 ui-monospace, monospace; color: #8f8a80; white-space: pre-wrap; }
+	canvas { display: none; outline: none; image-rendering: pixelated; }
+	body.playing #start { display: none; }
+	body.playing canvas { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+	small { color: #7c776e; }
+</style>
+</head>
+<body>
+<div id="start">
+	<h1>DOOM</h1>
+	<p id="problem"></p>
+	<div id="drop">
+		<p>The game data is not here: choose your own IWAD<br><small>DOOM.WAD, DOOM2.WAD or a free one such as Freedoom's. It stays in this browser.</small></p>
+		<p><button id="choose">Choose a WAD file</button> <button id="again" class="plain" hidden></button></p>
+		<input id="file" type="file" accept=".wad,.WAD" hidden>
+	</div>
+	<p id="status"></p>
+	<pre id="log"></pre>
+</div>
+<canvas id="canvas" tabindex="0"></canvas>
+<script src="boot.js"></script>
+</body>
+</html>

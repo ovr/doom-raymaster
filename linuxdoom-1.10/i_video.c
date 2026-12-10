@@ -773,6 +773,12 @@ static void I_CreateWindow (int backend)
 	flags |= SDL_WINDOW_VULKAN;
     else if (backend == 2)
 	flags |= SDL_WINDOW_METAL;
+#ifdef __EMSCRIPTEN__
+    // SDL's renderer is WebGL on a page (node has the dummy driver). Asked for later, SDL makes
+    // the window again, and the canvas, which it can't destroy, is left with no size.
+    if (!backend && !strcmp (SDL_GetCurrentVideoDriver (), "emscripten"))
+	flags |= SDL_WINDOW_OPENGL;
+#endif
     win_window = SDL_CreateWindow ("DOOM", 320 * scale, 240 * scale, flags);
     if (!win_window)
 	I_Error ("I_InitGraphics: SDL_CreateWindow failed (%s)", SDL_GetError ());

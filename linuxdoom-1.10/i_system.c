@@ -50,6 +50,21 @@
 // After the game's headers: SDL's stdbool.h would break doomtype.h's boolean.
 #include <SDL3/SDL.h>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+
+// The browser's next frame: its vsync, and the page's events run meanwhile. A hidden tab has
+// no frames, so 100 ms at most; node has none at all.
+EM_ASYNC_JS(void, I_WebFrame, (void), {
+    await new Promise((resolve) => {
+	if (typeof requestAnimationFrame != 'function')
+	    return setTimeout(resolve, 0);
+	const timer = setTimeout(resolve, 100);
+	requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+    });
+});
+#endif
+
 
 // The DOS game had 6 MB; 64-bit structs and big PWADs need more.
 int	mb_used = 32;
@@ -143,6 +158,11 @@ void I_LimitFrameRate (int fps)
     int64_t		now;
     int64_t		period;
 
+#ifdef __EMSCRIPTEN__
+    // Every frame, presented or not: a loop that never waits would freeze the page.
+    if (!fixedfps)
+	I_WebFrame ();
+#endif
     if (fixedfps || fps <= 0)
     {
 	next = 0;
@@ -224,6 +244,10 @@ extern boolean timingdemo;
 // goes to a file or a pipe: scripts and the harness wait for the exit, not for a click.
 static boolean I_ErrorBox (void)
 {
+    // A page's box is alert(), which stops the tab; the page shows the log instead.
+#ifdef __EMSCRIPTEN__
+    return false;
+#endif
     return !timingdemo && isatty (fileno (stderr));
 }
 
