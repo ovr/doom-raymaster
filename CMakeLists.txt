@@ -10,11 +10,21 @@ project(doom C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(NOT WIN32 AND NOT APPLE)
-	message(FATAL_ERROR "This build is for Windows and macOS; linuxdoom-1.10/Makefile was the X11 one")
+if(NOT WIN32 AND NOT APPLE AND NOT EMSCRIPTEN)
+	message(FATAL_ERROR "This build is for Windows, macOS and the web (Emscripten); linuxdoom-1.10/Makefile was the X11 one")
 endif()
 
-option(DOOM_RT "The rt renderer (Vulkan, or Metal with DOOM_RT_METAL)" ON)
+# The web build (emcmake): WebAssembly with threads, so the page must be cross-origin isolated.
+# Every object and SDL take -pthread; rt has no backend there yet.
+set(DOOM_RT_DEFAULT ON)
+if(EMSCRIPTEN)
+	set(DOOM_RT_DEFAULT OFF)
+	add_compile_options(-pthread)
+	add_link_options(-pthread)
+endif()
+option(DOOM_WEB_NODE "The web build for node instead of a browser: the host's files, for the test harness" OFF)
+
+option(DOOM_RT "The rt renderer (Vulkan, or Metal with DOOM_RT_METAL)" ${DOOM_RT_DEFAULT})
 # rt on Metal 4: a Mac's Vulkan drivers have no ray queries. OFF keeps the Vulkan presenter there.
 option(DOOM_RT_METAL "rt on Metal 4 instead of Vulkan (macOS 26)" ${APPLE})
 option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
@@ -136,6 +146,19 @@ endif()
 target_link_libraries(doom PRIVATE SDL3::SDL3)
 if(WIN32)
 	target_link_libraries(doom PRIVATE ws2_32)
+endif()
+
+# JSPI: id's loop blocks, and its sleeps hand the thread back to the browser. The memory is fixed:
+# growing it with threads slows every access from JavaScript. A pool, as the main thread can't
+# wait for a new thread to start.
+if(EMSCRIPTEN)
+	target_link_options(doom PRIVATE -sJSPI=1 -sEXIT_RUNTIME=1 -sINITIAL_MEMORY=512MB -sSTACK_SIZE=1MB
+		-sPTHREAD_POOL_SIZE=4)
+	if(DOOM_WEB_NODE)
+		target_link_options(doom PRIVATE -sENVIRONMENT=node,worker -sNODERAWFS=1)
+	else()
+		target_link_options(doom PRIVATE -sENVIRONMENT=web,worker)
+	endif()
 endif()
 
 if(DOOM_RT)
