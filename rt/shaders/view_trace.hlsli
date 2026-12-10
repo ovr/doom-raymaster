@@ -199,6 +199,14 @@ struct WorldHit
 	uint thing;
 };
 
+// Colormap steps darker by a voxel face's direction, in the way of id's fake contrast on walls: the
+// top as lit, the sides along one axis 2 and the other 5, the underside 6; a volume then reads
+// under a light that has no direction.
+uint VoxelShade(float3 n)
+{
+	return (uint)round(3.0 * (1.0 - n.z) * (1.0 - 0.5 * abs(n.x) - 0.17 * abs(n.y)) + 2.0 * abs(n.x) + 5.0 * abs(n.y));
+}
+
 // The cell behind the face a ray hit on a voxel thing (object: the hit in the model's grid, face:
 // the geometry, RT_VOXEL_FACE_*), lit as the thing's card would be: spritelights at the depth of
 // its centre, fullbright, its translation.
@@ -232,7 +240,7 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 	h.texel = texel;
 	uint colormap = (uint)v.fixedcolormap;
 	if (colormap == 0 && (t.flags & THING_FULLBRIGHT) == 0)
-		colormap = ScaleLight(h.lightnum, Depth(float2(t.x, t.y) / 65536.0, ray.Origin));
+		colormap = min(ScaleLight(h.lightnum, Depth(float2(t.x, t.y) / 65536.0, ray.Origin)) + VoxelShade(h.normal), 31u);
 	h.index = Shade(colormap, texel);
 }
 

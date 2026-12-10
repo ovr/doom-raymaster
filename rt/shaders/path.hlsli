@@ -143,7 +143,7 @@ float FillFactor(int lightnum, float viewZ, float3 normal, bool sprite)
 	const float depth = max(viewZ, 16.0 * PT_FILL_ZLIGHT);
 	const uint c = abs(normal.z) > 0.5 && !sprite
 		? ByteAt(d.frame, RT_VIEW_ZLIGHT + clamp(lightnum, 0, 15) * 128 + (uint)min(depth / 16.0, 127.0))
-		: ScaleLight(lightnum, depth);
+		: min(ScaleLight(lightnum, depth) + (sprite ? VoxelShade(normal) : 0u), 31u);
 	return pow(max(32.0 - (float)c, 0.0) / 32.0, 2.2);
 }
 
