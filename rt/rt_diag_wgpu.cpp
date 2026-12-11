@@ -330,6 +330,7 @@ bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what)
 {
 	if (wg.lost)
 		return false;
+	wg.waits++;
 	Slot *s = slot < kSlots && dg.slots[slot].pending ? &dg.slots[slot] : nullptr;
 	const Clock::time_point start = s ? s->submitted : Clock::now();
 	bool hung = false;
@@ -409,7 +410,7 @@ const char *DiagReportPath()
 	return dg.lost && !dg.reportPath.empty() ? dg.reportPath.c_str() : nullptr;
 }
 
-// -rtfault breaks a traced pass's dispatch, and nothing traces here yet.
+// -rtfault's faults (bad addresses, a hang) are not staged on WebGPU.
 bool FaultSet(const char *mode, int)
 {
 	printf("RT: -rtfault %s does nothing on WebGPU yet\n", mode);

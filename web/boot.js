@@ -273,7 +273,11 @@ function restart()
 	guard = false;
 	try { sessionStorage.setItem('doom-autostart', '1'); }
 	catch (e) { }
-	location.reload();
+	// /save reaches IndexedDB some time after a write: default.cfg must be there first.
+	if (!playing || over || !ready || !Module.FS)
+		return location.reload();
+	try { Module.FS.syncfs(false, () => location.reload()); }
+	catch (e) { location.reload(); }
 }
 
 // default.cfg is otherwise written at quit only, which a closed tab never reaches.

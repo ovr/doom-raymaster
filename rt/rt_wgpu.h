@@ -117,6 +117,7 @@ struct Wgpu
 	WgpuCmd frames[kFramesInFlight];
 	WgpuCmd oneShot;
 	bool lost = false;
+	uint32_t waits = 0;	// WaitFuture's calls: on a page each may yield to the browser
 	DebugOptions options;
 };
 

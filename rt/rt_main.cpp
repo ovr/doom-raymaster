@@ -668,6 +668,16 @@ int RT_CanTrace(void)
 	return s.ready && RayTracing();
 }
 
+int RT_ModernView(void)
+{
+	return s.ready && s.modern;
+}
+
+int RT_Compares(void)
+{
+	return s.ready && s.compare;
+}
+
 void RT_Resize(int width, int height)
 {
 	s.minimized = width <= 0 || height <= 0;

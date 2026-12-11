@@ -774,7 +774,7 @@ static void I_InitRenderSize (void)
 
     p = M_CheckParm ("-rtscale");
     scale = p && p < myargc-1 ? (float) atof (myargv[p+1]) : 1.0f;
-    if (p && (scale < 0.25f || scale > 1.0f))
+    if (p && (p == myargc-1 || scale < 0.25f || scale > 1.0f))
 	I_Error ("I_InitGraphics: -rtscale <0.25 to 1>");
 #ifdef __EMSCRIPTEN__
     RT_SetRenderScale (scale, p ? 0 : 1920 * 1080);

@@ -776,7 +776,7 @@ boolean RTG_Responder (event_t* ev)
     else if (key == key_rtfilter)
     {
 	if (!RT_PathFilters ())
-	    RTG_Message ("Light filter: NRD denoises here");
+	    RTG_Message ("Light filter: not in use here");
 	else
 	{
 	    rtg_show.filter = !rtg_show.filter;
@@ -972,24 +972,12 @@ boolean RTG_WorldOnly (void)
 
 boolean RTG_SoftwareView (void)
 {
-    static int	compare = -1;
-
-    if (compare < 0)
-	compare = M_CheckParm ("-rtcompare") != 0;
-    return !RTG_Traces () || compare;
+    return !RTG_Traces () || RT_Compares ();
 }
 
 boolean RTG_ModernView (void)
 {
-    static int	modern = -1;
-    int		p;
-
-    if (modern < 0)
-    {
-	p = M_CheckParm ("-rtview");
-	modern = !M_CheckParm ("-rtcompare") && !(p && p < myargc - 1 && !strcmp (myargv[p + 1], "classic"));
-    }
-    return RTG_Traces () && modern;
+    return RTG_Traces () && RT_ModernView ();
 }
 
 #else

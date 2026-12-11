@@ -139,6 +139,11 @@ int RT_Init (void *window, int flags);
 // on a GPU without ray queries: the software renderer draws the view, the game melts.
 int RT_CanTrace (void);
 
+// What the renderer draws, which the options alone don't say (-rtsoft and WebGPU have no
+// classic view): 1 for the modern view; 1 when it compares with the software view each frame.
+int RT_ModernView (void);
+int RT_Compares (void);
+
 // 1 while the renderer runs: initialised and not stopped by an error.
 int RT_Active (void);
 

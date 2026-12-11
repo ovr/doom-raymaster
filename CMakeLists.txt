@@ -28,7 +28,7 @@ option(DOOM_RT "The rt renderer (Vulkan, Metal with DOOM_RT_METAL or WebGPU with
 # rt on Metal 4: a Mac's Vulkan drivers have no ray queries. OFF keeps the Vulkan presenter there.
 option(DOOM_RT_METAL "rt on Metal 4 instead of Vulkan (macOS 26)" ${APPLE})
 # rt on WebGPU: the web build's backend, and on Windows with Dawn for the test harness. It
-# presents the screen; the software renderer draws the 3D view.
+# draws the modern view, traced in software.
 option(DOOM_RT_WGPU "rt on WebGPU instead of Vulkan (Dawn natively, the browser's on the web)" OFF)
 if(DOOM_RT_WGPU)
 	set(DOOM_RT ON)

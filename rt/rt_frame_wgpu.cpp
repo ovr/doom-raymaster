@@ -31,6 +31,7 @@ struct Frames
 	WGPURenderPipeline present = nullptr;
 	VkExtent2D windowSize = {}, extent = {};
 	WGPUTexture target = nullptr;	// acquired, until presented
+	uint32_t targetWaits = 0;	// wg.waits when it was
 	bool vsync = true;
 };
 
@@ -268,6 +269,7 @@ TargetStatus AcquireTarget(uint32_t)
 	if (!fr.extent.width)
 		return TargetStatus::Empty;
 	ReleaseTarget();
+	fr.targetWaits = wg.waits;
 	WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
 	wgpuSurfaceGetCurrentTexture(fr.surface, &st);
 	switch (st.status)
@@ -299,6 +301,12 @@ Cmd BeginCommands(uint32_t slot)
 
 void RecordPresent(Cmd cmd, const Shown &shown)
 {
+#ifdef __EMSCRIPTEN__
+	// A wait since the acquire (a shader still compiling, a model built on demand) gave the
+	// thread to the browser, which expires the canvas' texture: take the current one.
+	if (fr.target && fr.targetWaits != wg.waits)
+		AcquireTarget(0);
+#endif
 	if (fr.target)
 		RecordPresentPass(cmd, fr.target, { wgpuTextureGetWidth(fr.target), wgpuTextureGetHeight(fr.target) }, shown);
 }

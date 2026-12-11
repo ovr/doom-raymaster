@@ -123,9 +123,10 @@ void HeapFree(VkDeviceAddress offset, VkDeviceSize size)
 // -rtheap <MB> on the game's command line.
 VkDeviceSize HeapWanted()
 {
+	// An address is 32 bits (rt_addr): under 4 GB whatever is asked.
 	for (int i = 1; i + 1 < g_argc; i++)
 		if (!strcmp(g_argv[i], "-rtheap") && atoi(g_argv[i + 1]) > 0)
-			return (VkDeviceSize)atoi(g_argv[i + 1]) << 20;
+			return std::min<VkDeviceSize>(atoi(g_argv[i + 1]), 4080) << 20;
 	if (!heapTargets)
 		return kHeapDefaultBytes;
 	return std::clamp(Align(heapTargets + kHeapReserve, 16ull << 20), kHeapLeastBytes, kHeapDefaultBytes);
@@ -466,7 +467,7 @@ bool WgpuInit()
 	ao.powerPreference = WGPUPowerPreference_HighPerformance;
 #ifndef __EMSCRIPTEN__
 	// -rtbackend vulkan|d3d12: the API Dawn runs on. Direct3D 12 without it, as Chrome does, where
-	// its HLSL compiler takes 37 s over view_cs; on Vulkan the pipeline is made in a second.
+	// its HLSL compiler takes 44 s over view_cs; on Vulkan the pipeline is made in a second.
 	for (int i = 1; i + 1 < g_argc; i++)
 		if (!strcmp(g_argv[i], "-rtbackend"))
 			ao.backendType = !strcmp(g_argv[i + 1], "vulkan") ? WGPUBackendType_Vulkan

@@ -299,10 +299,9 @@ void WriteInstances(Cmd cmd, const Buffer &instances, const AccelInstance *list,
 // The TLAS shaders trace (RT_BINDING_TLAS), set once.
 void BindTlas(const Accel &tlas);
 
-// The software flavour (-rtsoft, rt_soft.cpp), set before the device: the calls above build BVHs
-// on the CPU from the geometries' host copies (one geometry a BLAS, no compaction) into buffers
-// shaders walk (trace.hlsli), voxel grids as bitmaps; a pass hands the TLAS's address to its
-// shader. Vulkan's option and all WebGPU has.
+// The software flavour (-rtsoft, rt_soft.cpp; all WebGPU has), set before the device: the calls
+// above build BVHs and voxel grids on the CPU from the geometries' host copies, one geometry a
+// BLAS, into buffers shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader.
 void SetSoftTrace(bool on);
 bool SoftTrace();
 // After the slot's wait: its staging memory may be written again.
