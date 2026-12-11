@@ -316,6 +316,7 @@ default_t	defaults[] =
     {"rtao",&rt_ao, 60},
     {"rtaorange",&rt_aorange, 96},
     {"rtvoxels",&rt_voxels, 1},
+    {"rtfilter",&rt_filter, 1},
     {"key_rtlight",&key_rtlight, KEY_INS},
     {"key_rtsplit",&key_rtsplit, KEY_HOME},
     {"key_rtshow",&key_rtshow, '\\'},
@@ -323,6 +324,7 @@ default_t	defaults[] =
     {"key_rtsplitleft",&key_rtsplitleft, '['},
     {"key_rtsplitright",&key_rtsplitright, ']'},
     {"key_rtvoxels",&key_rtvoxels, '\''},
+    {"key_rtfilter",&key_rtfilter, '/'},
 
     {"chatmacro0", &chat_macros[0], (intptr_t) HUSTR_CHATMACRO0 },
     {"chatmacro1", &chat_macros[1], (intptr_t) HUSTR_CHATMACRO1 },

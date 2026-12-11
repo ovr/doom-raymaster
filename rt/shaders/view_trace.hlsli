@@ -12,12 +12,9 @@
 #include "things.hlsli"
 #include "world.hlsli"
 #include "view.hlsli"
+#include "trace.hlsli"
 
 #define RT_FILE RT_FILE_VIEW_TRACE_HLSLI
-
-#ifndef RT_METAL
-[[vk::binding(RT_BINDING_TLAS, 0)]] RaytracingAccelerationStructure g_tlas;
-#endif
 
 #define ML_DONTPEGTOP		8
 #define ML_DONTPEGBOTTOM	16
@@ -31,7 +28,7 @@ static const int kFuzz[50] = {
 	1, -1, 1, -1, 1, 1, -1, 1, 1, -1, 1, 1, 1, -1, 1, 1, 1, -1, -1, -1, -1, 1, -1, -1, 1,
 	1, 1, 1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, -1, -1, -1, 1, 1, 1, 1, -1, 1, 1, -1, 1 };
 
-uint ByteAt(uint64_t base, uint offset)
+uint ByteAt(rt_addr base, uint offset)
 {
 	return (RT_LOAD(uint, base + (offset & ~3u)) >> ((offset & 3u) * 8u)) & 0xffu;
 }
@@ -40,7 +37,7 @@ uint Texel(uint slot, int x, int y)
 {
 	if (!RT_TEXTURE_SLOT(slot))
 		return 0;
-	return (uint)(g_textures[NonUniformResourceIndex(slot)].Load(int3(x, y, 0)).r * 255.0 + 0.5);
+	return (uint)(TextureLoad(slot, int2(x, y)).r * 255.0 + 0.5);
 }
 
 // A texture's record, after texturetranslation when translate; texture becomes the one read.
@@ -221,14 +218,19 @@ void ShadeVoxel(inout WorldHit h, RayDesc ray, uint thing, uint face, float3 obj
 	uint texel = 0, round = 0;
 	if (RT_INDEX(t.frame, g_limits.numframes, RT_ERR_FRAME))
 	{
-		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * 24u);
+		const GpuVoxelModel m = RT_LOAD(GpuVoxelModel, d.voxelModels + t.frame * RT_VOXEL_MODEL_BYTES);
 		const int3 size = int3(m.sx, m.sy, m.sz);
 		const int3 cell = clamp(int3(floor(object - 0.5 * n)), int3(0, 0, 0), max(size - 1, int3(0, 0, 0)));
 		if (m.volume != 0)
 		{
-			const uint at = (uint)(cell.x + size.x * (cell.y + size.y * cell.z));
-			texel = ByteAt(m.volume, at);
-			round = ByteAt(m.volume, (uint)(size.x * size.y * size.z) + at);
+			const int3 bricks = (size + 3) >> 2, b = cell >> 2;
+			const uint brick = RT_LOAD(uint, m.volume + (uint)(b.x + bricks.x * (b.y + bricks.y * b.z)) * 4u);
+			if (brick != 0)
+			{
+				const uint at = brick + (uint)((cell.x & 3) | (cell.y & 3) << 2 | (cell.z & 3) << 4);
+				texel = ByteAt(m.volume, at);
+				round = ByteAt(m.volume, at + 64u);
+			}
 		}
 	}
 	const uint translation = (t.flags / THING_TRANSLATION) & 3u;
@@ -267,20 +269,19 @@ WorldHit TraceWorld(RayDesc ray)
 {
 	WorldHit h = (WorldHit)0;
 	h.t = 1.0e30;
-	RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
-	q.Proceed();
-	if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+	TRACE_QUERY(q, RAY_FLAG_FORCE_OPAQUE, RT_MASK_WORLD | RT_MASK_VOXEL | RT_MASK_VOXEL_EMIT, ray);
+	TRACE_PROCEED(q);
+	if (!TRACE_HIT_TRIANGLE(q))
 		return h;
 	h.hit = true;
-	h.t = q.CommittedRayT();
-	if (q.CommittedInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+	h.t = TRACE_HIT_T(q);
+	if (TRACE_HIT_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
 	{
-		ShadeVoxel(h, ray, q.CommittedInstanceID(), q.CommittedGeometryIndex(),
-			q.CommittedObjectRayOrigin() + h.t * q.CommittedObjectRayDirection(), q.CommittedObjectToWorld3x4());
+		ShadeVoxel(h, ray, TRACE_HIT_ID(q), TRACE_HIT_GEOMETRY(q),
+			TRACE_HIT_OBJECT_ORIGIN(q) + h.t * TRACE_HIT_OBJECT_DIRECTION(q), TRACE_HIT_TO_WORLD(q));
 		return h;
 	}
-	const uint prim = q.CommittedPrimitiveIndex();
+	const uint prim = TRACE_HIT_PRIMITIVE(q);
 	if (RT_INDEX(prim, g_limits.numtriangles, RT_ERR_TRIANGLE))
 		h.surface = RT_LOAD(uint, d.triSurface + prim * 4u);
 
@@ -413,14 +414,13 @@ bool MaskedTexelRaw(uint surfaceIndex, float3 eye, float3 p, bool frontOnly, out
 		: min(front.ceilingheight, back.ceilingheight);
 	top += side.rowoffset;
 
-	uint width, height;
 	if (!RT_TEXTURE_SLOT(tex.compositeSlot))
 		return false;
-	g_textures[NonUniformResourceIndex(tex.compositeSlot)].GetDimensions(width, height);
+	const uint2 size = TextureSize(tex.compositeSlot);
 	const float u = dot(p.xy - v1, normalize(along)) + (float)(seg.offset + side.textureoffset) / 65536.0;
 	const int column = (int)floor(u) & tex.widthmask;
 	const int row = (int)floor((float)top / 65536.0 - p.z);
-	if (column >= (int)width || row < 0 || row >= (int)height)
+	if (column >= (int)size.x || row < 0 || row >= (int)size.y)
 		return false;
 	const uint2 t = PatchTexel(tex.compositeSlot, column, row);
 	if (t.y == 0)
@@ -520,7 +520,7 @@ bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 {
 	index = 0;
 	fuzz = false;
-	const uint64_t p = d.psprites + i * RT_PSPRITE_BYTES;
+	const rt_addr p = d.psprites + i * RT_PSPRITE_BYTES;
 	const int4 a = RT_LOAD(int4, p);
 	const int4 b = RT_LOAD(int4, p + 16u);
 	const int lump = a.x, x1 = a.y, startfrac = a.w;

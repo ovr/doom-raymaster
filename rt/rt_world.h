@@ -23,6 +23,7 @@ struct WorldOutput
 	VkDeviceAddress frame = 0, sectors = 0, sides = 0, translation = 0;
 	VkDeviceAddress segs = 0, surfaces = 0, triSurface = 0, textures = 0, colormaps = 0;
 	VkDeviceAddress maskedTriSurface = 0;	// surface per triangle of the masked middles' BLAS
+	VkDeviceAddress tlas = 0;	// the TLAS's address: with SoftTrace what shaders walk
 	uint32_t numtextures = 0, numflats = 0;
 	const rt_view_t *view = nullptr;
 	// The modern view: the sectors as the frame recorded before had them, for moving planes'

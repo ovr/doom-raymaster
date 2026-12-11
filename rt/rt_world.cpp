@@ -106,6 +106,10 @@ struct World
 	uint64_t builtKey = 0;
 	bool refit = false;		// the modern view refits the BLAS when only heights move
 	uint32_t refits = 0;		// since the last full build
+	// SoftTrace: the mesh on the host, its heights worked out here in place of heights_cs.
+	std::vector<float> hostXy, hostVertices;
+	std::vector<GpuRule> hostRules;
+	std::vector<uint32_t> hostIndices, hostMaskedIndices;
 
 	bool view = false;	// RT_SetFrame gave a view for this level
 	bool fresh = false;	// not yet traced
@@ -142,7 +146,7 @@ bool UploadBuffer(Buffer &dst, const void *data, VkDeviceSize size, VkBufferUsag
 	const VkDeviceSize bytes = std::max<VkDeviceSize>(size, 16);
 	Buffer staging;
 	if (!CreateBuffer(dst, bytes, usage | kShaderBuffer | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Gpu, name)
-		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging"))
+		|| !CreateBuffer(staging, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "staging"))
 		return false;
 	memset(staging.mapped, 0, bytes);
 	if (size)
@@ -234,7 +238,47 @@ AccelGeometry TriangleGeometry(bool masked = false)
 	g.indexBuffer = masked ? &w.maskedIndices : &w.indices;
 	g.opaque = !masked;
 	g.count = masked ? w.maskedTriangles : w.triangleCount;
+	g.host = w.hostVertices.data();
+	g.hostIndices = masked ? w.hostMaskedIndices.data() : w.hostIndices.data();
 	return g;
+}
+
+// heights_cs on the CPU: the software BLASes are built from the host's vertices.
+void EvaluateHeights()
+{
+	const auto mid = [](const rt_side_state_t &s) { return s.midtexture != 0; };
+	for (uint32_t i = 0; i < w.vertexCount; i++)
+	{
+		const GpuRule &rule = w.hostRules[i];
+		const rt_sector_state_t &a = w.sectors[rule.a];
+		int32_t z = a.floorheight;
+		if (rule.op == RT_RULE_CEILING)
+			z = a.ceilingheight;
+		else if (rule.op == RT_RULE_MID_TOP)
+			z = mid(w.sides[rule.c]) ? a.ceilingheight : a.floorheight;
+		else if (rule.op >= RT_RULE_MASKED_BOTTOM)
+		{
+			const rt_sector_state_t &b = w.sectors[rule.b];
+			const int32_t top = std::min(a.ceilingheight, b.ceilingheight);
+			z = std::min(std::max(a.floorheight, b.floorheight), top);
+			if (rule.op == RT_RULE_MASKED_TOP && mid(w.sides[rule.c]))
+				z = std::max(z, top);
+		}
+		else if (rule.op >= RT_RULE_UPPER_BOTTOM)
+		{
+			const rt_sector_state_t &b = w.sectors[rule.b];
+			if (rule.op == RT_RULE_UPPER_BOTTOM)
+				z = std::min(std::max(b.ceilingheight, a.floorheight), a.ceilingheight);
+			else if (rule.op == RT_RULE_UPPER_TOP)
+				z = a.ceilingheight;
+			else
+				z = std::max(std::min(b.floorheight, a.ceilingheight), a.floorheight);
+		}
+		float *v = &w.hostVertices[(size_t)i * 3];
+		v[0] = w.hostXy[(size_t)i * 2];
+		v[1] = w.hostXy[(size_t)i * 2 + 1];
+		v[2] = z / 65536.0f;
+	}
 }
 
 AccelGeometry InstanceGeometry(uint32_t frame, uint32_t count)
@@ -283,6 +327,24 @@ void WriteCompareImage()
 		printf("RT compare: wrote rtcompare.png (software | GPU | differences in red), tic %d\n", w.worstTic);
 }
 
+// The instances of every frame slot and the TLAS, made once, big enough for every level, so
+// set 0 is written before any frame.
+bool CreateTlas()
+{
+	for (Buffer &b : w.instances)
+		if (!CreateBuffer(b, InstanceBytes() * kMaxInstances, kBuildInput | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging,
+				"world.instances"))
+			return false;
+	if (!CreateTimestamps(w.queries, kQueriesPerFrame * kFramesInFlight))
+		return false;
+	const AccelSizes sizes = AccelBuildSizes(InstanceGeometry(0, kMaxInstances), TlasFlags());
+	w.tlasScratch = sizes.buildScratch;
+	if (!CreateAccel(w.tlas, AccelKind::Instances, sizes.size, "world.tlas"))
+		return false;
+	BindTlas(w.tlas);
+	return true;
+}
+
 }
 
 namespace rt {
@@ -293,6 +355,8 @@ bool WorldCreate(bool compare, bool refit)
 	w.refit = refit;
 	w.scratchAlignment = AccelScratchAlignment();
 
+	if (kSoftOnly)
+		return CreateTlas();
 	w.heights = CreateComputePipeline(RT_SPIRV(heights_cs));
 	w.trace = CreateComputePipeline(RT_SPIRV(trace_cs));
 	w.shade = CreateComputePipeline(RT_SPIRV(shade_cs));
@@ -305,20 +369,7 @@ bool WorldCreate(bool compare, bool refit)
 		|| (compare && !CreateBuffer(w.readback, kScreenPixels * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback,
 			"compare.readback")))
 		return false;
-	for (Buffer &b : w.instances)
-		if (!CreateBuffer(b, InstanceBytes() * kMaxInstances, kBuildInput, Memory::Upload, "world.instances"))
-			return false;
-
-	if (!CreateTimestamps(w.queries, kQueriesPerFrame * kFramesInFlight))
-		return false;
-
-	// The TLAS is made once, big enough for every level, so set 0 is written before any frame.
-	const AccelSizes sizes = AccelBuildSizes(InstanceGeometry(0, kMaxInstances), TlasFlags());
-	w.tlasScratch = sizes.buildScratch;
-	if (!CreateAccel(w.tlas, AccelKind::Instances, sizes.size, "world.tlas"))
-		return false;
-	BindTlas(w.tlas);
-	return true;
+	return CreateTlas();
 }
 
 void WorldDestroy()
@@ -362,7 +413,7 @@ void WorldLoadResources(const rt_resources_t &r)
 		add(r.flats + (size_t)i * 4096, 64, 64, VK_FORMAT_R8_UNORM, 1);
 
 	Buffer staging;
-	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload, "staging.textures"))
+	if (!CreateBuffer(staging, total, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Staging, "staging.textures"))
 		return;
 	memset(staging.mapped, 0, total);
 	for (const Source &s : sources)
@@ -437,6 +488,14 @@ void WorldLoadLevel(const rt_level_t &level)
 	LightsLoadLevel(level, g);
 	w.vertexCount = (uint32_t)g.rules.size();
 	w.triangleCount = (uint32_t)g.triSurface.size();
+	if (SoftTrace())
+	{
+		w.hostXy = g.xy;
+		w.hostRules = g.rules;
+		w.hostIndices = g.indices;
+		w.hostMaskedIndices = g.maskedIndices;
+		w.hostVertices.assign((size_t)w.vertexCount * 3, 0.0f);
+	}
 	if (!UploadBuffer(w.xy, g.xy.data(), g.xy.size() * 4, 0, "level.xy")
 		|| !UploadBuffer(w.rules, g.rules.data(), g.rules.size() * sizeof(GpuRule), 0, "level.rules")
 		|| !CreateBuffer(w.vertices, (VkDeviceSize)w.vertexCount * 12, kShaderBuffer | kBuildInput, Memory::Gpu,
@@ -485,6 +544,7 @@ void WorldLoadLevel(const rt_level_t &level)
 	printf("RT_LoadLevel: %s: %zu polygons, %u vertices, %u triangles, %u masked, BLAS %.1f MB\n", level.name,
 		g.polygons.size(), w.vertexCount, w.triangleCount, w.maskedTriangles, sizes.size / 1048576.0);
 	fflush(stdout);
+	HeapReport(level.name);
 }
 
 void WorldSetFrame(const rt_frame_t *f)
@@ -611,7 +671,9 @@ WorldOutput WorldRecord(Cmd cmd, UploadRing &upload, uint32_t frame, bool classi
 	WriteInstances(cmd, w.instances[frame], instances.data(), numInstances);
 
 	const bool rebuild = !w.built || w.key != w.builtKey;
-	if (rebuild)
+	if (rebuild && SoftTrace())
+		EvaluateHeights();
+	else if (rebuild)
 	{
 		PassScope pass(cmd, "world.heights");
 		BindPipeline(cmd, w.heights);
@@ -674,6 +736,7 @@ WorldOutput WorldRecord(Cmd cmd, UploadRing &upload, uint32_t frame, bool classi
 	out.textures = w.textures.address;
 	out.colormaps = w.colormaps.address;
 	out.maskedTriSurface = w.maskedTriSurface.address;
+	out.tlas = w.tlas.address;
 	out.numtextures = w.numtextures;
 	out.numflats = w.numflats;
 	out.view = &w.frame;

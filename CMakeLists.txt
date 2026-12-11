@@ -10,13 +10,32 @@ project(doom C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(NOT WIN32 AND NOT APPLE)
-	message(FATAL_ERROR "This build is for Windows and macOS; linuxdoom-1.10/Makefile was the X11 one")
+if(NOT WIN32 AND NOT APPLE AND NOT EMSCRIPTEN)
+	message(FATAL_ERROR "This build is for Windows, macOS and the web (Emscripten); linuxdoom-1.10/Makefile was the X11 one")
 endif()
 
-option(DOOM_RT "The rt renderer (Vulkan, or Metal with DOOM_RT_METAL)" ON)
+# The web build (emcmake): WebAssembly with threads, so the page must be cross-origin isolated.
+# Every object and SDL take -pthread; rt is there only on WebGPU (DOOM_RT_WGPU).
+set(DOOM_RT_DEFAULT ON)
+if(EMSCRIPTEN)
+	set(DOOM_RT_DEFAULT OFF)
+	add_compile_options(-pthread)
+	add_link_options(-pthread)
+endif()
+option(DOOM_WEB_NODE "The web build for node instead of a browser: the host's files, for the test harness" OFF)
+
+option(DOOM_RT "The rt renderer (Vulkan, Metal with DOOM_RT_METAL or WebGPU with DOOM_RT_WGPU)" ${DOOM_RT_DEFAULT})
 # rt on Metal 4: a Mac's Vulkan drivers have no ray queries. OFF keeps the Vulkan presenter there.
 option(DOOM_RT_METAL "rt on Metal 4 instead of Vulkan (macOS 26)" ${APPLE})
+# rt on WebGPU: the web build's backend, and on Windows with Dawn for the test harness. It
+# draws the modern view, traced in software.
+option(DOOM_RT_WGPU "rt on WebGPU instead of Vulkan (Dawn natively, the browser's on the web)" OFF)
+if(DOOM_RT_WGPU)
+	set(DOOM_RT ON)
+	set(DOOM_RT_METAL OFF)
+elseif(EMSCRIPTEN)
+	set(DOOM_RT OFF)
+endif()
 option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
 
 # NVIDIA NRD is not GPL (AGENTS.md, Licence): on by default only when its submodule is there. Not on
@@ -26,6 +45,9 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/third_party/NRD/CMakeLists.txt AND NOT APP
 	set(DOOM_NRD_DEFAULT ON)
 endif()
 option(DOOM_NRD "NVIDIA NRD denoiser in the Vulkan renderer (NVIDIA RTX SDKs License, not GPL)" ${DOOM_NRD_DEFAULT})
+if(DOOM_RT_WGPU)
+	set(DOOM_NRD OFF)
+endif()
 
 set(GAME_DIR ${CMAKE_CURRENT_SOURCE_DIR}/linuxdoom-1.10)
 
@@ -138,8 +160,50 @@ if(WIN32)
 	target_link_libraries(doom PRIVATE ws2_32)
 endif()
 
+# JSPI: id's loop blocks, and its sleeps hand the thread back to the browser. The memory is fixed:
+# growing it with threads slows every access from JavaScript. A pool, as the main thread can't
+# wait for a new thread to start.
+if(EMSCRIPTEN)
+	target_link_options(doom PRIVATE -sJSPI=1 -sEXIT_RUNTIME=1 -sINITIAL_MEMORY=512MB -sSTACK_SIZE=1MB)
+	if(DOOM_WEB_NODE)
+		target_link_options(doom PRIVATE -sENVIRONMENT=node,worker -sNODERAWFS=1 -sPTHREAD_POOL_SIZE=4)
+	else()
+		# The page (web/) starts it: boot.js writes the IWAD, mounts /save in IndexedDB, then runs main,
+		# and saves the config (M_SaveDefaults) when the tab is hidden: a closed tab never quits.
+		target_link_options(doom PRIVATE -sENVIRONMENT=web,worker -sFORCE_FILESYSTEM=1 -lidbfs.js
+			-sEXPORTED_RUNTIME_METHODS=FS,IDBFS,addRunDependency,removeRunDependency
+			-sEXPORTED_FUNCTIONS=_main,_M_SaveDefaults,_I_WebResize
+			-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency)
+		# site/: the files a server needs and nothing else. The page is also copied beside doom.js.
+		set(site ${CMAKE_CURRENT_BINARY_DIR}/site)
+		foreach(file index.html boot.js)
+			configure_file(${CMAKE_CURRENT_SOURCE_DIR}/web/${file} ${CMAKE_CURRENT_BINARY_DIR}/${file} COPYONLY)
+			configure_file(${CMAKE_CURRENT_SOURCE_DIR}/web/${file} ${site}/${file} COPYONLY)
+		endforeach()
+		add_custom_command(TARGET doom POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE_DIR:doom>/doom.js $<TARGET_FILE_DIR:doom>/doom.wasm ${site}
+			VERBATIM)
+	endif()
+endif()
+
 if(DOOM_RT)
 	add_subdirectory(rt)
 	target_compile_definitions(doom PRIVATE DOOM_RT)
 	target_link_libraries(doom PRIVATE doom_rt)
+endif()
+
+# Dawn's DLL beside the exe, and the two it loads from the exe's folder only: the shader compiler
+# of its Direct3D backend and the Vulkan loader.
+if(DOOM_RT_WGPU AND WIN32)
+	add_custom_command(TARGET doom POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:dawn::webgpu_dawn> $<TARGET_FILE_DIR:doom>
+		VERBATIM)
+	foreach(dll d3dcompiler_47.dll vulkan-1.dll)
+		if(EXISTS $ENV{SystemRoot}/System32/${dll})
+			file(TO_CMAKE_PATH $ENV{SystemRoot}/System32/${dll} system_dll)
+			add_custom_command(TARGET doom POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different ${system_dll} $<TARGET_FILE_DIR:doom>
+				VERBATIM)
+		endif()
+	endforeach()
 endif()

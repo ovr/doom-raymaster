@@ -33,6 +33,10 @@
 #include <thread>
 #include <unordered_map>
 
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
+
 namespace rt {
 
 namespace {
@@ -1306,12 +1310,7 @@ void VoxelLoadSprites(const rt_sprites_t &s)
 			}
 		}
 	};
-	std::vector<std::thread> threads;
-	const unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
-	for (unsigned i = 0; i < n; i++)
-		threads.emplace_back(work);
-	for (std::thread &t : threads)
-		t.join();
+	VoxelRunThreads(work, jobs.size());
 	std::string failedNames;
 	for (size_t j = 0; j < jobs.size(); j++)
 	{
@@ -1405,8 +1404,24 @@ static uint16_t Half(float f)
 	return (uint16_t)(sign | (uint32_t)exp << 10 | ((x >> 13) & 0x3ff));
 }
 
+void VoxelRunThreads(const std::function<void()> &work, size_t jobs)
+{
+	unsigned n = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+#ifdef __EMSCRIPTEN__
+	// The pool's idle workers, as the main thread can't wait for a new one to start; 4 at most: each
+	// holds its work, and 16 took 476 MB of the fixed 512 where 4 take 326.
+	n = std::min({ n, 4u, 1u + (unsigned)EM_ASM_INT({ return typeof PThread !== 'undefined' ? PThread.unusedWorkers.length : 0; }) });
+#endif
+	std::vector<std::thread> threads;
+	for (size_t i = 1; i < std::min<size_t>(n, jobs); i++)
+		threads.emplace_back(work);
+	work();
+	for (std::thread &t : threads)
+		t.join();
+}
+
 // The solid is what the surface shell encloses: cells a flood from outside does not reach.
-void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
+void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh, bool grid)
 {
 	const int size[3] = { m.sx, m.sy, m.sz };
 	const int px = m.sx + 2, py = m.sy + 2, pz = m.sz + 2;
@@ -1437,9 +1452,22 @@ void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
 	auto solid = [&](const int c[3]) { return cell[padded(c[0] + 1, c[1] + 1, c[2] + 1)] != kOutside; };
 
 	mesh.vertices.clear();
+	mesh.solid.clear();
+	if (grid)
+	{
+		mesh.solid.resize((size_t)m.sx * m.sy * m.sz);
+		size_t i = 0;
+		for (int z = 0; z < m.sz; z++)
+			for (int y = 0; y < m.sy; y++)
+				for (int x = 0; x < m.sx; x++)
+					mesh.solid[i++] = cell[padded(x + 1, y + 1, z + 1)] != kOutside;
+	}
 	std::vector<uint8_t> mask;
 	for (int d = 0; d < 6; d++)
 	{
+		mesh.quads[d] = 0;
+		if (grid)
+			continue;
 		const int a = d / 2, u = (a + 1) % 3, v = (a + 2) % 3, sign = d % 2 ? -1 : 1;
 		const int su = size[u], sv = size[v];
 		mask.resize((size_t)su * sv);
@@ -1493,7 +1521,8 @@ void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
 	auto index = [&](int x, int y, int z) { return ((size_t)z * m.sy + y) * m.sx + x; };
 	for (const VoxelModel::Voxel &v : m.voxels)
 		colour[index(v.x, v.y, v.z)] = v.color;
-	mesh.volume.assign(cells, 0);
+	std::vector<uint8_t> dense(cells * 2, 0);
+	std::vector<uint8_t> shell(cells, 0);
 	for (int z = 0; z < m.sz; z++)
 		for (int y = 0; y < m.sy; y++)
 			for (int x = 0; x < m.sx; x++)
@@ -1507,12 +1536,12 @@ void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
 							if (nx >= 0 && ny >= 0 && nz >= 0 && nx < m.sx && ny < m.sy && nz < m.sz)
 								c = colour[index(nx, ny, nz)];
 						}
-				mesh.volume[index(x, y, z)] = (uint8_t)std::max<int16_t>(c, 0);
+				dense[index(x, y, z)] = (uint8_t)std::max<int16_t>(c, 0);
+				shell[index(x, y, z)] = c >= 0;
 			}
 
-	// After the colours, a byte a cell: a surface voxel's smoothed normal, away from the solid in its
-	// 5x5x5 neighbourhood, octahedral in 4 + 4 bits; 0 for none. Faces alone shade in cubes.
-	mesh.volume.resize(cells * 2, 0);
+	// A second byte a cell: a surface voxel's smoothed normal, away from the solid in its 5x5x5
+	// neighbourhood, octahedral in 4 + 4 bits; 0 for none. Faces alone shade in cubes.
 	for (const VoxelModel::Voxel &v : m.voxels)
 	{
 		int sum[3] = { 0, 0, 0 };
@@ -1538,7 +1567,32 @@ void VoxelMeshModel(const VoxelModel &m, VoxelMesh &mesh)
 			ox = tx;
 		}
 		const int qx = (int)std::lround((ox * 0.5f + 0.5f) * 15.0f), qy = (int)std::lround((oy * 0.5f + 0.5f) * 15.0f);
-		mesh.volume[cells + index(v.x, v.y, v.z)] = (uint8_t)std::max(qx | qy << 4, 1);
+		dense[cells + index(v.x, v.y, v.z)] = (uint8_t)std::max(qx | qy << 4, 1);
+	}
+
+	// Only the bricks at the surface are kept: a model is mostly air and inside.
+	const int bx = (m.sx + 3) / 4, by = (m.sy + 3) / 4, bz = (m.sz + 3) / 4;
+	const size_t bricks = (size_t)bx * by * bz;
+	mesh.volume.assign(bricks * 4, 0);
+	for (size_t b = 0; b < bricks; b++)
+	{
+		const int x0 = (int)(b % bx) * 4, y0 = (int)(b / bx % by) * 4, z0 = (int)(b / bx / by) * 4;
+		uint8_t block[128] = {};
+		bool any = false;
+		for (int i = 0; i < 64; i++)
+		{
+			const int x = x0 + (i & 3), y = y0 + (i >> 2 & 3), z = z0 + (i >> 4);
+			if (x >= m.sx || y >= m.sy || z >= m.sz || !shell[index(x, y, z)])
+				continue;
+			block[i] = dense[index(x, y, z)];
+			block[64 + i] = dense[cells + index(x, y, z)];
+			any = true;
+		}
+		if (!any)
+			continue;
+		const uint32_t at = (uint32_t)mesh.volume.size();
+		memcpy(&mesh.volume[b * 4], &at, 4);
+		mesh.volume.insert(mesh.volume.end(), block, block + 128);
 	}
 }
 

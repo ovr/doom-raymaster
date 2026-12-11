@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time; rt on Metal on
-# macOS), plays Freedoom's demo1 under the harness with sw and swsplit, and checks that both
-# platforms give the same game state every tic and the same frames. On macOS rt plays it too.
+# macOS) and for the web (WebAssembly, run by node), plays Freedoom's demo1 under the harness with
+# sw and swsplit, and checks that all three give the same game state every tic and the same
+# frames. On macOS rt plays it too. The page's build (WebGPU) is built and kept, not run.
 name: build
 
 on:
@@ -93,15 +94,114 @@ jobs:
           name: run-${{ matrix.name }}
           path: run
 
+  # The web build without a browser: node runs the wasm with the host's files (DOOM_WEB_NODE).
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.4
+
+      - name: Build
+        run: |
+          emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDOOM_WEB_NODE=ON
+          cmake --build build -j4 > build.log 2>&1 || { grep -E "error" build.log; exit 1; }
+
+      - name: Freedoom
+        run: |
+          curl -sL -o freedoom.zip https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip
+          python3 -m zipfile -e freedoom.zip .
+
+      # emsdk's node 24 has JSPI behind a flag; no window, so SDL's dummy drivers.
+      - name: Demo under the harness
+        env:
+          SDL_VIDEODRIVER: dummy
+          SDL_AUDIODRIVER: dummy
+        run: |
+          mkdir -p run && cd run
+          for r in sw swsplit; do
+            "$EMSDK_NODE" --experimental-wasm-jspi ../build/doom.js -iwad ../freedoom-0.13.0/freedoom1.wad -renderer $r -playdemo demo1 \
+              -fixedfps 35 -capture $r -captureat tic:100,tic:500,tic:1000 -captureexit \
+              -statehash $r/statehash.txt -nosound -nomouse -noactivate > $r.log 2>&1 \
+              || { cat $r.log; exit 1; }
+            tail -n 3 $r.log
+          done
+          cmp sw/statehash.txt swsplit/statehash.txt
+          for f in sw/*.png; do cmp "$f" "swsplit/$(basename "$f")"; done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: run-web
+          path: run
+
+  # The page: the browser's build with rt on WebGPU. No browser runs it here; the site folder
+  # (index.html, boot.js, doom.js, doom.wasm) is kept as an artifact.
+  web-page:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      DAWN: v20261209.214942
+      DAWN_SHA: a7b7e01214203c12146cd6e136360edc20ef8bda
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 7.0.4
+
+      # Its headers and dxc only.
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: 1.4.363.1
+          cache: true
+
+      # Tint (SPIR-V to WGSL) and the emdawnwebgpu port of the same Dawn release.
+      - name: Dawn
+        run: |
+          base=https://github.com/google/dawn/releases/download/$DAWN
+          mkdir dawn
+          curl -sL $base/Dawn-$DAWN_SHA-ubuntu-latest-Release.tar.gz | tar xz -C dawn --strip-components=1
+          curl -sL -o port.zip $base/emdawnwebgpu_pkg-$DAWN.zip
+          python3 -m zipfile -e port.zip .
+          test -x dawn/bin/tint && test -f emdawnwebgpu_pkg/emdawnwebgpu.port.py
+          echo "DAWN_DIR=$PWD/dawn" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: |
+          emcmake cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDOOM_RT_WGPU=ON \
+            -DRT_EMDAWNWEBGPU=$PWD/emdawnwebgpu_pkg/emdawnwebgpu.port.py
+          cmake --build build -j4 > build.log 2>&1 || { grep -E "error" build.log; exit 1; }
+
+      # Nothing but the four files may be in the folder a host serves: no game data.
+      - name: The site folder
+        run: |
+          test "$(ls build/site | sort | tr '\n' ' ')" = "boot.js doom.js doom.wasm index.html "
+          ls -l build/site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: build/site
+
   compare:
-    needs: build
+    needs: [build, web]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-      - name: Windows and macOS give the same tics and frames
+      - name: Windows, macOS and the web give the same tics and frames
         run: |
           for r in sw swsplit; do
-            cmp run-windows/$r/statehash.txt run-macos/$r/statehash.txt
-            for f in run-windows/$r/*.png; do cmp "$f" "run-macos/$r/$(basename "$f")"; done
+            for other in macos web; do
+              cmp run-windows/$r/statehash.txt run-$other/$r/statehash.txt
+              for f in run-windows/$r/*.png; do cmp "$f" "run-$other/$r/$(basename "$f")"; done
+            done
           done
           wc -l run-windows/sw/statehash.txt

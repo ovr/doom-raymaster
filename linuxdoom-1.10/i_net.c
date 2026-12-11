@@ -73,6 +73,11 @@ boolean NetListen (void);
 // NETWORKING
 //
 
+// Not every libc's netinet/in.h has it (Emscripten's musl).
+#ifndef IPPORT_USERRESERVED
+#define IPPORT_USERRESERVED	5000
+#endif
+
 int	DOOMPORT =	(IPPORT_USERRESERVED +0x1d );
 
 socket_t		sendsocket;

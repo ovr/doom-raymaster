@@ -19,6 +19,20 @@ struct float2 { float x, y; };
 #define RT_SCREEN_WIDTH		320
 #define RT_SCREEN_HEIGHT	200
 
+// A buffer's address as shaders take it: a device address, or on WebGPU (RT_WGPU), which has
+// none, a byte offset into the heap: the one storage buffer every buffer of the layer is a range of.
+#ifdef __HLSL_VERSION
+#ifdef RT_WGPU
+typedef uint rt_addr;
+#else
+typedef uint64_t rt_addr;
+#endif
+#elif defined(RT_WGPU)
+using rt_addr = uint32_t;
+#else
+using rt_addr = uint64_t;
+#endif
+
 // Set 0, the same in every pipeline. On Metal the bindings are the argument buffer's ids
 // (spirv-cross --msl-decoration-binding), so the arrays take one id per element.
 #ifdef RT_METAL
@@ -27,6 +41,15 @@ struct float2 { float x, y; };
 #define RT_BINDING_IMAGES	5
 #define RT_BINDING_TEXTURES	69
 #define RT_ARGUMENT_IDS		4165	// the argument buffer's ids
+#elif defined(RT_WGPU)
+// WebGPU has no bindless arrays: group 0 of a compute pipeline is the first four, present's the
+// push block, the shown image and its sampler. Other images and textures live in the heap.
+#define RT_BINDING_HEAP		0	// read-write storage: every buffer, by offset (rt_addr)
+#define RT_BINDING_PUSH		1	// the 128-byte push block as a uniform, a dynamic offset per dispatch
+#define RT_BINDING_CHECKS	2	// the shader checks' buffer: atomics can't share the heap
+#define RT_BINDING_TARGET	3	// the shown image as a write-only storage texture (RT_IMAGE_TARGET)
+#define RT_BINDING_SHOWN	4	// the shown image, sampled by present
+#define RT_BINDING_SHOWN_SAMPLER 5
 #else
 #define RT_BINDING_SAMPLERS	0	// immutable, RT_SAMPLER_*
 #define RT_BINDING_IMAGES	1	// storage images, any format
@@ -42,6 +65,29 @@ struct float2 { float x, y; };
 #define RT_MAX_IMAGES		64	// storage image slots
 #define RT_MAX_TEXTURES		4096	// sampled image slots
 
+// RT_WGPU: the heap begins with a GpuSlot per sampled image slot, then one per storage image slot
+// (common.hlsli's TextureLoad, ImageLoad, ImageStore); offset 0 stays unused, so 0 is no address.
+#define RT_HEAP_TEXTURES	16
+#define RT_HEAP_IMAGES		(RT_HEAP_TEXTURES + RT_MAX_TEXTURES * 16)
+#define RT_HEAP_HEAD		(RT_HEAP_IMAGES + RT_MAX_IMAGES * 16)
+#define RT_IMAGE_TARGET		RT_MAX_IMAGES	// the imageSlot of the shown image, a real texture
+
+#define RT_SLOT_R8		0	// GpuSlot::format; the first three are never written by shaders
+#define RT_SLOT_RG8		1
+#define RT_SLOT_RGB10A2		2
+#define RT_SLOT_RGBA8		3
+#define RT_SLOT_R32F		4
+#define RT_SLOT_RG16F		5
+#define RT_SLOT_RGBA16F		6
+#define RT_SLOT_RGBA32F		7
+
+struct GpuSlot
+{
+	uint offset;		// the heap offset of its texels, rows tightly packed
+	uint width, height;
+	uint format;		// RT_SLOT_*
+};
+
 // What the modern canvas holds left and right of the 320x200 screen (PalettePush::sides).
 #define RT_SIDES_NONE		0	// transparent: the 3D view, the melt or black shows
 #define RT_SIDES_FLAT		1	// the border flat, the whole height (a view with id's border)
@@ -50,10 +96,10 @@ struct float2 { float x, y; };
 
 struct PalettePush
 {
-	uint64_t screen;	// device address of 320x200 palette indices
-	uint64_t palette;	// device address of 256 x 0x00RRGGBB
-	uint64_t view;		// 320x200 uints from the classic trace pass, 0 when there is none
-	uint64_t mask;		// 320x200 bytes, screenmask: 0 where the 3D view or the melt shows
+	rt_addr screen;		// device address of 320x200 palette indices
+	rt_addr palette;	// device address of 256 x 0x00RRGGBB
+	rt_addr view;		// 320x200 uints from the classic trace pass, 0 when there is none
+	rt_addr mask;		// 320x200 bytes, screenmask: 0 where the 3D view or the melt shows
 	uint dstImage;		// RT_BINDING_IMAGES slot
 	uint viewX, viewY, viewW, viewH;	// the view window the traced indices fill
 	uint canvasX0;		// the canvas column of the screen's x 0
@@ -66,8 +112,8 @@ struct PresentPush
 {
 	float2 srcSize;		// the source's pixels shown: the image or a corner of it
 	float2 prescale;	// whole part of the scale per axis, at least 1
-	uint srcTexture;	// RT_BINDING_TEXTURES slot
 	float2 srcScale;	// srcSize / the image's size
+	uint srcTexture;	// RT_BINDING_TEXTURES slot; last: a WGSL uniform's float2 sits at multiples of 8
 };
 
 // What a world triangle belongs to (GpuSurface::kind).
@@ -208,8 +254,7 @@ struct GpuSpriteLump
 };
 
 // A voxel model (rt_voxel_gpu.cpp). Its BLAS has one opaque geometry per face direction, the
-// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner. The volume
-// holds sx x sy x sz PLAYPAL indices, x fastest: the cell behind a hit gives its colour.
+// geometry index being RT_VOXEL_FACE_*, the vertices in voxels from the grid's corner.
 #define RT_VOXEL_FACE_POS_X	0
 #define RT_VOXEL_FACE_NEG_X	1
 #define RT_VOXEL_FACE_POS_Y	2
@@ -219,10 +264,17 @@ struct GpuSpriteLump
 
 struct GpuVoxelModel
 {
-	uint64_t volume;	// 0: not built
+	// A word per brick of 4x4x4 cells, x fastest: the offset of its 64 PLAYPAL indices and 64
+	// smoothed normals (x | y << 2 | z << 4), 0 for a brick off the surface. 0: not built.
+	rt_addr volume;
 	uint sx, sy, sz;
 	uint pad;
 };
+#ifdef RT_WGPU
+#define RT_VOXEL_MODEL_BYTES	20
+#else
+#define RT_VOXEL_MODEL_BYTES	24
+#endif
 
 // rt_thing_t and rt_psprite_t (rt_api.h) as they are uploaded.
 #define RT_THING_BYTES		32
@@ -293,7 +345,9 @@ struct ThingsPush
 #define RT_FILE_PT_RESOLVE_CS	15
 #define RT_FILE_PT_NRD_CS	16
 #define RT_FILE_PT_AO_CS	17
-#define RT_FILE_COUNT		18
+#define RT_FILE_TRACE_HLSLI	18
+#define RT_FILE_PT_FILTER_CS	19
+#define RT_FILE_COUNT		20
 
 struct GpuCheck
 {
@@ -325,7 +379,7 @@ struct GpuRange
 // What the checks hold indices and addresses against, made each frame.
 struct GpuLimits
 {
-	uint64_t ranges;	// GpuRange per live buffer, sorted by base
+	rt_addr ranges;	// GpuRange per live buffer, sorted by base
 	uint numranges;
 	uint numsectors, numsides, numsegs, numsurfaces;
 	uint numtriangles, nummasked, numvertices;

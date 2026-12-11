@@ -27,7 +27,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	const bool card = s.thing != 0 && (s.flags & PT_G_VOXEL) == 0;
 	if ((s.flags & PT_G_HIT) == 0 || (s.flags & PT_G_SKY) != 0 || card)
 	{
-		g_images[P.aoImage][h] = float4(1, 0, s.thing != 0 ? min(s.viewZ, 60000.0) : 60000.0, 0);
+		ImageStore(P.aoImage, h, float4(1, 0, s.thing != 0 ? min(s.viewZ, 60000.0) : 60000.0, 0));
 		return;
 	}
 	uint rng = Hash((uint)p.x + Hash((uint)p.y + Hash(P.frameIndex * 7919u + 13u)));
@@ -38,12 +38,12 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (P.aoHistory != ~0u)
 	{
 		const float2 size = float2(P.width, P.height);
-		const int2 q = int2(floor((float2(p) + 0.5 + g_images[P.motionImage][p].xy * size) * 0.5));
+		const int2 q = int2(floor((float2(p) + 0.5 + ImageLoad(P.motionImage, p).xy * size) * 0.5));
 		if (q.x >= 0 && q.y >= 0 && q.x < half.x && q.y < half.y)
 		{
 			// The point's depth from the camera before, within a pixel's slope; a moving thing
 			// only roughly keeps its own.
-			const float4 old = g_images[P.aoHistory][q];
+			const float4 old = ImageLoad(P.aoHistory, q);
 			const float expected = dot(x - d.previous.origin, d.previous.forward);
 			const bool same = abs(old.z - expected) < 0.06 * expected + 4.0
 				|| (s.thing != 0 && abs(old.z - s.viewZ) < 0.1 * s.viewZ + 8.0);
@@ -55,7 +55,7 @@ void main(uint3 id : SV_DispatchThreadID)
 		}
 	}
 	frames = min(frames + 1.0, (float)P.aoMaxHistory);
-	g_images[P.aoImage][h] = float4(lerp(history, now, 1.0 / frames), frames, min(s.viewZ, 60000.0), 0);
+	ImageStore(P.aoImage, h, float4(lerp(history, now, 1.0 / frames), frames, min(s.viewZ, 60000.0), 0));
 }
 
 #undef RT_FILE
