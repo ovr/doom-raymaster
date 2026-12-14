@@ -1320,9 +1320,10 @@ void G_LoadGame (char* name)
  
 #define VERSIONSIZE		16 
 
-// This port's savegames hold its own 64-bit structs, the interpolation fields
+// This port's savegames hold its own structs as memory, the interpolation fields
 // too: id's "version 110" ones don't load, and its demo VERSION stays as it is.
-#define SAVEVERSION		"raymaster 1"
+// The structs hold pointers, so a 32-bit build (the web's) has a version of its own.
+#define SAVEVERSION		(sizeof(void *) == 8 ? "raymaster 1" : "raymaster 1/32")
 
 
 void G_DoLoadGame (void) 

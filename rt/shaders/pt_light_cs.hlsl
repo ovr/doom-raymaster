@@ -79,16 +79,17 @@ void main(uint3 id : SV_DispatchThreadID)
 	const float peak = max(light.r, max(light.g, light.b));
 	if (peak > 64.0)
 		light *= 64.0 / peak;
-	if (any(isnan(light)) || any(isinf(light)))
+	// NaN or infinity by the exponent's bits: WGSL has no test for either.
+	if (any((asuint(light) & 0x7f800000u) == 0x7f800000u))
 		light = 0;
 
 	if ((P.flags & PT_F_REF) != 0)
 	{
-		const float4 sum = pc.pass == 0 ? float4(0, 0, 0, 0) : g_images[P.refImage][p];
-		g_images[P.refImage][p] = sum + float4(light, hitDistance);
+		const float4 sum = pc.pass == 0 ? float4(0, 0, 0, 0) : ImageLoad(P.refImage, p);
+		ImageStore(P.refImage, p, sum + float4(light, hitDistance));
 	}
 	else
-		g_images[P.lightImage][o] = float4(light, hitDistance);
+		ImageStore(P.lightImage, o, float4(light, hitDistance));
 }
 
 #undef RT_FILE

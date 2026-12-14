@@ -32,7 +32,8 @@ enum
     RT_INIT_ROBUST	= 512,	// robustBufferAccess2 and robustImageAccess2 (not buffer device addresses)
     RT_INIT_GPUAV	= 1024,	// with DEBUG: GPU-assisted validation
     RT_INIT_PRINTF	= 2048,	// with DEBUG: shader debug printf
-    RT_INIT_NOBREADCRUMBS = 4096	// no markers around the passes, to measure what they cost
+    RT_INIT_NOBREADCRUMBS = 4096,	// no markers around the passes, to measure what they cost
+    RT_INIT_SOFT	= 8192	// the modern view traces in software, without ray queries
 };
 
 // How the modern view lights the world (-rtlight, the config's rtlight).
@@ -47,7 +48,7 @@ enum
 {
     RT_DENOISE_FULL	= 0,	// NRD's defaults but 3 a-trous passes, the pre-pass blur
     RT_DENOISE_FAST	= 1,	// no pre-pass
-    RT_DENOISE_HALF	= 2	// light and NRD at half size, upsampled by depth and normal
+    RT_DENOISE_HALF	= 2	// light and its denoiser at half size, upsampled by plane and normal
 };
 
 typedef struct
@@ -100,12 +101,16 @@ typedef struct
     float	ao;		// the fill's occlusion: 0 none, 1 full
     float	aorange;	// its rays' length, map units
     int32_t	voxels;		// 1: things with a voxel model drawn as the model, 0: all as cards
+    int32_t	filter;		// 1: without NRD, the filter over the accumulated light; 0: that alone
 } rt_showcase_t;
 
 void RT_SetShowcase (const rt_showcase_t *showcase);
 
 // 1 when the modern view can path trace: the showcase's switches have something to show.
 int RT_PathReady (void);
+
+// 1 when the path tracer denoises with its own accumulation: the filter can be switched.
+int RT_PathFilters (void);
 
 // 1 when the modern view has voxel models of sprite frames to show.
 int RT_VoxelsReady (void);
@@ -114,21 +119,30 @@ int RT_VoxelsReady (void);
 // at maxwidth x maxheight (the monitor), so resizes and fullscreen keep them. Before RT_Init.
 void RT_SetRenderSize (int width, int height, int maxwidth, int maxheight);
 
+// A render size that follows the window: the window's times scale (0.25 to 1), and no more pixels
+// than maxpixels (0: no limit), its shape kept. Present fits it to the window. Before RT_Init.
+void RT_SetRenderScale (float scale, int maxpixels);
+
 // The command line, for the crash report. Before RT_Init.
 void RT_SetArgs (int argc, char **argv);
 
 // Before the window is made: loads what the renderer draws with. 0 if there is none, 1 for
-// Vulkan (the loader, for SDL and the renderer), 2 for Metal.
+// Vulkan (the loader, for SDL and the renderer), 2 for Metal, 3 for WebGPU (its device).
 int RT_LoadBackend (void);
 
 // window: the SDL_Window, made with SDL_WINDOW_VULKAN or SDL_WINDOW_METAL as RT_LoadBackend
-// said. 1 on success. On failure it prints why,
+// said (WebGPU takes a plain one). 1 on success. On failure it prints why,
 // frees what it made and returns 0.
 int RT_Init (void *window, int flags);
 
 // 1 when the GPU traces the 3D view; 0 when it only presents the screen the game drew, as
 // on a GPU without ray queries: the software renderer draws the view, the game melts.
 int RT_CanTrace (void);
+
+// What the renderer draws, which the options alone don't say (-rtsoft and WebGPU have no
+// classic view): 1 for the modern view; 1 when it compares with the software view each frame.
+int RT_ModernView (void);
+int RT_Compares (void);
 
 // 1 while the renderer runs: initialised and not stopped by an error.
 int RT_Active (void);

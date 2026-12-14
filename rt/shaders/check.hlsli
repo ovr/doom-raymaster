@@ -24,6 +24,55 @@
 #include "common.hlsli"
 #endif
 
+#ifdef RT_WGPU
+
+// WebGPU: an address is a byte offset into the heap. The checks are not there yet: an atomic makes
+// a whole binding atomic in WGSL, so their buffer can't be the heap (RT_BINDING_CHECKS waits for it).
+[[vk::binding(RT_BINDING_HEAP, 0)]] RWByteAddressBuffer g_heap;
+
+static uint2 g_checkThread;
+static GpuLimits g_limits;	// never filled: the macros below don't read it
+
+void CheckThread(uint2 thread)
+{
+	g_checkThread = thread;
+}
+
+bool CheckLoop(inout uint visits)
+{
+	visits++;
+	return true;
+}
+
+bool CheckAt(bool ok, uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	return true;
+}
+
+template<typename T> T CheckedLoad(rt_addr address, uint fileId, uint lineNo)
+{
+	return g_heap.Load<T>(address);
+}
+
+#define RT_READ(T, address) g_heap.Load<T>(address)
+#define RT_WRITE(T, address, value) g_heap.Store<T>((address), (value))
+#define RT_CHECK(cond, code, a, b) true
+#define RT_INDEX(i, count, code) true
+#define RT_LOAD(T, address) RT_READ(T, (address))
+#define RT_STORE(T, address, value) RT_WRITE(T, (address), (value))
+#define RT_LOAD3(address) RT_READ(float3, (address))
+#define RT_LOAD2(address) RT_READ(float2, (address))
+#define RT_STORE3(address, value) RT_WRITE(float3, (address), (value))
+#define RT_LOOP(visits) CheckLoop(visits)
+#define RT_TEXTURE_SLOT(slot) true
+#define RT_IMAGE_SLOT(slot) true
+
+#else
+
+// A load and a store without a check: what RT_LOAD and RT_STORE end in.
+#define RT_READ(T, address) vk::RawBufferLoad<T>(address)
+#define RT_WRITE(T, address, value) vk::RawBufferStore<T>((address), (value))
+
 [[vk::constant_id(RT_SPEC_CHECKS)]] const bool kChecks = false;
 [[vk::constant_id(RT_SPEC_CHECK_LO)]] const uint kCheckLo = 0;
 [[vk::constant_id(RT_SPEC_CHECK_HI)]] const uint kCheckHi = 0;
@@ -185,5 +234,7 @@ bool CheckLoop(inout uint visits, uint fileId, uint lineNo)
 // A sampled or storage image slot of set 0 that was written.
 #define RT_TEXTURE_SLOT(slot) RT_INDEX((slot), g_limits.textureSlots, RT_ERR_SLOT)
 #define RT_IMAGE_SLOT(slot) RT_INDEX((slot), g_limits.imageSlots, RT_ERR_IMAGE)
+
+#endif
 
 #endif

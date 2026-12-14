@@ -2,17 +2,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// Inside the renderer: the GPU layer every pass records through. Two backends implement it,
-// chosen at build time: Vulkan (rt_vk.h) and Metal 4 (rt_mtl.h, RT_METAL). The layer speaks
-// Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access flags, image layouts): plain
-// types from vulkan_core.h, which the Metal backend translates.
+// Inside the renderer: the GPU layer every pass records through. Three backends implement it,
+// chosen at build time: Vulkan (rt_vk.h), Metal 4 (rt_mtl.h, RT_METAL) and WebGPU (rt_wgpu.h,
+// RT_WGPU). The layer speaks Vulkan's vocabulary (VkFormat, VkExtent2D, usage, stage and access
+// flags, image layouts): plain types from vulkan_core.h, which the other backends translate.
 //
 // Every pipeline shares one layout: set 0 is the bindless set (shaders/common.hlsli) and a
 // 128-byte push constant block visible to all stages carries buffer addresses and slots.
 
 #pragma once
 
-#ifdef RT_METAL
+// RT_HANDLES: a backend whose buffers, images and commands are its own objects, not Vulkan's.
+#if defined(RT_METAL) || defined(RT_WGPU)
+#define RT_HANDLES
+#endif
+
+#ifdef RT_HANDLES
 #include <vulkan/vulkan_core.h>
 #else
 // VMA takes its function pointers from volk (vmaImportVulkanFunctionsFromVolk).
@@ -27,6 +32,7 @@
 #include <vector>
 
 #include "shaders/shared.h"
+#include "shaders/trace.h"
 
 // The arguments for a shader made by rt_shader() in CMake: g_<name> from rt_shaders/<name>.h
 // (SPIR-V, or on Metal the MSL source), with its name for the pipeline and the shader checks.
@@ -46,6 +52,13 @@ struct MetalTimestamps;
 using Cmd = MetalCmd *;
 using Pipeline = MetalPipeline *;
 using TimestampPool = MetalTimestamps *;
+#elif defined(RT_WGPU)
+struct WgpuCmd;
+struct WgpuPipeline;
+struct WgpuTimestamps;
+using Cmd = WgpuCmd *;
+using Pipeline = WgpuPipeline *;
+using TimestampPool = WgpuTimestamps *;
 #else
 using Cmd = VkCommandBuffer;
 using Pipeline = VkPipeline;
@@ -54,8 +67,8 @@ using TimestampPool = VkQueryPool;
 
 struct Buffer
 {
-#ifdef RT_METAL
-	void *handle = nullptr;		// MTL::Buffer, retained
+#ifdef RT_HANDLES
+	void *handle = nullptr;		// MTL::Buffer, retained; WebGPU: its WgpuBuffer
 #else
 	VkBuffer buffer = VK_NULL_HANDLE;
 	VmaAllocation allocation = nullptr;
@@ -68,8 +81,8 @@ struct Buffer
 
 struct Image
 {
-#ifdef RT_METAL
-	void *handle = nullptr;		// MTL::Texture, retained
+#ifdef RT_HANDLES
+	void *handle = nullptr;		// MTL::Texture, retained; WebGPU: its WgpuImage
 #else
 	VkImage image = VK_NULL_HANDLE;
 	VkImageView view = VK_NULL_HANDLE;
@@ -82,10 +95,13 @@ struct Image
 	explicit operator bool() const { return extent.width != 0; }
 };
 
-// An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances.
+// An acceleration structure: a BLAS of triangles or boxes, or the TLAS of the instances. With
+// SoftTrace it is the software flavour (rt_soft.cpp): soft holds it and the handle stays null.
+struct SoftAccel;
 struct Accel
 {
-#ifdef RT_METAL
+	SoftAccel *soft = nullptr;
+#ifdef RT_HANDLES
 	void *handle = nullptr;		// MTL::AccelerationStructure, retained
 #else
 	Buffer storage;
@@ -95,7 +111,17 @@ struct Accel
 	explicit operator bool() const { return address != 0; }
 };
 
-enum class Memory { Gpu, Upload, Readback };
+// Staging: Upload memory that only copies and builds read, never a shader through its address.
+// WebGPU keeps it on the host alone and a copy out of it is a write of the queue.
+enum class Memory { Gpu, Upload, Readback, Staging };
+
+// CreateImage usage: the image present draws. On WebGPU it alone is a real texture, which a
+// dispatch writes as BindTarget's; every other image is texels in the heap. Nothing elsewhere.
+#ifdef RT_WGPU
+constexpr VkImageUsageFlags kImageShown = 0x40000000;
+#else
+constexpr VkImageUsageFlags kImageShown = 0;
+#endif
 
 // The debugging options of RT_Init (rt_api.h).
 struct DebugOptions
@@ -120,7 +146,8 @@ bool DeviceInit(void *window, int flags);
 void DeviceShutdown();
 bool DeviceReady();
 bool DeviceLost();
-// Acceleration structures and ray queries: without them only the 2D presenter runs.
+// Acceleration structures and ray queries, or the software flavour of both (WebGPU has no
+// other): without them only the 2D presenter runs.
 bool RayTracing();
 // The GPU, its driver and API, and the present mode, for RT_Init's line.
 void DevicePrintInfo(const char *view);
@@ -159,6 +186,12 @@ template<typename T> void Push(Cmd cmd, const T &constants)
 }
 // The push constants stay set across a pipeline change: shade_cs reads trace_cs's.
 void BindPipeline(Cmd cmd, Pipeline pipeline);
+// The kImageShown image the dispatches that follow write, as slot RT_IMAGE_TARGET (WebGPU).
+#ifdef RT_WGPU
+void BindTarget(Cmd cmd, const Image &image);
+#else
+inline void BindTarget(Cmd, const Image &) {}
+#endif
 void Dispatch(Cmd cmd, uint32_t x, uint32_t y, uint32_t z);
 
 void ImageBarrier(Cmd cmd, const Image &image,
@@ -193,7 +226,7 @@ bool ReadTimestamps(TimestampPool pool, uint32_t first, uint32_t count, uint64_t
 // Acceleration structures. A geometry: triangles (float3 vertices with a stride, or half4 ones of
 // 8 bytes; uint32 indices), boxes (VkAabbPositionsKHR, 24 bytes each) or instances (InstanceBytes()
 // each). A BLAS may hold several geometries of one kind: a shader sees their index.
-enum class AccelKind { Triangles, Boxes, Instances };
+enum class AccelKind { Triangles, Boxes, Instances, Voxels };
 struct AccelGeometry
 {
 	AccelKind kind = AccelKind::Triangles;
@@ -205,6 +238,12 @@ struct AccelGeometry
 	const Buffer *indexBuffer = nullptr;
 	bool opaque = true;		// triangles; boxes are never opaque
 	uint32_t count = 0;		// triangles, boxes or instances
+	// What data and indices hold, on the host: the software flavour builds from these.
+	const void *host = nullptr;
+	const uint32_t *hostIndices = nullptr;
+	// Voxels, the software flavour's alone: a grid of cells, host a byte each (x fastest), not 0
+	// where solid. A ray meets the solid's faces as triangles, the geometry RT_VOXEL_FACE_*.
+	uint32_t cells[3] = {};
 };
 enum AccelFlags : uint32_t
 {
@@ -232,7 +271,7 @@ inline void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry &geometry, uint32
 }
 // Compaction of BLASes built with kAccelAllowCompaction: their compacted sizes are written into
 // the queries, read once the one-shot is done, and each is copied into one of that size.
-#ifdef RT_METAL
+#ifdef RT_HANDLES
 using AccelSizeQueries = Buffer *;
 #else
 using AccelSizeQueries = VkQueryPool;
@@ -243,7 +282,8 @@ void WriteCompactedSizes(Cmd cmd, const Accel *const *as, uint32_t count, AccelS
 bool ReadCompactedSizes(AccelSizeQueries queries, uint32_t count, uint64_t *sizes);
 void CopyAccelCompact(Cmd cmd, const Accel &src, const Accel &dst);
 // A TLAS instance: triangle culling off; a null BLAS is inactive. The transform is the rows of a
-// 3x4 matrix from the BLAS's space to the world's; customIndex is the shader's InstanceID().
+// 3x4 matrix from the BLAS's space to the world's; customIndex is the shader's InstanceID(). The
+// software flavour places only voxel grids, by a turn about z, one scale and a move.
 struct AccelInstance
 {
 	const Accel *blas = nullptr;
@@ -258,6 +298,23 @@ VkDeviceSize InstanceBytes();
 void WriteInstances(Cmd cmd, const Buffer &instances, const AccelInstance *list, uint32_t count);
 // The TLAS shaders trace (RT_BINDING_TLAS), set once.
 void BindTlas(const Accel &tlas);
+
+// The software flavour (-rtsoft, rt_soft.cpp; all WebGPU has), set before the device: the calls
+// above build BVHs and voxel grids on the CPU from the geometries' host copies, one geometry a
+// BLAS, into buffers shaders walk (trace.hlsli); a pass hands the TLAS's address to its shader.
+void SetSoftTrace(bool on);
+bool SoftTrace();
+// After the slot's wait: its staging memory may be written again.
+void SoftBeginFrame(uint32_t slot);
+void SoftShutdown();
+// Each structure's size, depth and build times, at quit.
+void SoftReport();
+// What a backend's calls hand over to under SoftTrace.
+AccelSizes SoftBuildSizes(const AccelGeometry *geometries, uint32_t count);
+bool SoftCreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name);
+void SoftDestroyAccel(Accel &as);
+void SoftBuildAccel(Cmd cmd, Accel &as, const AccelGeometry *geometries, uint32_t count, bool update);
+void SoftWriteInstances(const Buffer &instances, const AccelInstance *list, uint32_t count);
 
 // Recording for setup and readbacks: EndOneShot submits and waits for the GPU.
 Cmd BeginOneShot();
@@ -319,5 +376,34 @@ bool ReadPresented(const Shown &shown, VkExtent2D extent, uint8_t *rgba);
 
 // Waits for every submit, watching for a hang; false when the device is gone.
 bool WaitIdle(const char *what);
+
+// An address as a shader's struct holds it: WebGPU's are offsets into the heap, 32 bits.
+inline rt_addr Addr(VkDeviceAddress address) { return (rt_addr)address; }
+
+// A backend that traces in software alone draws the modern view only: the classic view is 64-bit
+// fixed point, which WGSL lacks.
+#ifdef RT_WGPU
+constexpr bool kSoftOnly = true;
+#else
+constexpr bool kSoftOnly = false;
+#endif
+
+// WebGPU's heap. Its queue runs writes and submits in order, so memory freed and taken again
+// never changes under a frame in flight: no wait before a free, which on a page would yield to
+// the browser and lose the frame's canvas texture.
+#ifdef RT_WGPU
+inline bool WaitBeforeFree(const char *) { return !DeviceLost(); }
+// The heap's use, printed: at a level load and at quit.
+void HeapReport(const char *when);
+// max, or less with its shape kept: what the heap holds bytesPerPixel of.
+VkExtent2D HeapFitTargets(VkExtent2D max, uint32_t bytesPerPixel);
+// Before the device: what the targets will take, which sizes the heap without -rtheap.
+void HeapWantTargets(VkDeviceSize bytes);
+#else
+inline bool WaitBeforeFree(const char *what) { return WaitIdle(what); }
+inline void HeapReport(const char *) {}
+inline VkExtent2D HeapFitTargets(VkExtent2D max, uint32_t) { return max; }
+inline void HeapWantTargets(VkDeviceSize) {}
+#endif
 
 }

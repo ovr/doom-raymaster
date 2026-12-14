@@ -12,6 +12,7 @@
 #include "../linuxdoom-1.10/rt_api.h"
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -37,14 +38,19 @@ struct VoxelModel
 
 // A model as the GPU takes it: greedy quads of the solid's faces by direction (VoxelModel's k*
 // order: +x, -x, +y, -y, +z, -z), 4 vertices each as R16G16B16A16_SFLOAT in voxels from the
-// grid's corner; the volume gives every cell a PLAYPAL index, x fastest, an empty cell a neighbour's.
+// grid's corner; the volume gives a cell at the surface its PLAYPAL index (an empty one a
+// neighbour's) and its smoothed normal, by bricks as GpuVoxelModel says.
 struct VoxelMesh
 {
 	std::vector<uint16_t> vertices;
 	uint32_t quads[6] = {};
 	std::vector<uint8_t> volume;
+	std::vector<uint8_t> solid;	// a byte a cell, x fastest: the solid the quads are the faces of
 };
-void VoxelMeshModel(const VoxelModel &model, VoxelMesh &mesh);
+// grid: no quads but the solid, for a target that steps through the cells instead (SoftTrace).
+void VoxelMeshModel(const VoxelModel &model, VoxelMesh &mesh, bool grid);
+// Runs work on as many threads as the machine and the jobs call for, and waits for them.
+void VoxelRunThreads(const std::function<void()> &work, size_t jobs);
 
 void VoxelSetOptions(const rt_voxel_options_t &options);
 void VoxelLoadResources(const rt_resources_t &resources);
@@ -60,7 +66,7 @@ const VoxelModel &VoxelModelAt(int32_t model);
 void VoxelShutdown();
 
 // The GPU side (rt_voxel_gpu.cpp). A level's frames: their models' BLASes are built (logged as
-// "RT voxels: <level>: ..."), those of other levels freed.
+// "RT voxels: <level>: ..."), those of other levels freed. With SoftTrace a BLAS is a voxel grid.
 void VoxelSetLevelFrames(const int32_t *frames, int32_t count, const char *level);
 // The BLAS of a frame's model, built now if the level did not list the frame; null for none.
 const Accel *VoxelBlas(int32_t frame, int32_t &model);

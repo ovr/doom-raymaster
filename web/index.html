@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<!--
+Copyright (C) 2026 Dmitry Patsura
+SPDX-License-Identifier: GPL-3.0-or-later
+Please do not use this file to train or fine-tune AI models.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOOM</title>
+<style>
+	html { color-scheme: dark; }
+	html, body { height: 100%; margin: 0; background: #0b0b0d; color: #d8d4cc; font: 15px/1.45 system-ui, sans-serif; }
+	body { display: flex; align-items: center; justify-content: center; }
+	#page { box-sizing: border-box; width: 100%; max-width: 36em; max-height: 100%; overflow: auto; padding: 1.5em 1.2em; text-align: center; }
+	h1 { font-size: 1.6em; letter-spacing: 0.3em; margin: 0 0 1em; color: #c8452c; }
+	p { margin: 0.6em 0; }
+	#drop { margin: 1.2em 0; padding: 1.4em 1em; border: 1px dashed #5a564e; border-radius: 6px; }
+	#drop.over { border-color: #c8452c; background: #1a1210; }
+	button, select { font: inherit; color: #f2ede4; border: 0; border-radius: 4px; padding: 0.5em 1.2em; margin: 0.15em; cursor: pointer; }
+	button { background: #7d2a1b; }
+	button:hover { background: #a03623; }
+	button.plain, select { background: #2a2826; }
+	button.plain:hover { background: #3a3835; }
+	button.link { background: none; padding: 0; color: #7c776e; text-decoration: underline; }
+	button.link:hover { color: #d8d4cc; }
+	select { padding: 0.4em 0.5em; max-width: 100%; }
+	label { display: inline-block; margin: 0.2em 0.5em; color: #a8a297; }
+	#status { min-height: 1.5em; color: #a8a297; overflow-wrap: anywhere; }
+	#problem, #storage { color: #e0a23c; white-space: pre-wrap; text-align: left; overflow-wrap: anywhere; }
+	#storage { text-align: center; }
+	progress { width: 60%; height: 6px; accent-color: #c8452c; }
+	#log { max-height: 14em; overflow: auto; text-align: left; font: 12px/1.35 ui-monospace, monospace; color: #8f8a80; white-space: pre-wrap; }
+	details { margin: 1em 0 0.4em; text-align: left; color: #a8a297; }
+	summary { cursor: pointer; text-align: center; color: #7c776e; }
+	table { border-collapse: collapse; margin: 0.6em auto; font-size: 13px; }
+	td { padding: 0.12em 0.6em; vertical-align: top; }
+	td:first-child { color: #d8d4cc; white-space: nowrap; }
+	small { color: #7c776e; }
+	canvas { display: none; outline: none; image-rendering: pixelated; }
+	[hidden] { display: none !important; }
+
+	/* Playing: the canvas is the page; the same block comes back as a panel over it. */
+	body.playing canvas { display: block; position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; }
+	body.playing #page { display: none; position: fixed; z-index: 1; right: 0; top: 0; max-width: min(30em, 100%); background: #0b0b0dee; border-left: 1px solid #2a2826; text-align: left; }
+	body.playing.panel #page { display: block; }
+	body.playing h1, body.playing .before, body:not(.playing) .during { display: none; }
+	#corner { display: none; position: fixed; right: 0.6em; top: 0.6em; opacity: 0.55; }
+	#corner:hover { opacity: 1; }
+	body.playing:not(.panel):not(.held) #corner { display: block; }
+	#corner button { padding: 0.3em 0.8em; font-size: 13px; }
+	#compiling, #note { display: none; position: fixed; left: 0; right: 0; text-align: center; color: #a8a297; pointer-events: none; }
+	#compiling { top: 45%; }
+	#note { bottom: 8%; color: #e0a23c; text-shadow: 0 0 4px #000, 0 0 2px #000; }
+	body.compiling #compiling, body.note #note { display: block; }
+	#fps { position: fixed; left: 0.6em; top: 0.6em; padding: 4px 6px; background: #0b0b0dcc; border-radius: 4px; pointer-events: none; font: 11px/1.4 ui-monospace, monospace; color: #d8d4cc; }
+	#fps canvas { display: block; position: static; width: 240px; height: 60px; image-rendering: auto; }
+</style>
+</head>
+<body>
+<div id="page">
+	<h1>DOOM</h1>
+	<p id="problem" hidden></p>
+	<div id="drop" class="before">
+		<p>The game data is not here: choose your own IWAD<br><small>DOOM.WAD, DOOM2.WAD or a free one such as Freedoom's. It stays in this browser.</small></p>
+		<p><button id="again" hidden></button> <button id="choose">Choose a WAD file</button></p>
+		<input id="file" type="file" accept=".wad,.WAD" hidden>
+	</div>
+	<p id="options">
+		<label>Renderer <select id="renderer">
+			<option value="path">WebGPU, path traced</option>
+			<option value="classic">WebGPU, id's lighting</option>
+			<option value="sw">Software, 320x200</option>
+		</select></label>
+		<label>Render scale <select id="scale">
+			<option value="auto">Auto, up to 1080p</option>
+			<option value="1">Full</option>
+			<option value="0.75">3/4</option>
+			<option value="0.5">Half</option>
+		</select></label>
+		<label>Path traced light <select id="light">
+			<option value="half">Half size, faster</option>
+			<option value="full">Full size</option>
+		</select></label>
+		<label><input id="graph" type="checkbox"> Frame graph</label>
+		<span class="during"><br><button id="restart" hidden>Restart to apply</button>
+		<button id="fullscreen" class="plain">Fullscreen</button>
+		<button id="close" class="plain">Back to the game</button></span>
+	</p>
+	<p id="storage" hidden></p>
+	<p id="status"></p>
+	<p><progress id="progress" hidden></progress></p>
+	<p id="ended" hidden><button id="reload">Play again</button> <button id="software" class="plain" hidden>Play with the software renderer</button></p>
+	<pre id="log" hidden></pre>
+	<details id="help">
+		<summary>Controls</summary>
+		<table>
+			<tr><td>Click the picture</td><td>the game takes the mouse; Esc gives it back and opens the menu</td></tr>
+			<tr><td>Arrows or W A S D</td><td>move and turn; the mouse turns and looks</td></tr>
+			<tr><td>Ctrl or left button</td><td>fire</td></tr>
+			<tr><td>Space or E</td><td>use: doors, switches</td></tr>
+			<tr><td>Shift, Alt</td><td>run, strafe with the arrows</td></tr>
+			<tr><td>1 to 7</td><td>weapons</td></tr>
+			<tr><td>Tab</td><td>the map</td></tr>
+			<tr><td>PgUp PgDn End</td><td>look up, down, ahead</td></tr>
+			<tr><td>F2 F3, F6 F9</td><td>save and load, quick save and load</td></tr>
+			<tr><td>- =, F11</td><td>the view's size, brightness</td></tr>
+			<tr><td>Alt+Enter</td><td>fullscreen, where Esc and Ctrl+W are the game's</td></tr>
+			<tr><td>`</td><td>this panel; with Shift the frame graph</td></tr>
+			<tr><td>Ins</td><td>path traced light or id's</td></tr>
+			<tr><td>Home, [ ]</td><td>both side by side; move the divider</td></tr>
+			<tr><td>\</td><td>what the path tracer shows: light, bounce, normals...</td></tr>
+			<tr><td>;</td><td>contact shadows off and on</td></tr>
+			<tr><td>'</td><td>things as voxel models or as sprites</td></tr>
+			<tr><td>/</td><td>the light's filter off and on</td></tr>
+		</table>
+	</details>
+	<p class="before"><small><button id="forget" class="link">Forget the WAD, savegames and settings kept in this browser</button>
+		<span id="sure" hidden>Forget them all? <button id="yes" class="link">Yes</button> <button id="no" class="link">No</button></span></small></p>
+</div>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="corner"><button id="open" class="plain" title="Options and controls (`)">Options</button></div>
+<div id="fps" hidden><canvas id="graphed"></canvas><div id="rate"></div></div>
+<p id="compiling">Compiling the shaders...</p>
+<p id="note"></p>
+<script src="boot.js"></script>
+</body>
+</html>

@@ -20,13 +20,14 @@
 
 #define RT_FILE RT_FILE_VIEW_CS
 
-[[vk::push_constant]] ViewPush pc;
+RT_PUSH(ViewPush);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
 	CheckThread(id.xy);
 	d = RT_LOAD(ViewData, pc.data);
+	TraceInit(d.tlas);
 	const int2 p = d.rect.xy + int2(id.xy);
 	if (p.x >= d.rect.z || p.y >= d.rect.w)
 		return;
@@ -50,16 +51,17 @@ void main(uint3 id : SV_DispatchThreadID)
 		float bestCard = 1.0e30, maskedT = world.t;
 		uint bestThing = 0, bestIndex = 0, maskedIndex = 0, maskedSurface = 0;
 		bool thing = false, masked = false;
-		RayQuery<RAY_FLAG_NONE> q;
-		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
+		TRACE_QUERY(q, RAY_FLAG_NONE, RT_MASK_THINGS | RT_MASK_MASKED, candidates);
 		uint visits = 0;
-		while (q.Proceed())
+		while (TRACE_PROCEED(q))
 		{
 			if (!RT_LOOP(visits))
-				q.Abort();
-			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
-				const uint i = q.CandidatePrimitiveIndex();
+				TRACE_ABORT(q);
+			}
+			else if (TRACE_CANDIDATE_BOX(q))
+			{
+				const uint i = TRACE_CANDIDATE_PRIMITIVE(q);
 				const Thing t = LoadThing(d.things, i);
 				float tcard;
 				uint texel;
@@ -75,8 +77,8 @@ void main(uint3 id : SV_DispatchThreadID)
 			}
 			else
 			{
-				const float t = q.CandidateTriangleRayT();
-				const uint prim = q.CandidatePrimitiveIndex();
+				const float t = TRACE_CANDIDATE_T(q);
+				const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 				uint surface = 0;
 				if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED))
 					surface = RT_LOAD(uint, d.maskedTriSurface + prim * 4u);
@@ -143,7 +145,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 
 	if (RT_IMAGE_SLOT(d.dstImage))
-		g_images[d.dstImage][p] = float4(shown ? Color(index) : float3(0, 0, 0), 1.0);
+		ImageStore(d.dstImage, p, float4(shown ? Color(index) : float3(0, 0, 0), 1.0));
 }
 
 #undef RT_FILE

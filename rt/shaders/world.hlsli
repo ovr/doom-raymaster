@@ -35,7 +35,7 @@ int High16(uint v)
 	return (int)v >> 16;
 }
 
-Sector LoadSectorAt(uint64_t sectors, uint i, uint fileId, uint lineNo)
+Sector LoadSectorAt(rt_addr sectors, uint i, uint fileId, uint lineNo)
 {
 	uint4 v = 0;
 	if (CheckAt(i < g_limits.numsectors, fileId, lineNo, RT_ERR_SECTOR, i, g_limits.numsectors))
@@ -49,7 +49,7 @@ Sector LoadSectorAt(uint64_t sectors, uint i, uint fileId, uint lineNo)
 	return s;
 }
 
-Side LoadSideAt(uint64_t sides, uint i, uint fileId, uint lineNo)
+Side LoadSideAt(rt_addr sides, uint i, uint fileId, uint lineNo)
 {
 	uint4 v = 0;
 	if (CheckAt(i < g_limits.numsides, fileId, lineNo, RT_ERR_SIDE, i, g_limits.numsides))

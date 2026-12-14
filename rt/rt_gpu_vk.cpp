@@ -284,6 +284,8 @@ VkDeviceSize AccelScratchAlignment()
 
 AccelSizes AccelBuildSizes(const AccelGeometry *g, uint32_t count, uint32_t flags)
 {
+	if (SoftTrace())
+		return SoftBuildSizes(g, count);
 	std::vector<VkAccelerationStructureGeometryKHR> geometries(count);
 	std::vector<uint32_t> primitives(count);
 	for (uint32_t i = 0; i < count; i++)
@@ -305,6 +307,8 @@ AccelSizes AccelBuildSizes(const AccelGeometry *g, uint32_t count, uint32_t flag
 
 bool CreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name)
 {
+	if (SoftTrace())
+		return SoftCreateAccel(as, kind, size, name);
 	if (!CreateBuffer(as.storage, size, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, Memory::Gpu, name))
 		return false;
 	VkAccelerationStructureCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR };
@@ -322,6 +326,8 @@ bool CreateAccel(Accel &as, AccelKind kind, VkDeviceSize size, const char *name)
 
 void DestroyAccel(Accel &as)
 {
+	if (as.soft)
+		return SoftDestroyAccel(as);
 	if (as.handle && ctx.device)
 		vkDestroyAccelerationStructureKHR(ctx.device, as.handle, nullptr);
 	DestroyBuffer(as.storage);
@@ -331,6 +337,8 @@ void DestroyAccel(Accel &as)
 void BuildAccel(Cmd cmd, Accel &as, const AccelGeometry *g, uint32_t count, uint32_t flags, bool update,
 	const Buffer &scratch, VkDeviceSize scratchOffset)
 {
+	if (as.soft)
+		return SoftBuildAccel(cmd, as, g, count, update);
 	VkAccelerationStructureGeometryKHR geometries[8];
 	VkAccelerationStructureBuildRangeInfoKHR ranges[8] = {};
 	count = std::min<uint32_t>(count, 8);
@@ -400,6 +408,8 @@ VkDeviceSize InstanceBytes()
 
 void WriteInstances(Cmd, const Buffer &instances, const AccelInstance *list, uint32_t count)
 {
+	if (SoftTrace())
+		return SoftWriteInstances(instances, list, count);
 	VkAccelerationStructureInstanceKHR *v = (VkAccelerationStructureInstanceKHR *)instances.mapped;
 	for (uint32_t i = 0; i < count; i++)
 	{
@@ -417,6 +427,9 @@ void WriteInstances(Cmd, const Buffer &instances, const AccelInstance *list, uin
 
 void BindTlas(const Accel &tlas)
 {
+	// The software TLAS reaches shaders by its address; set 0's binding stays unwritten.
+	if (tlas.soft)
+		return;
 	VkWriteDescriptorSetAccelerationStructureKHR asWrite = {
 		VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
 	asWrite.accelerationStructureCount = 1;

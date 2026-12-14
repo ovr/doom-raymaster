@@ -14,6 +14,7 @@
 #include "pt_gbuffer_cs.h"
 #include "pt_light_cs.h"
 #include "pt_accum_cs.h"
+#include "pt_filter_cs.h"
 #include "pt_resolve_cs.h"
 #include "pt_ao_cs.h"
 #ifdef DOOM_NRD
@@ -41,6 +42,10 @@ constexpr float kExposure = 1.0f;
 // One candidate where the bounce lands: as close to the reference as 4 (-rtref 256, 1080p and 4K).
 constexpr uint32_t kCandidates = 8, kBounceCandidates = 1;
 constexpr uint32_t kMaxHistory = 16;
+// The filter over the accumulation (pt_filter_cs): its passes, the frames averaged under it, the
+// luminance a tap may be off and the change of light that cuts the history, both in sigmas.
+constexpr uint32_t kFilterPasses = 3, kFilterHistory = 32;
+constexpr float kFilterLuma = 4.0f, kAntilag = 3.0f;
 constexpr float kCut = 128.0f;		// a camera jump this far restarts the history
 constexpr float kNear = 1.0f, kFar = 65536.0f;
 // The fill's occlusion: rays a pixel a frame and the frames averaged.
@@ -57,18 +62,20 @@ static_assert(PT_SHOW_FINAL == RT_SHOW_FINAL && PT_SHOW_RAW == RT_SHOW_RAW && PT
 struct Path
 {
 	rt_path_options_t options = { RT_LIGHT_PATH, 0, nullptr, 0, 0, 0, 1, RT_DENOISE_FULL };
-	rt_showcase_t show = { RT_LIGHT_PATH, 0, 0.5f, RT_SHOW_FINAL, 0.6f, 96.0f };
+	rt_showcase_t show = { RT_LIGHT_PATH, 0, 0.5f, RT_SHOW_FINAL, 0.6f, 96.0f, 0, 1 };
 	bool created = false, nrd = false;
 	PathCalibration calibration = PathCalibration::Off;
 	VkExtent2D maxSize = {};
-	Pipeline gbuffer = nullptr, light = nullptr, accum = nullptr;
+	Pipeline gbuffer = nullptr, light = nullptr, accum = nullptr, filter = nullptr;
 	Pipeline resolve = nullptr, nrdPack = nullptr, ao = nullptr;
 	Image lightImage, viewZ, motion, normal, denoised, history[2], ref, aoImages[2], halfViewZ, halfMotion;
+	Image moments[2];		// the filter's: the history's luminance moments
 	Buffer gbuffers[2], overlay;
 	uint32_t current = 0;
 	uint64_t lastSerial = ~0ull;
 	bool restart = true;
 	bool voxels = true;		// what the history was made with: voxel things or cards
+	bool filtered = true;		// and for the filter or without it
 	ViewCamera last = {};
 	uint32_t frameIndex = 0;
 	uint32_t signal = PT_SIGNAL_LIGHT;	// what the denoiser's history holds
@@ -141,7 +148,7 @@ void Run(Cmd cmd, const char *name, Pipeline pipeline, VkDeviceAddress data, uin
 {
 	PassScope scope(cmd, name);
 	BindPipeline(cmd, pipeline);
-	Push(cmd, PathPush{ data, pass, image });
+	Push(cmd, PathPush{ Addr(data), pass, image });
 	Dispatch(cmd, (w + 7) / 8, (h + 7) / 8, 1);
 }
 
@@ -181,6 +188,14 @@ bool PathSplit()
 	return p.created && p.calibration == PathCalibration::Off && p.show.split;
 }
 
+// Without NRD: light 8, viewZ 4, motion 4, the two occlusion images at half size 4, overlay 4, and
+// the G-buffer 16; then -rtref's sum 16, or the accumulation's two histories and second G-buffer
+// and the filter's two images of 4.
+uint32_t PathBytesPerPixel()
+{
+	return 40 + (p.options.refsamples > 0 ? 16 : 40);
+}
+
 // Made in the modern view whatever the lighting at start, so the showcase can switch to it.
 bool PathCreate(VkExtent2D maxSize)
 {
@@ -195,24 +210,26 @@ bool PathCreate(VkExtent2D maxSize)
 
 	const VkDeviceSize pixels = (VkDeviceSize)maxSize.width * maxSize.height;
 	const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	bool ok = CreateStorage(p.lightImage, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.light")
 		&& CreateStorage(p.viewZ, VK_FORMAT_R32_SFLOAT, maxSize, "path.viewZ")
 		&& CreateStorage(p.motion, kMotionFormat, maxSize, "path.motion")
-		&& CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
-		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao0")
-		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.ao1")
+		&& CreateStorage(p.aoImages[0], VK_FORMAT_R16G16B16A16_SFLOAT, halfSize, "path.ao0")
+		&& CreateStorage(p.aoImages[1], VK_FORMAT_R16G16B16A16_SFLOAT, halfSize, "path.ao1")
 		&& CreateBuffer(p.gbuffers[0], pixels * 16, usage, Memory::Gpu, "path.gbuffer0")
 		&& CreateBuffer(p.overlay, pixels * 4, usage, Memory::Gpu, "path.overlay");
-	const VkExtent2D halfSize = { (maxSize.width + 1) / 2, (maxSize.height + 1) / 2 };
 	if (ok && p.nrd)
-		ok = CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
+		ok = CreateStorage(p.denoised, VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.denoised")
+			&& CreateStorage(p.normal, VK_FORMAT_A2B10G10R10_UNORM_PACK32, maxSize, "path.normal");
 	if (ok && p.nrd && p.options.denoise == RT_DENOISE_HALF)
 		ok = CreateStorage(p.halfViewZ, VK_FORMAT_R32_SFLOAT, halfSize, "path.halfViewZ")
 			&& CreateStorage(p.halfMotion, VK_FORMAT_R16G16_SFLOAT, halfSize, "path.halfMotion");
 	if (ok && !p.nrd && !ref)
 		ok = CreateStorage(p.history[0], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.history0")
 			&& CreateStorage(p.history[1], VK_FORMAT_R16G16B16A16_SFLOAT, maxSize, "path.history1")
-			&& CreateBuffer(p.gbuffers[1], pixels * 16, usage, Memory::Gpu, "path.gbuffer1");
+			&& CreateBuffer(p.gbuffers[1], pixels * 16, usage, Memory::Gpu, "path.gbuffer1")
+			&& CreateStorage(p.moments[0], kMotionFormat, maxSize, "path.moments0")
+			&& CreateStorage(p.moments[1], kMotionFormat, maxSize, "path.moments1");
 	if (ok && ref)
 		ok = CreateStorage(p.ref, VK_FORMAT_R32G32B32A32_SFLOAT, maxSize, "path.ref");
 
@@ -221,7 +238,7 @@ bool PathCreate(VkExtent2D maxSize)
 	{
 		PassScope pass(cmd, "path.layouts");
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.denoised, &p.normal, &p.history[0], &p.history[1], &p.ref,
-			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
+			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion, &p.moments[0], &p.moments[1] })
 			if (*img)
 				ImageBarrier(cmd, *img, VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
 					VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
@@ -234,13 +251,14 @@ bool PathCreate(VkExtent2D maxSize)
 		p.gbuffer = CreateComputePipeline(RT_SPIRV(pt_gbuffer_cs));
 		p.light = CreateComputePipeline(RT_SPIRV(pt_light_cs));
 		p.accum = CreateComputePipeline(RT_SPIRV(pt_accum_cs));
+		p.filter = CreateComputePipeline(RT_SPIRV(pt_filter_cs));
 		p.resolve = CreateComputePipeline(RT_SPIRV(pt_resolve_cs));
 		p.ao = CreateComputePipeline(RT_SPIRV(pt_ao_cs));
 #ifdef DOOM_NRD
 		if (p.nrd)
 			p.nrdPack = CreateComputePipeline(RT_SPIRV(pt_nrd_cs));
 #endif
-		ok = p.gbuffer && p.light && p.accum && p.resolve && p.ao && (!p.nrd || p.nrdPack);
+		ok = p.gbuffer && p.light && p.accum && p.filter && p.resolve && p.ao && (!p.nrd || p.nrdPack);
 	}
 	if (!ok)
 	{
@@ -249,8 +267,9 @@ bool PathCreate(VkExtent2D maxSize)
 		return false;
 	}
 	p.created = true;
-	printf("RT path: %s, %ux%u at most%s\n", p.nrd ? "NRD ReLAX" : ref ? "no denoiser (-rtref)" : "own accumulation",
-		maxSize.width, maxSize.height, ref ? "" : "");
+	printf("RT path: %s, %ux%u at most\n", p.nrd ? "NRD ReLAX" : ref ? "no denoiser (-rtref)"
+		: p.options.denoise == RT_DENOISE_HALF ? "own accumulation and filter at half size"
+		: "own accumulation and filter", maxSize.width, maxSize.height);
 	fflush(stdout);
 	return true;
 }
@@ -259,10 +278,10 @@ void PathDestroy()
 {
 	if (DeviceReady())
 	{
-		for (Pipeline *pipeline : { &p.gbuffer, &p.light, &p.accum, &p.resolve, &p.nrdPack, &p.ao })
+		for (Pipeline *pipeline : { &p.gbuffer, &p.light, &p.accum, &p.filter, &p.resolve, &p.nrdPack, &p.ao })
 			DestroyPipeline(*pipeline);
 		for (Image *img : { &p.lightImage, &p.viewZ, &p.motion, &p.normal, &p.denoised, &p.history[0], &p.history[1], &p.ref,
-			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion })
+			&p.aoImages[0], &p.aoImages[1], &p.halfViewZ, &p.halfMotion, &p.moments[0], &p.moments[1] })
 			DestroyImage(*img);
 		for (Buffer *b : { &p.gbuffers[0], &p.gbuffers[1], &p.overlay })
 			DestroyBuffer(*b);
@@ -352,24 +371,29 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	const float dx = vd.camera.origin.x - p.last.origin.x, dy = vd.camera.origin.y - p.last.origin.y,
 		dz = vd.camera.origin.z - p.last.origin.z;
 	const bool voxels = VoxelShown();
+	const bool refRun = p.options.refsamples > 0;
+	const bool accumulate = !refRun && !p.nrd;
+	const bool filter = accumulate && p.show.filter != 0;
 	const bool restart = p.restart || f.serial != p.lastSerial + 1 || dx * dx + dy * dy + dz * dz > kCut * kCut
-		|| signal != p.signal || voxels != p.voxels;
+		|| signal != p.signal || voxels != p.voxels || filter != p.filtered;
 	p.restart = false;
 	p.voxels = voxels;
+	p.filtered = filter;
 	p.lastSerial = f.serial;
 	p.last = vd.camera;
 	p.restarts += restart;
 	p.signal = signal;
 
-	const bool refRun = p.options.refsamples > 0;
 	const bool ref = refRun && (screen.capture || p.calibration == PathCalibration::Path);
-	const bool accumulate = !refRun && !p.nrd;
-	// Half size needs NRD: the accumulation and -rtref stay at the render size.
-	const bool half = !refRun && p.nrd && bool(p.halfViewZ);
+	// -rtdenoise half: the light and its denoiser at half size; -rtref stays at the render size.
+	const bool half = !refRun && (p.nrd ? bool(p.halfViewZ) : p.options.denoise == RT_DENOISE_HALF);
 	const uint32_t lw = half ? (w + 1) / 2 : w, lh = half ? (h + 1) / 2 : h;
 	if (accumulate)
 		p.current ^= 1;
 	const uint32_t cur = p.current, prev = cur ^ 1;
+	// The filter's passes go from the accumulation to the light image, then to the history the
+	// accumulation has read and back; the raw view keeps the light image as traced.
+	const uint32_t passes = !filter || show == PT_SHOW_RAW ? 0 : kFilterPasses;
 
 	// The fill's occlusion keeps a history of its own, in two images by turns.
 	const float ao = p.calibration == PathCalibration::Classic ? 0.0f : p.show.ao;
@@ -380,17 +404,17 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	p.aoCurrent = aoCur;
 
 	PathData pd = {};
-	pd.view = f.viewData;
-	pd.prevSectors = f.world->prevSectors;
-	pd.thingMotion = f.things->motion;
-	pd.gbuffer = p.gbuffers[accumulate ? cur : 0].address;
-	pd.prevGbuffer = accumulate ? p.gbuffers[prev].address : 0;
-	pd.overlay = p.overlay.address;
-	pd.lights = lights.lights;
-	pd.entries = lights.entries;
-	pd.materialEntry = lights.materialEntry;
-	pd.frameEntry = lights.frameEntry;
-	pd.linearPalette = linearAddress;
+	pd.view = Addr(f.viewData);
+	pd.prevSectors = Addr(f.world->prevSectors);
+	pd.thingMotion = Addr(f.things->motion);
+	pd.gbuffer = Addr(p.gbuffers[accumulate ? cur : 0].address);
+	pd.prevGbuffer = Addr(accumulate ? p.gbuffers[prev].address : 0);
+	pd.overlay = Addr(p.overlay.address);
+	pd.lights = Addr(lights.lights);
+	pd.entries = Addr(lights.entries);
+	pd.materialEntry = Addr(lights.materialEntry);
+	pd.frameEntry = Addr(lights.frameEntry);
+	pd.linearPalette = Addr(linearAddress);
 	const int palette = screen.palette > 0 && screen.palette < p.numpalettes ? screen.palette : 0;
 	pd.tintScale = { 1, 1, 1 };
 	pd.tintOffset = { 0, 0, 0 };
@@ -406,15 +430,21 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	pd.lightImage = p.lightImage.imageSlot;
 	pd.viewZImage = p.viewZ.imageSlot;
 	pd.motionImage = p.motion.imageSlot;
-	pd.denoisedImage = accumulate ? p.history[cur].imageSlot : p.denoised.imageSlot;
+	pd.denoisedImage = !accumulate ? p.denoised.imageSlot
+		: (passes == 0 ? p.history[cur] : passes & 1 ? p.lightImage : p.history[prev]).imageSlot;
 	pd.historyImage = accumulate ? p.history[prev].imageSlot : ~0u;
+	pd.accumImage = accumulate ? p.history[cur].imageSlot : ~0u;
+	pd.momentsImage = filter ? p.moments[cur].imageSlot : ~0u;
+	pd.prevMoments = filter ? p.moments[prev].imageSlot : ~0u;
+	pd.filterLuma = kFilterLuma;
+	pd.antilag = kAntilag;
 	pd.refImage = p.ref ? p.ref.imageSlot : ~0u;
 	pd.dstImage = f.dst->imageSlot;
 	pd.frameIndex = p.frameIndex++;
 	pd.samples = ref ? (uint32_t)p.options.refsamples : 1;
 	pd.candidates = kCandidates;
 	pd.bounceCandidates = kBounceCandidates;
-	pd.maxHistory = kMaxHistory;
+	pd.maxHistory = filter ? kFilterHistory : kMaxHistory;
 	pd.fill = p.options.fill > 0 ? p.options.fill : kDefaultFill;
 	pd.emitSeen = kDefaultEmitSeen;
 	pd.emitLight = LightsEmitScale();
@@ -423,7 +453,8 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	pd.denoisingRange = 100000.0f;
 	pd.flags = (!restart && accumulate ? PT_F_HISTORY : 0u)
 		| (f.world->view && f.world->view->fixedcolormap == 32 ? PT_F_INVERSE : 0u)
-		| (ref ? PT_F_REF : 0u) | (refRun && !ref ? PT_F_RAW : 0u) | (half ? PT_F_HALF : 0u);
+		| (ref ? PT_F_REF : 0u) | (refRun && !ref ? PT_F_RAW : 0u) | (half ? PT_F_HALF : 0u)
+		| (filter ? PT_F_FILTER : 0u);
 	pd.show = show;
 	pd.signal = signal;
 	pd.splitX = INT32_MIN;
@@ -440,11 +471,11 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 	pd.aoMaxHistory = kAoHistory;
 	pd.aoImage = p.aoImages[aoCur].imageSlot;
 	pd.aoHistory = aoHistory ? p.aoImages[aoCur ^ 1].imageSlot : ~0u;
-	pd.gridCells = lights.gridCells;
-	pd.gridEntries = lights.gridEntries;
-	pd.gridLights = lights.gridLights;
+	pd.gridCells = Addr(lights.gridCells);
+	pd.gridEntries = Addr(lights.gridEntries);
+	pd.gridLights = Addr(lights.gridLights);
 	pd.gridEntryCount = lights.gridEntryCount;
-	pd.flatTexels = lights.flatTexels;
+	pd.flatTexels = Addr(lights.flatTexels);
 	pd.gridOrigin = { lights.gridX0, lights.gridY0 };
 	pd.gridWidth = lights.gridWidth;
 	pd.gridHeight = lights.gridHeight;
@@ -483,8 +514,15 @@ bool PathRecord(Cmd cmd, UploadRing &upload, const PathFrame &f)
 
 	if (accumulate)
 	{
-		Run(cmd, "pt.accum", p.accum, data, w, h);
+		Run(cmd, "pt.accum", p.accum, data, lw, lh);
 		ComputeBarrier(cmd);
+		if (filter)
+			StatsPart(cmd, f.frame, "pt accum");
+		for (uint32_t i = 0; i < passes; i++)
+		{
+			Run(cmd, "pt.filter", p.filter, data, lw, lh, i);
+			ComputeBarrier(cmd);
+		}
 		StatsMark(cmd, f.frame, "pt denoise");
 	}
 	else if (p.nrd && !refRun)
@@ -572,4 +610,9 @@ int RT_VoxelsReady(void)
 int RT_PathReady(void)
 {
 	return PathReady();
+}
+
+int RT_PathFilters(void)
+{
+	return p.created && !p.nrd && p.options.refsamples <= 0;
 }

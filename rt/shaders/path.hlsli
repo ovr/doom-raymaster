@@ -13,7 +13,7 @@
 
 #define RT_FILE RT_FILE_PATH_HLSLI
 
-[[vk::push_constant]] PathPush pc;
+RT_PUSH(PathPush);
 
 static PathData P;
 
@@ -23,6 +23,7 @@ void LoadPath()
 {
 	P = RT_LOAD(PathData, pc.data);
 	d = RT_LOAD(ViewData, P.view);
+	TraceInit(d.tlas);
 	v = RT_LOAD(GpuView, d.frame);
 }
 
@@ -75,9 +76,9 @@ float3 DecodeNormal(uint packed)
 	return normalize(n);
 }
 
-uint64_t PixelAddress(uint64_t base, int2 p, uint bytes)
+rt_addr PixelAddress(rt_addr base, int2 p, uint bytes)
 {
-	return base + ((uint64_t)p.y * P.pitch + (uint)p.x) * bytes;
+	return base + ((rt_addr)p.y * P.pitch + (uint)p.x) * bytes;
 }
 
 void StoreSurface(int2 p, Surface s)
@@ -104,7 +105,7 @@ Surface DecodeSurface(uint4 g)
 	return s;
 }
 
-Surface LoadSurfaceAt(uint64_t gbuffer, int2 p)
+Surface LoadSurfaceAt(rt_addr gbuffer, int2 p)
 {
 	return DecodeSurface(RT_LOAD(uint4, PixelAddress(gbuffer, p, 16u)));
 }
@@ -198,22 +199,22 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 	ray.TMax = 0.999;
 	// The world first, opaque: a ray it blocks never runs the card and masked texel tests of the
 	// candidates the traversal meets before its first wall.
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> world;
-	world.TraceRayInline(g_tlas, RAY_FLAG_NONE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
-	world.Proceed();
-	if (world.CommittedStatus() != COMMITTED_NOTHING)
+	TRACE_QUERY(world, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, RT_MASK_WORLD | RT_MASK_VOXEL, ray);
+	TRACE_PROCEED(world);
+	if (TRACE_HIT(world))
 		return false;
-	RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
 	const uint mask = RT_MASK_MASKED | RT_MASK_VOXEL_EMIT | (d.numthings != 0 ? RT_MASK_THINGS : 0u);
-	q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+	TRACE_QUERY(q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
 	uint visits = 0;
-	while (q.Proceed())
+	while (TRACE_PROCEED(q))
 	{
 		if (!RT_LOOP(visits))
-			q.Abort();
-		else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 		{
-			const uint i = q.CandidatePrimitiveIndex();
+			TRACE_ABORT(q);
+		}
+		else if (TRACE_CANDIDATE_BOX(q))
+		{
+			const uint i = TRACE_CANDIDATE_PRIMITIVE(q);
 			if (i == skipA || i == skipB || d.numthings == 0)
 				continue;
 			const Thing t = LoadThing(d.things, i);
@@ -222,15 +223,15 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 			if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, b, a - b, tcard, index) && tcard > 0.0 && tcard < 1.0)
 				return false;
 		}
-		else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
+		else if (TRACE_CANDIDATE_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
 		{
-			if (q.CandidateInstanceID() != skipB)
+			if (TRACE_CANDIDATE_ID(q) != skipB)
 				return false;
 		}
 		else
 		{
-			const float t = q.CandidateTriangleRayT();
-			const uint prim = q.CandidatePrimitiveIndex();
+			const float t = TRACE_CANDIDATE_T(q);
+			const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 			uint texel, material;
 			int lightnum;
 			if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
@@ -238,7 +239,7 @@ bool Visible(float3 a, float3 b, uint skipA, uint skipB)
 				return false;
 		}
 	}
-	return q.CommittedStatus() == COMMITTED_NOTHING;
+	return !TRACE_HIT(q);
 }
 
 // ---- light sampling
@@ -247,7 +248,7 @@ GpuLight LoadLight(uint i)
 {
 	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
 		return (GpuLight)0;
-	return RT_LOAD(GpuLight, P.lights + (uint64_t)i * PT_LIGHT_BYTES);
+	return RT_LOAD(GpuLight, P.lights + (rt_addr)i * PT_LIGHT_BYTES);
 }
 
 uint PickLight(inout uint rng)
@@ -256,7 +257,7 @@ uint PickLight(inout uint rng)
 	const uint i = min((uint)u, P.numlights - 1u);
 	if (!RT_INDEX(i, P.numlights, RT_ERR_LIGHT))
 		return 0;
-	const float2 pa = RT_LOAD2(P.lights + (uint64_t)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
+	const float2 pa = RT_LOAD2(P.lights + (rt_addr)i * PT_LIGHT_BYTES + PT_LIGHT_PROB);
 	return frac(u) < pa.x ? i : asuint(pa.y);
 }
 
@@ -264,7 +265,7 @@ float LightPdf(uint light)
 {
 	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
 		return 0;
-	return RT_LOAD(float, P.lights + (uint64_t)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
+	return RT_LOAD(float, P.lights + (rt_addr)light * PT_LIGHT_BYTES + PT_LIGHT_PDF);
 }
 
 // ---- the light grid: a cell's table picks a source cell near it by power over distance, then
@@ -275,7 +276,7 @@ uint4 GridCellAt(uint c)
 {
 	if (!RT_INDEX(c, P.gridWidth * P.gridHeight, RT_ERR_GRID_CELL))
 		return 0;
-	return RT_LOAD(uint4, P.gridCells + (uint64_t)c * 16u);
+	return RT_LOAD(uint4, P.gridCells + (rt_addr)c * 16u);
 }
 
 // The cell under x; 0 outside the grid or without it.
@@ -293,14 +294,14 @@ GpuGridEntry LoadGridEntry(uint i)
 {
 	if (!RT_INDEX(i, P.gridEntryCount, RT_ERR_GRID_ENTRY))
 		return (GpuGridEntry)0;
-	return RT_LOAD(GpuGridEntry, P.gridEntries + (uint64_t)i * 16u);
+	return RT_LOAD(GpuGridEntry, P.gridEntries + (rt_addr)i * 16u);
 }
 
 GpuGridLight LoadGridLight(uint light)
 {
 	if (!RT_INDEX(light, P.numlights, RT_ERR_LIGHT))
 		return (GpuGridLight)0;
-	return RT_LOAD(GpuGridLight, P.gridLights + (uint64_t)light * PT_GRID_LIGHT_BYTES);
+	return RT_LOAD(GpuGridLight, P.gridLights + (rt_addr)light * PT_GRID_LIGHT_BYTES);
 }
 
 // The chance the cell's table picks this light: 0 when its source cell is not listed; the
@@ -430,7 +431,7 @@ LightSample SampleLight(uint index, float pmf, float3 x, inout uint rng)
 		const uint count = asuint(l.vtop);
 		if (P.flatTexels == 0 || count == 0)
 			return s;
-		const uint t = RT_LOAD(uint, P.flatTexels + ((uint64_t)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
+		const uint t = RT_LOAD(uint, P.flatTexels + ((rt_addr)asuint(l.u0) + min((uint)(a * (float)count), count - 1u)) * 4u);
 		y = float3(l.p0.x + (float)(t & 63u) + Random(rng), l.p0.y + 64.0 - (float)(t >> 6) - Random(rng), l.p0.z);
 		area = (float)count;
 		n = float3(0, 0, l.kind == PT_LIGHT_FLOOR_SQUARE ? 1.0 : -1.0);
@@ -602,16 +603,17 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 		ray.Direction = CosineDirection(n, rng);
 		ray.TMin = 0.0;
 		ray.TMax = range * (1.0 - sqrt(Random(rng)));
-		RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-		q.TraceRayInline(g_tlas, RAY_FLAG_NONE, mask, ray);
+		TRACE_QUERY(q, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
 		uint visits = 0;
-		while (q.Proceed())
+		while (TRACE_PROCEED(q))
 		{
 			if (!RT_LOOP(visits))
-				q.Abort();
-			else if (q.CandidateType() == CANDIDATE_PROCEDURAL_PRIMITIVE)
 			{
-				const uint k = q.CandidatePrimitiveIndex();
+				TRACE_ABORT(q);
+			}
+			else if (TRACE_CANDIDATE_BOX(q))
+			{
+				const uint k = TRACE_CANDIDATE_PRIMITIVE(q);
 				if (k == selfThing || d.numthings == 0)
 					continue;
 				const Thing t = LoadThing(d.things, k);
@@ -619,23 +621,29 @@ float Occlusion(float3 x, float3 n, uint selfThing, float range, uint rays, inou
 				uint index;
 				if ((t.flags & THING_SHADOW) == 0 && CardTexel(t, ray.Origin, ray.Direction, tcard, index)
 					&& tcard > 0.0 && tcard < ray.TMax)
-					q.CommitProceduralPrimitiveHit(tcard);
+				{
+					TRACE_COMMIT_BOX(q, tcard);
+				}
 			}
-			else if (q.CandidateInstanceIndex() >= RT_VOXEL_INSTANCE_BASE)
-				q.CommitNonOpaqueTriangleHit();
+			else if (TRACE_CANDIDATE_INSTANCE(q) >= RT_VOXEL_INSTANCE_BASE)
+			{
+				TRACE_COMMIT_TRIANGLE(q);
+			}
 			else
 			{
-				const float t = q.CandidateTriangleRayT();
-				const uint prim = q.CandidatePrimitiveIndex();
+				const float t = TRACE_CANDIDATE_T(q);
+				const uint prim = TRACE_CANDIDATE_PRIMITIVE(q);
 				uint texel, material;
 				int lightnum;
 				if (RT_INDEX(prim, g_limits.nummasked, RT_ERR_MASKED) && MaskedTexelRaw(RT_LOAD(uint,
 					d.maskedTriSurface + prim * 4u), ray.Origin, ray.Origin + t * ray.Direction, false, texel, lightnum,
 					material))
-					q.CommitNonOpaqueTriangleHit();
+				{
+					TRACE_COMMIT_TRIANGLE(q);
+				}
 			}
 		}
-		if (q.CommittedStatus() != COMMITTED_NOTHING)
+		if (TRACE_HIT(q))
 			closed += 1.0;
 	}
 	return 1.0 - closed / (float)max(rays, 1u);

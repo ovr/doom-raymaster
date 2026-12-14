@@ -122,18 +122,18 @@ struct GpuGridLight
 
 struct PathData
 {
-	uint64_t view;		// ViewData
-	uint64_t prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
-	uint64_t thingMotion;	// float4 per thing (cards, then voxel things): its move since the
+	rt_addr view;		// ViewData
+	rt_addr prevSectors;	// rt_sector_state_t of the frame before: moving planes' motion
+	rt_addr thingMotion;	// float4 per thing (cards, then voxel things): its move since the
 				// frame before and its turn about its z axis; 0 without things
-	uint64_t gbuffer;	// uint4 per pixel, rows of pitch pixels
-	uint64_t prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
-	uint64_t overlay;	// uint per pixel
-	uint64_t lights;	// GpuLight; 0 without lights
-	uint64_t entries;	// GpuLightEntry; entry 0 emits nothing
-	uint64_t materialEntry;	// uint per texture, then per flat: its entry
-	uint64_t frameEntry;	// uint per sprite frame
-	uint64_t linearPalette;	// float3 x 256: palette 0 with the gamma, linear
+	rt_addr gbuffer;	// uint4 per pixel, rows of pitch pixels
+	rt_addr prevGbuffer;	// the frame before's, for the accumulation without NRD; else 0
+	rt_addr overlay;	// uint per pixel
+	rt_addr lights;		// GpuLight; 0 without lights
+	rt_addr entries;	// GpuLightEntry; entry 0 emits nothing
+	rt_addr materialEntry;	// uint per texture, then per flat: its entry
+	rt_addr frameEntry;	// uint per sprite frame
+	rt_addr linearPalette;	// float3 x 256: palette 0 with the gamma, linear
 	float3 tintScale;	// the palette flash fitted: display x scale + offset
 	float3 tintOffset;
 	uint numlights;
@@ -169,23 +169,31 @@ struct PathData
 	uint aoMaxHistory;
 	uint aoImage;		// RGBA16F: occlusion (1 open), frames, viewZ
 	uint aoHistory;		// the frame before's; ~0u: none
-	uint64_t gridCells;	// uint4 per cell: first entry, entries, first light, lights; 0: no grid
-	uint64_t gridEntries;	// GpuGridEntry
-	uint64_t gridLights;	// GpuGridLight per light
-	uint64_t flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
+	rt_addr gridCells;	// uint4 per cell: first entry, entries, first light, lights; 0: no grid
+	rt_addr gridEntries;	// GpuGridEntry
+	rt_addr gridLights;	// GpuGridLight per light
+	rt_addr flatTexels;	// per emitting flat its emitting texels, v * 64 + u; 0: none
 	float2 gridOrigin;	// the lowest corner, map units
 	uint gridWidth, gridHeight;
 	float gridShare;	// the share of candidates from the whole level's table
 	uint halfViewZImage;	// PT_F_HALF: NRD's viewZ and motion at half size
 	uint halfMotionImage;
 	uint gridEntryCount;	// the entries gridEntries holds, for the shader checks
+	// PT_F_FILTER: pt_filter_cs's passes go from accumImage to lightImage, on to historyImage
+	// (pt_accum has read it by then) and back; denoisedImage is the last one's.
+	uint accumImage;	// RGBA16F: pt_accum's light, a = its frames: the next frame's history
+	uint momentsImage;	// RG16F: the raw light's mean luminance and variance over those frames
+	uint prevMoments;	// the frame before's
+	float filterLuma;	// the luminance a tap may be off, in standard deviations of the noise
+	float antilag;		// standard deviations the light around may be off the history's; 0: any
 };
 
 #define PT_F_HISTORY		1u	// the accumulation's history is valid
 #define PT_F_INVERSE		2u	// invulnerability: inverted grey, sky excepted
 #define PT_F_REF		4u	// -rtref: the light pass adds into refImage
 #define PT_F_RAW		8u	// the resolve reads lightImage: neither NRD nor the accumulation ran
-#define PT_F_HALF		16u	// -rtdenoise half: light and NRD at half size, from each 2x2's top left
+#define PT_F_HALF		16u	// -rtdenoise half: light and its denoiser at half size, from each 2x2's top left
+#define PT_F_FILTER		32u	// the accumulation feeds pt_filter_cs
 
 // The shadow signal's colours: lit, blocked.
 #define PT_SHADOW_LIT		float3(1.0, 0.9, 0.7)
@@ -193,8 +201,8 @@ struct PathData
 
 struct PathPush
 {
-	uint64_t data;		// PathData
-	uint pass;		// pt_light_cs: which sample of -rtref
+	rt_addr data;		// PathData
+	uint pass;		// pt_light_cs: which sample of -rtref; pt_filter_cs: which pass
 	uint image;		// pt_nrd_cs: NRD's normal image
 };
 

@@ -102,7 +102,7 @@ std::string errors;
 const char *const kFiles[RT_FILE_COUNT] = { "?", "view_cs.hlsl", "things_cs.hlsl", "trace_cs.hlsl", "shade_cs.hlsl",
 	"heights_cs.hlsl", "fault_cs.hlsl", "world.hlsli", "things.hlsli", "classic.hlsli", "view_trace.hlsli",
 	"path.hlsli", "pt_gbuffer_cs.hlsl", "pt_light_cs.hlsl", "pt_accum_cs.hlsl", "pt_resolve_cs.hlsl", "pt_nrd_cs.hlsl",
-	"pt_ao_cs.hlsl" };
+	"pt_ao_cs.hlsl", "trace.hlsli", "pt_filter_cs.hlsl" };
 const char *const kCodes[RT_ERR_CODES] = { "?", "address", "past end", "sector", "side", "seg", "surface",
 	"triangle", "masked triangle", "texture", "flat", "texture slot", "image slot", "thing", "sprite lump",
 	"sprite frame", "vertex", "loop", "fault", "light", "grid cell", "grid entry", "material" };

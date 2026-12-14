@@ -12,13 +12,14 @@ struct VSOut
 	float2 uv : TEXCOORD0;
 };
 
-// One triangle over the whole viewport, uv 0..1 across it (Vulkan's y points down, Metal's up).
+// One triangle over the whole viewport, uv 0..1 across it (Vulkan's y points down, Metal's and
+// WebGPU's up).
 VSOut main(uint id : SV_VertexID)
 {
 	VSOut o;
 	o.uv = float2((id << 1) & 2, id & 2);
 	o.pos = float4(o.uv * 2.0 - 1.0, 0.0, 1.0);
-#ifdef RT_METAL
+#if defined(RT_METAL) || defined(RT_WGPU)
 	o.pos.y = -o.pos.y;
 #endif
 	return o;

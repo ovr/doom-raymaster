@@ -43,8 +43,13 @@ using namespace rt;
 namespace {
 
 constexpr uint64_t kCheckFrame = 100;
-// The path tracer's lights take up to 5.5 MB of it.
+// The path tracer's lights take up to 5.5 MB of it, their grid about as much.
+// WebGPU's ring lies in the heap three times, and once more on the host.
+#ifdef RT_WGPU
+constexpr VkDeviceSize kUploadBytesPerFrame = 12 << 20;
+#else
 constexpr VkDeviceSize kUploadBytesPerFrame = 16 << 20;
+#endif
 constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
 // The modern canvas: 320-space x from -352 to 672, as wide as a 4.27:1 window needs.
 constexpr uint32_t kCanvasWidth = 1024;
@@ -65,6 +70,8 @@ struct State
 	uint64_t recorded = 0;	// frames recorded with a 3D view: the path tracer's history needs them in a row
 	VkExtent2D lastExtent = {};
 	VkExtent2D fixedSize = {}, maxSize = {}, renderSize = {};
+	float scale = 1.0f;		// -rtscale: the window's share a following render size takes
+	uint32_t maxPixels = 0;		// and the most pixels it has; 0: no limit
 
 	UploadRing upload;
 	Image screen;	// classic: the frame; modern: unused
@@ -92,18 +99,44 @@ double Ms(std::chrono::steady_clock::time_point since)
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count();
 }
 
-bool CreateTarget(Image &img, VkExtent2D extent, const char *name)
+bool CreateTarget(Image &img, VkExtent2D extent, VkImageUsageFlags shown, const char *name)
 {
 	return CreateImage(img, VK_FORMAT_R8G8B8A8_UNORM, extent,
-			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, name)
+			VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | shown, name)
 		&& BindImage(img) && BindTexture(img, VK_IMAGE_LAYOUT_GENERAL);
+}
+
+// A render size that follows the window, less by -rtscale and within the pixel budget.
+VkExtent2D Scaled(VkExtent2D size)
+{
+	double k = s.scale;
+	if (s.maxPixels)
+		k = std::min(k, std::sqrt((double)s.maxPixels / ((double)size.width * size.height)));
+	if (k >= 1.0)
+		return size;
+	return { std::max(64u, (uint32_t)std::lround(size.width * k)), std::max(64u, (uint32_t)std::lround(size.height * k)) };
+}
+
+// The largest render size, which the targets are made at: the monitor's scaled, or -rtsize's.
+VkExtent2D LargestSize()
+{
+	VkExtent2D max = Scaled(s.maxSize.width ? s.maxSize : VkExtent2D{ 3840, 2160 });
+	max.width = std::max(max.width, s.fixedSize.width);
+	max.height = std::max(max.height, s.fixedSize.height);
+	return max;
+}
+
+// The view and the melt's two frames, then the path tracer's.
+uint32_t TargetBytesPerPixel()
+{
+	return 12 + (s.modern ? PathBytesPerPixel() : 0);
 }
 
 bool CreateResources()
 {
 	if (!s.upload.Create(kUploadBytesPerFrame)
-		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, "screen")
-		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, "canvas")))
+		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, kImageShown, "screen")
+		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, 0, "canvas")))
 		return false;
 
 	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
@@ -120,9 +153,7 @@ bool CreateResources()
 	if (!EndOneShot(cmd))
 		return false;
 
-	VkExtent2D max = s.maxSize.width ? s.maxSize : VkExtent2D{ 3840, 2160 };
-	max.width = std::max(max.width, s.fixedSize.width);
-	max.height = std::max(max.height, s.fixedSize.height);
+	const VkExtent2D max = HeapFitTargets(LargestSize(), TargetBytesPerPixel());
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
 	return s.palettePipeline
 		&& (!RayTracing() || (WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max) && FaultCreate()));
@@ -138,6 +169,8 @@ void DestroyResources()
 	PathDestroy();
 	ViewDestroy();
 	WorldDestroy();
+	SoftReport();
+	SoftShutdown();
 	DestroyPipeline(s.palettePipeline);
 	DestroyImage(s.screen);
 	DestroyImage(s.canvas);
@@ -188,6 +221,8 @@ VkExtent2D RenderSize()
 	VkExtent2D size = s.fixedSize.width ? s.fixedSize : TargetExtent();
 	if (!size.width || !size.height)
 		size = s.renderSize.width ? s.renderSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
+	else if (!s.fixedSize.width)
+		size = Scaled(size);
 	const VkExtent2D max = ViewMaxSize();
 	if (size.width > max.width || size.height > max.height)
 	{
@@ -206,6 +241,7 @@ void RecordPalettePass(Cmd cmd, const Image &target, const PalettePush &push)
 		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL,
 		VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, VK_IMAGE_LAYOUT_GENERAL);
 	BindPipeline(cmd, s.palettePipeline);
+	BindTarget(cmd, target);
 	Push(cmd, push);
 	Dispatch(cmd, (push.canvasWidth + 7) / 8, RT_SCREEN_HEIGHT / 8, 1);
 	ImageBarrier(cmd, target,
@@ -224,9 +260,9 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 	s.renderSize = layout.size;
 
 	PalettePush pp = {};
-	pp.screen = screenAddress;
-	pp.palette = paletteAddress;
-	pp.mask = maskAddress;
+	pp.screen = (rt_addr)screenAddress;
+	pp.palette = (rt_addr)paletteAddress;
+	pp.mask = (rt_addr)maskAddress;
 
 	if (!RayTracing())
 	{
@@ -267,8 +303,8 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 		if (view.indices)
 			FaultRecord(cmd, WorldTic());
 		StatsMark(cmd, s.frame, "world");
-		pp.view = view.indices;
-		pp.mask = view.mask;
+		pp.view = (rt_addr)view.indices;
+		pp.mask = (rt_addr)view.mask;
 		pp.dstImage = s.screen.imageSlot;
 		pp.viewX = view.x;
 		pp.viewY = view.y;
@@ -430,6 +466,7 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 	const auto recording = std::chrono::steady_clock::now();
 	WorldBeginFrame(s.frame);
 	s.upload.BeginFrame(s.frame);
+	SoftBeginFrame(s.frame);
 
 	const Cmd cmd = BeginCommands(s.frame);
 	DiagCommandsBegin(cmd, s.frame, &s.upload);
@@ -534,6 +571,14 @@ void RT_SetRenderSize(int width, int height, int maxwidth, int maxheight)
 		s.maxSize = {};
 }
 
+void RT_SetRenderScale(float scale, int maxpixels)
+{
+	if (s.ready)
+		return;
+	s.scale = std::clamp(scale, 0.25f, 1.0f);
+	s.maxPixels = (uint32_t)std::max(maxpixels, 0);
+}
+
 void RT_SetArgs(int argc, char **argv)
 {
 	g_argc = argc;
@@ -544,6 +589,8 @@ int RT_LoadBackend(void)
 {
 #ifdef RT_METAL
 	return LoadBackend() ? 2 : 0;
+#elif defined(RT_WGPU)
+	return LoadBackend() ? 3 : 0;
 #else
 	return LoadBackend() ? 1 : 0;
 #endif
@@ -554,8 +601,31 @@ int RT_Init(void *window, int flags)
 	if (s.ready)
 		return 1;
 
+	// -rtsoft is the modern view's: the classic passes keep their ray queries.
+	bool soft = (flags & RT_INIT_SOFT) != 0;
+	if (soft && (flags & (RT_INIT_COMPARE | RT_INIT_NRDTEST)))
+	{
+		printf("RT_Init: -rtsoft does nothing with -rtcompare or -rtnrdtest\n");
+		soft = false;
+	}
+#ifdef RT_METAL
+	if (soft)
+		printf("RT_Init: -rtsoft is not on Metal yet\n");
+	soft = false;
+#endif
+#ifdef RT_WGPU
+	if (flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST))
+		printf("RT_Init: WebGPU draws the modern view only: no -rtview classic, -rtcompare or -rtnrdtest\n");
+	flags &= ~(RT_INIT_COMPARE | RT_INIT_NRDTEST);
+	soft = true;
+#endif
+	if (soft)
+		flags &= ~RT_INIT_CLASSIC;
+	SetSoftTrace(soft);
 	s.compare = (flags & RT_INIT_COMPARE) != 0;
 	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
+	const VkExtent2D largest = LargestSize();
+	HeapWantTargets((VkDeviceSize)((largest.width + 63) & ~63u) * largest.height * TargetBytesPerPixel());
 	const bool ok = DeviceInit(window, flags);
 	// Without ray tracing the views are the software renderer's: the frame is the screen alone.
 	s.modern = s.modern && RayTracing();
@@ -586,6 +656,9 @@ int RT_Init(void *window, int flags)
 	}
 
 	DevicePrintInfo(!RayTracing() ? "no 3D" : !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
+	if (SoftTrace() && s.modern)
+		printf("RT_Init: %s: the view traces in software, BVHs and voxel grids built on the CPU\n",
+			kSoftOnly ? "WebGPU" : "-rtsoft");
 	fflush(stdout);
 	return 1;
 }
@@ -593,6 +666,16 @@ int RT_Init(void *window, int flags)
 int RT_CanTrace(void)
 {
 	return s.ready && RayTracing();
+}
+
+int RT_ModernView(void)
+{
+	return s.ready && s.modern;
+}
+
+int RT_Compares(void)
+{
+	return s.ready && s.compare;
 }
 
 void RT_Resize(int width, int height)
@@ -697,6 +780,11 @@ double FrameLuminance(std::vector<uint8_t> &rgba)
 
 void RT_Calibrate(const rt_frame_t *frame, const rt_probe_t *probes, int count)
 {
+	if (kSoftOnly)
+	{
+		printf("RT calib: -rtcalib is not on WebGPU\n");
+		return;
+	}
 	if (!s.ready || s.failed || !s.modern || !PathOn() || !frame || !s.lastScreen)
 	{
 		printf("RT calib: needs the modern view with -rtlight path\n");
@@ -844,6 +932,7 @@ void RT_Shutdown(void)
 		return;
 	if (DeviceMessages() >= 0)
 		printf("RT_Shutdown: %d validation messages\n", DeviceMessages());
+	HeapReport("at quit");
 	// After a crash the process ends: waiting for a GPU that may never finish would hang it.
 	if (DeviceLost())
 	{

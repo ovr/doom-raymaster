@@ -59,13 +59,14 @@ void**			lumpcache;
 
 #define strcmpi	strcasecmp
 
-// The Windows CRT has both, declared with other return types.
-#ifndef _WIN32
-void strupr (char* s)
+// Our own: the C libraries that have strupr declare it each their way.
+static void W_Upper (char* s)
 {
     while (*s) { *s = toupper(*s); s++; }
 }
 
+// The Windows CRT has it.
+#ifndef _WIN32
 int filelength (int handle)
 {
     struct stat	fileinfo;
@@ -363,7 +364,7 @@ int W_CheckNumForName (char* name)
     name8.s[8] = 0;
 
     // case insensitive
-    strupr (name8.s);		
+    W_Upper (name8.s);		
 
     v1 = name8.x[0];
     v2 = name8.x[1];
