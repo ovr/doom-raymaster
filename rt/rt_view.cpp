@@ -36,7 +36,6 @@ constexpr VkImageUsageFlags kTargetUsage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE
 
 struct View
 {
-	bool modern = false;
 	VkExtent2D maxSize = {};
 	Pipeline view = nullptr;
 	Pipeline composite = nullptr;
@@ -144,21 +143,16 @@ Layout MakeLayout(VkExtent2D size)
 	return l;
 }
 
-bool ViewCreate(bool modern, VkExtent2D maxSize)
+bool ViewCreate(VkExtent2D maxSize)
 {
-	vw.modern = modern;
-	vw.maxSize = modern ? maxSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
+	vw.maxSize = maxSize;
 	vw.composite = CreateComputePipeline(RT_SPIRV(composite_cs));
+	vw.view = CreateComputePipeline(RT_SPIRV(view_cs));
 	// Present draws the composed frame: on WebGPU the one image that is a texture.
-	if (!vw.composite || !CreateTarget(vw.composed, vw.maxSize, "view.composed", kImageShown)
-		|| !CreateTarget(vw.wipeStart, vw.maxSize, "view.wipeStart") || !CreateTarget(vw.wipeEnd, vw.maxSize, "view.wipeEnd"))
+	if (!vw.composite || !vw.view || !CreateTarget(vw.composed, vw.maxSize, "view.composed", kImageShown)
+		|| !CreateTarget(vw.wipeStart, vw.maxSize, "view.wipeStart") || !CreateTarget(vw.wipeEnd, vw.maxSize, "view.wipeEnd")
+		|| !CreateTarget(vw.image, vw.maxSize, "view.image"))
 		return false;
-	if (modern)
-	{
-		vw.view = CreateComputePipeline(RT_SPIRV(view_cs));
-		if (!vw.view || !CreateTarget(vw.image, vw.maxSize, "view.image"))
-			return false;
-	}
 
 	// GENERAL for good, black until written: a melt may start before anything was presented.
 	Cmd cmd = BeginOneShot();
@@ -173,8 +167,7 @@ bool ViewCreate(bool modern, VkExtent2D maxSize)
 	pass.End();
 	if (!EndOneShot(cmd))
 		return false;
-	if (modern)
-		printf("RT_Init: modern view, targets %ux%u\n", vw.maxSize.width, vw.maxSize.height);
+	printf("RT_Init: view targets %ux%u\n", vw.maxSize.width, vw.maxSize.height);
 	return true;
 }
 
@@ -206,13 +199,13 @@ const rt_screen_t &ViewScreen()
 
 void ViewPrepare(const Layout &layout)
 {
-	const rt_view_t *view = vw.modern ? WorldView() : nullptr;
+	const rt_view_t *view = WorldView();
 	vw.prepared = view != nullptr;
 	if (!view)
 		return;
 	MakeCamera(*view, layout, vw.camera, vw.rect);
 	const ThingsFrustum frustum = MakeFrustum(vw.camera, vw.rect);
-	ThingsSetFrustum(&frustum);
+	ThingsSetFrustum(frustum);
 	ThingsKeepAll(PathOn());
 	ThingsUseVoxels(VoxelShown());
 }
@@ -220,7 +213,7 @@ void ViewPrepare(const Layout &layout)
 bool ViewRecord(Cmd cmd, UploadRing &upload, const WorldOutput &world, VkDeviceAddress palette,
 	const Layout &layout, uint32_t frame, uint64_t serial)
 {
-	if (!vw.modern || !vw.prepared || !world.frame || !world.view)
+	if (!vw.prepared || !world.frame || !world.view)
 		return false;
 
 	ViewData d = {};

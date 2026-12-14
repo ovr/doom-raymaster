@@ -61,7 +61,7 @@
 #define RT_SetMelt(columns)
 #define RT_Shutdown()
 #define RT_CrashReport() NULL
-#define RT_GetView(modern, width, height)
+#define RT_GetView(width, height)
 #endif
 
 
@@ -76,7 +76,7 @@ static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 static boolean		win_ready;	// a frame may be presented: the presenter is chosen
 static uint64_t		win_novsync;	// sw: ns between presents not to wait for, 0 to present all
 static boolean		win_rt;		// Vulkan presents, not SDL's renderer
-static boolean		win_trace;	// rt traces the 3D view, else the software one is presented
+static boolean		win_trace;	// rt draws the 3D view, else the software one is presented
 static boolean		win_melting;	// rt: the GPU melts, screens[0] holds only the menu
 static boolean		win_active;
 static boolean		win_quit;
@@ -702,8 +702,7 @@ int I_CaptureFrame (const char* path)
     byte*	screen;
     int		i;
 
-    // With rt the frame as the GPU composed it: 320x200 in the classic view, the render size
-    // in the modern one.
+    // With rt the frame as the GPU composed it, at the render size.
     if (win_rt)
     {
 	int	w = 0, h = 0, ok;
@@ -859,11 +858,11 @@ static void I_InitVoxelOptions (void)
 #endif
 
 
-boolean I_GetView (int *modern, int *width, int *height)
+boolean I_GetView (int *width, int *height)
 {
-    *modern = *width = *height = 0;
+    *width = *height = 0;
     if (win_rt)
-	RT_GetView (modern, width, height);
+	RT_GetView (width, height);
     return win_rt;
 }
 
@@ -1008,11 +1007,6 @@ static void I_InitRenderer (void)
     // A timedemo measures the game, not the display's refresh rate; -fixedfps runs as fast.
     if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo") || M_CheckParm ("-fixedfps"))
 	flags |= RT_INIT_NOVSYNC;
-    p = M_CheckParm ("-rtview");
-    if (p && p < myargc-1 && !strcmp (myargv[p+1], "classic"))
-	flags |= RT_INIT_CLASSIC;
-    else if (p && (p == myargc-1 || strcmp (myargv[p+1], "modern")))
-	I_Error ("I_InitGraphics: -rtview classic|modern");
     if (M_CheckParm ("-rtstats"))
 	flags |= RT_INIT_STATS;
     if (M_CheckParm ("-rtcheck"))
@@ -1021,8 +1015,6 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_NRDTEST;
     if (M_CheckParm ("-nonrd"))
 	flags |= RT_INIT_NONRD;
-    if (M_CheckParm ("-rtcompare"))
-	flags |= RT_INIT_COMPARE;
     if (M_CheckParm ("-rtsoft"))
 	flags |= RT_INIT_SOFT;
     RT_SetArgs (myargc, myargv);
@@ -1034,12 +1026,9 @@ static void I_InitRenderer (void)
 	I_InitPathOptions ();
 	I_InitVoxelOptions ();
 	win_rt = RT_Init (win_window, flags) != 0;
-	win_trace = win_rt && RT_CanTrace ();
-	// The GPU draws the 3D view where screenmask leaves it; only -rtcompare has the
-	// software view draw into screens[0] under it, to compare with.
+	win_trace = win_rt;
+	// The GPU draws the 3D view where screenmask leaves it.
 	d_splitview = win_trace;
-	if (!win_trace && (flags & RT_INIT_NRDTEST))
-	    I_Error ("I_InitGraphics: -rtnrdtest needs the rt renderer with ray tracing");
 	if (win_rt)
 	    return;
 #ifdef __EMSCRIPTEN__

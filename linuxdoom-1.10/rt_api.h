@@ -25,15 +25,13 @@ enum
     RT_INIT_CHECK	= 4,	// at frame 100 compare the GPU palette pass with the CPU
     RT_INIT_NRDTEST	= 8,	// the NRD smoke test instead of the game (DOOM_NRD builds)
     RT_INIT_NONRD	= 16,	// no denoiser, as in a build without NRD
-    RT_INIT_COMPARE	= 32,	// every 3D frame: the GPU view against the software one
-    RT_INIT_CLASSIC	= 64,	// the classic view: id's 320x200 projection, as -rtcompare needs
     RT_INIT_STATS	= 128,	// GPU time per pass, summed up at RT_Shutdown
     RT_INIT_CHECKS	= 256,	// shader checks (RT_CHECK): failures printed; DEBUG implies it
     RT_INIT_ROBUST	= 512,	// robustBufferAccess2 and robustImageAccess2 (not buffer device addresses)
     RT_INIT_GPUAV	= 1024,	// with DEBUG: GPU-assisted validation
     RT_INIT_PRINTF	= 2048,	// with DEBUG: shader debug printf
     RT_INIT_NOBREADCRUMBS = 4096,	// no markers around the passes, to measure what they cost
-    RT_INIT_SOFT	= 8192	// the modern view traces in software, without ray queries
+    RT_INIT_SOFT	= 8192	// the view traces in software, without ray queries
 };
 
 // How the modern view lights the world (-rtlight, the config's rtlight).
@@ -131,18 +129,9 @@ void RT_SetArgs (int argc, char **argv);
 int RT_LoadBackend (void);
 
 // window: the SDL_Window, made with SDL_WINDOW_VULKAN or SDL_WINDOW_METAL as RT_LoadBackend
-// said (WebGPU takes a plain one). 1 on success. On failure it prints why,
-// frees what it made and returns 0.
+// said (WebGPU takes a plain one). 1 on success. On failure (no GPU that traces, among others)
+// it prints why, frees what it made and returns 0.
 int RT_Init (void *window, int flags);
-
-// 1 when the GPU traces the 3D view; 0 when it only presents the screen the game drew, as
-// on a GPU without ray queries: the software renderer draws the view, the game melts.
-int RT_CanTrace (void);
-
-// What the renderer draws, which the options alone don't say (-rtsoft and WebGPU have no
-// classic view): 1 for the modern view; 1 when it compares with the software view each frame.
-int RT_ModernView (void);
-int RT_Compares (void);
 
 // 1 while the renderer runs: initialised and not stopped by an error.
 int RT_Active (void);
@@ -158,8 +147,8 @@ void RT_PresentScreen (const uint8_t *screen, const uint32_t *palette);
 // returns the bytes written: 0 without a frame or when maxbytes is short (rgba may be NULL).
 int RT_ReadLastFrame (void *rgba, int maxbytes, int *width, int *height);
 
-// The last composed frame, RGBA8 top-down: 320x200 in the classic view, the render size in the
-// modern one. Sets *width and *height and returns the bytes written, as RT_ReadLastFrame.
+// The last composed frame at the render size, RGBA8 top-down. Sets *width and *height and
+// returns the bytes written, as RT_ReadLastFrame.
 int RT_ReadFrame (void *rgba, int maxbytes, int *width, int *height);
 
 // A test asked for at RT_Init: 1 passed, -1 failed, 0 still running or none.
@@ -182,8 +171,8 @@ int RT_SetFault (const char *mode, int tic);
 // The renderer has stopped by then; the game should quit.
 const char *RT_CrashReport (void);
 
-// The view and the render size of the frame drawn last, for the crash replay's command line.
-void RT_GetView (int *modern, int *width, int *height);
+// The render size of the frame drawn last, for the crash replay's command line.
+void RT_GetView (int *width, int *height);
 
 
 // The map as P_SetupLevel left it. Indices refer to the game's arrays.
@@ -262,9 +251,6 @@ typedef struct
     const rt_texture_t	*textures;
     const uint8_t	*flats;		// numflats x 64x64
     const uint8_t	*colormaps;	// 34 x 256: 32 light levels, invulnerability, black
-    const int32_t	*finesine;	// 10240
-    const int32_t	*finetangent;	// 4096
-    const uint32_t	*tantoangle;	// 2049
     const char		(*texturenames)[8];	// numtextures, NUL-padded
     const char		(*flatnames)[8];	// numflats, NUL-padded
     const uint8_t	*playpal;		// numpalettes x 768, PLAYPAL as in the WAD
@@ -372,9 +358,6 @@ typedef struct
     int32_t	scaledwidth, height;
     int32_t	width, detailshift;	// width = scaledwidth >> detailshift
     int32_t	centerx, centery;
-    uint32_t	xtoviewangle[321];
-    int32_t	yslope[200];
-    int32_t	distscale[320];
     uint8_t	scalelight[16][48];	// colormap numbers
     uint8_t	zlight[16][128];
 } rt_view_t;
@@ -387,8 +370,7 @@ typedef struct
     const rt_side_state_t	*sides;		// numsides
     const int32_t		*texturetranslation;
     const int32_t		*flattranslation;
-    const uint8_t		*screen;	// 320x200 the software drew, for -rtcompare
-    const rt_things_t		*things;	// NULL: walls, flats and sky only (-rtcompare world)
+    const rt_things_t		*things;	// NULL: walls, flats and sky only
 } rt_frame_t;
 
 // The view for the next RT_PresentScreen and the repaints after it; NULL for none.

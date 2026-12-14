@@ -48,15 +48,7 @@ void RTG_LevelLoaded (void);
 // without a 3D view this frame. Runs -rtcoverage on its first call.
 void RTG_Frame (boolean viewdrawn);
 
-// -rtcompare world: both views leave out sprites, the weapon and masked middles, so the
-// walls, flats and sky compare alone.
-boolean RTG_WorldOnly (void);
-
-// The software renderer draws the 3D view: without rt, or with rt for -rtcompare.
+// The software renderer draws the 3D view: without rt.
 boolean RTG_SoftwareView (void);
-
-// rt's modern view: neither -rtview classic nor -rtcompare. It draws at full resolution in
-// low detail too.
-boolean RTG_ModernView (void);
 
 #endif

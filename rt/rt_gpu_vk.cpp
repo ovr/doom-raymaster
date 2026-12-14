@@ -23,11 +23,6 @@ bool DeviceLost()
 	return ctx.lost;
 }
 
-bool RayTracing()
-{
-	return ctx.rayTracing;
-}
-
 int DeviceMessages()
 {
 	return ctx.debug ? (int)ctx.messages : -1;

@@ -65,7 +65,6 @@ struct Metal
 	uint64_t frameValues[kFramesInFlight] = {};
 	MetalCmd oneShot;
 	std::vector<Buffer> transient;		// freed once the GPU is past the commands that use them
-	bool rayTracing = false;
 	bool lost = false;
 	DebugOptions options;
 };

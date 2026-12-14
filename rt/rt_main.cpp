@@ -5,14 +5,12 @@
 // The C API (rt_api.h) and the frame. A frame is one command buffer:
 //
 //   upload ring: screen (64000 bytes), palette (1 KB), the mask, the world's frame state
-//   world:       the acceleration structures; in the classic view its traced palette indices
-//   classic:     palette_cs -> s.screen, 320x200 RGBA8, the traced indices in the view window;
-//                present draws it at 4:3 with black bars
-//   modern:      view_cs -> the 3D view at the render size (rt_view.cpp); palette_cs -> s.canvas,
-//                the screen and the border flat beside it, transparent where the view shows;
-//                composite_cs -> the frame at the render size, which present fits to the window
+//   world:       the acceleration structures
+//   view:        view_cs or the path tracer -> the 3D view at the render size (rt_view.cpp);
+//                palette_cs -> s.canvas, the screen and the border flat beside it, transparent
+//                where the view shows; composite_cs -> the frame at the render size, which
+//                present fits to the window
 //   melt:        palette_cs (the menu only) and composite_cs over the melt of two kept frames
-//   2D only:     without ray tracing palette_cs -> s.screen, the whole screen as the game drew it
 //
 // -rtnrdtest gives present another image: its NRD frame (rt_nrd_test.cpp).
 
@@ -51,7 +49,7 @@ constexpr VkDeviceSize kUploadBytesPerFrame = 12 << 20;
 constexpr VkDeviceSize kUploadBytesPerFrame = 16 << 20;
 #endif
 constexpr uint32_t kScreenPixels = RT_SCREEN_WIDTH * RT_SCREEN_HEIGHT;
-// The modern canvas: 320-space x from -352 to 672, as wide as a 4.27:1 window needs.
+// The canvas: 320-space x from -352 to 672, as wide as a 4.27:1 window needs.
 constexpr uint32_t kCanvasWidth = 1024;
 constexpr uint32_t kCanvasX0 = 352;
 
@@ -60,8 +58,6 @@ struct State
 	bool ready = false;
 	bool failed = false;
 	bool check = false;
-	bool compare = false;
-	bool modern = false;
 	bool resize = false;
 	bool minimized = false;
 
@@ -74,8 +70,7 @@ struct State
 	uint32_t maxPixels = 0;		// and the most pixels it has; 0: no limit
 
 	UploadRing upload;
-	Image screen;	// classic: the frame; modern: unused
-	Image canvas;	// modern: the 2D layer, kCanvasWidth x 200
+	Image canvas;	// the 2D layer, kCanvasWidth x 200
 	Shown shown;	// what present drew last
 	const uint8_t *lastScreen = nullptr;	// the game's, for -rtcalib's frames
 	const uint32_t *lastPalette = nullptr;
@@ -85,8 +80,7 @@ struct State
 	bool masked = false;
 	int32_t melt[160] = {};
 	bool melting = false;
-	// How the last palette pass covered the view, for -rtcheck.
-	bool lastMasked = false, lastTraced = false;
+	bool lastMasked = false;	// the last palette pass had a mask, for -rtcheck
 
 	bool nrdTest = false;
 	bool testFailed = false;
@@ -129,34 +123,28 @@ VkExtent2D LargestSize()
 // The view and the melt's two frames, then the path tracer's.
 uint32_t TargetBytesPerPixel()
 {
-	return 12 + (s.modern ? PathBytesPerPixel() : 0);
+	return 12 + PathBytesPerPixel();
 }
 
 bool CreateResources()
 {
-	if (!s.upload.Create(kUploadBytesPerFrame)
-		|| !CreateTarget(s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, kImageShown, "screen")
-		|| (s.modern && !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, 0, "canvas")))
+	if (!s.upload.Create(kUploadBytesPerFrame) || !CreateTarget(s.canvas, { kCanvasWidth, RT_SCREEN_HEIGHT }, 0, "canvas"))
 		return false;
 
-	// The screen and the canvas live in GENERAL: the palette pass writes them, present or the
-	// composite samples them.
+	// The canvas lives in GENERAL: the palette pass writes it, the composite samples it.
 	Cmd cmd = BeginOneShot();
 	if (!cmd)
 		return false;
-	for (Image *img : { &s.screen, &s.canvas })
-		if (*img)
-			ImageBarrier(cmd, *img,
-				VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
-				VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
-				VK_IMAGE_LAYOUT_GENERAL);
+	ImageBarrier(cmd, s.canvas,
+		VK_PIPELINE_STAGE_2_NONE, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+		VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+		VK_IMAGE_LAYOUT_GENERAL);
 	if (!EndOneShot(cmd))
 		return false;
 
 	const VkExtent2D max = HeapFitTargets(LargestSize(), TargetBytesPerPixel());
 	s.palettePipeline = CreateComputePipeline(RT_SPIRV(palette_cs));
-	return s.palettePipeline
-		&& (!RayTracing() || (WorldCreate(s.compare, s.modern) && ViewCreate(s.modern, max) && FaultCreate()));
+	return s.palettePipeline && WorldCreate() && ViewCreate(max) && FaultCreate();
 }
 
 void DestroyResources()
@@ -172,7 +160,6 @@ void DestroyResources()
 	SoftReport();
 	SoftShutdown();
 	DestroyPipeline(s.palettePipeline);
-	DestroyImage(s.screen);
 	DestroyImage(s.canvas);
 	s.upload.Destroy();
 }
@@ -203,7 +190,7 @@ void DescribeFrame(uint32_t slot, bool keep)
 	char text[256];
 	int n = snprintf(text, sizeof(text), "frame %llu%s, tic %d, map %s, %s view %ux%u", (unsigned long long)s.presented,
 		keep ? " (a melt's end, not presented)" : "", WorldTic(), WorldMapName(),
-		!RayTracing() ? "no" : !s.modern ? "classic" : PathOn() ? "path-traced modern" : "modern",
+		PathOn() ? "path-traced" : "id-lit",
 		s.renderSize.width, s.renderSize.height);
 	if (v && n > 0 && n < (int)sizeof(text))
 		snprintf(text + n, sizeof(text) - n, ", camera (%.1f, %.1f, %.1f) angle %.1f pitch %d", v->x / 65536.0,
@@ -213,11 +200,9 @@ void DescribeFrame(uint32_t slot, bool keep)
 	DiagFrameInfo(slot, text);
 }
 
-// The modern frame follows the window unless -rtsize fixed it; the targets cap it.
+// The frame follows the window unless -rtsize fixed it; the targets cap it.
 VkExtent2D RenderSize()
 {
-	if (!s.modern)
-		return { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
 	VkExtent2D size = s.fixedSize.width ? s.fixedSize : TargetExtent();
 	if (!size.width || !size.height)
 		size = s.renderSize.width ? s.renderSize : VkExtent2D{ RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT };
@@ -263,64 +248,29 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 	pp.screen = (rt_addr)screenAddress;
 	pp.palette = (rt_addr)paletteAddress;
 	pp.mask = (rt_addr)maskAddress;
-
-	if (!RayTracing())
-	{
-		// The game drew all of it, melt included.
-		pp.mask = 0;
-		pp.dstImage = s.screen.imageSlot;
-		pp.canvasWidth = RT_SCREEN_WIDTH;
-		RecordPalettePass(cmd, s.screen, pp);
-		StatsMark(cmd, s.frame, "palette");
-		s.lastMasked = s.lastTraced = false;
-		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
-	}
+	pp.dstImage = s.canvas.imageSlot;
+	pp.canvasX0 = kCanvasX0;
+	pp.canvasWidth = kCanvasWidth;
+	s.lastMasked = maskAddress != 0;
 
 	if (s.melting)
 	{
 		// The menu over the melt: the mask marks only what M_Drawer drew.
-		Image &canvas = s.modern ? s.canvas : s.screen;
-		pp.dstImage = canvas.imageSlot;
-		pp.canvasX0 = s.modern ? kCanvasX0 : 0;
-		pp.canvasWidth = canvas.extent.width;
-		RecordPalettePass(cmd, canvas, pp);
+		RecordPalettePass(cmd, s.canvas, pp);
 		StatsMark(cmd, s.frame, "palette");
 		CompositeInput in;
 		in.layout = layout;
-		in.canvas = &canvas;
-		in.canvasX0 = (float)pp.canvasX0;
+		in.canvas = &s.canvas;
+		in.canvasX0 = (float)kCanvasX0;
 		in.melt = s.upload.Push(s.melt, sizeof(s.melt));
 		CompositeRecord(cmd, in);
 		StatsMark(cmd, s.frame, "composite");
-		s.lastMasked = maskAddress != 0;
-		s.lastTraced = false;
-		return { &ViewComposed(), layout.size, !s.modern };
-	}
-
-	if (!s.modern)
-	{
-		const WorldOutput view = WorldRecord(cmd, s.upload, s.frame, true);
-		if (view.indices)
-			FaultRecord(cmd, WorldTic());
-		StatsMark(cmd, s.frame, "world");
-		pp.view = (rt_addr)view.indices;
-		pp.mask = (rt_addr)view.mask;
-		pp.dstImage = s.screen.imageSlot;
-		pp.viewX = view.x;
-		pp.viewY = view.y;
-		pp.viewW = view.width;
-		pp.viewH = view.height;
-		pp.canvasWidth = RT_SCREEN_WIDTH;
-		RecordPalettePass(cmd, s.screen, pp);
-		StatsMark(cmd, s.frame, "palette");
-		s.lastMasked = view.mask != 0;
-		s.lastTraced = view.indices != 0;
-		return { &s.screen, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, true };
+		return { &ViewComposed(), layout.size, false };
 	}
 
 	auto start = std::chrono::steady_clock::now();
 	ViewPrepare(layout);
-	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame, false);
+	const WorldOutput world = WorldRecord(cmd, s.upload, s.frame);
 	if (world.frame)
 		FaultRecord(cmd, WorldTic());
 	StatsMark(cmd, s.frame, "world");
@@ -336,9 +286,6 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 	pp.sides = flat == UINT32_MAX ? RT_SIDES_NONE
 		: scr.bordered ? RT_SIDES_FLAT : scr.statusbar ? RT_SIDES_STATUSBAR : RT_SIDES_NONE;
 	pp.flatTexture = flat == UINT32_MAX ? 0 : flat;
-	pp.dstImage = s.canvas.imageSlot;
-	pp.canvasX0 = kCanvasX0;
-	pp.canvasWidth = kCanvasWidth;
 	RecordPalettePass(cmd, s.canvas, pp);
 	StatsMark(cmd, s.frame, "palette");
 	CompositeInput in;
@@ -348,8 +295,6 @@ Shown RecordFrame(Cmd cmd, const uint8_t *screen, const uint32_t *palette)
 	in.view = view;
 	CompositeRecord(cmd, in);
 	StatsMark(cmd, s.frame, "composite");
-	s.lastMasked = maskAddress != 0;
-	s.lastTraced = false;
 	return { &ViewComposed(), layout.size, false };
 }
 
@@ -383,27 +328,18 @@ bool ReadImage(const Image &img, VkOffset2D offset, VkExtent2D size, uint8_t *rg
 	return ok;
 }
 
-// -rtcheck: the GPU's palette pass against the same lookup on the CPU (the classic view's traced
-// indices as palette_cs composes them, transparent where the modern view or the melt shows),
-// then the presented frame through RT_ReadLastFrame into rtcheck.png.
+// -rtcheck: the GPU's palette pass against the same lookup on the CPU (transparent where the
+// view or the melt shows), then the presented frame through RT_ReadLastFrame into rtcheck.png.
 void RunCheck(const uint8_t *screen, const uint32_t *palette)
 {
-	std::vector<uint8_t> image(kScreenPixels * 4), indices(kScreenPixels);
-	const bool canvas = s.modern;
-	const Image &img = canvas ? s.canvas : s.screen;
-	const VkOffset2D at = { canvas ? (int32_t)kCanvasX0 : 0, 0 };
-	bool ok = ReadImage(img, at, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, image.data());
-	if (ok && s.lastTraced)
-		ok = WorldComposite(screen, indices.data());
-	else
-		memcpy(indices.data(), screen, kScreenPixels);
-	if (ok)
+	std::vector<uint8_t> image(kScreenPixels * 4);
+	if (ReadImage(s.canvas, { (int32_t)kCanvasX0, 0 }, { RT_SCREEN_WIDTH, RT_SCREEN_HEIGHT }, image.data()))
 	{
 		uint32_t match = 0;
 		for (uint32_t i = 0; i < kScreenPixels; i++)
 		{
-			const bool clear = s.lastMasked && !s.lastTraced && !s.mask[i];
-			const uint32_t rgb = clear ? 0 : palette[indices[i]];
+			const bool clear = s.lastMasked && !s.mask[i];
+			const uint32_t rgb = clear ? 0 : palette[screen[i]];
 			const uint8_t *p = &image[i * 4];
 			match += p[0] == ((rgb >> 16) & 0xff) && p[1] == ((rgb >> 8) & 0xff)
 				&& p[2] == (rgb & 0xff) && p[3] == (clear ? 0 : 0xff);
@@ -500,7 +436,6 @@ void RunFrame(const uint8_t *screen, const uint32_t *palette, bool keep)
 	if (!Submit(s.frame, cmd, !keep))
 		return Fail();
 	StatsCpu("cpu submit", Ms(queued));
-	WorldAfterSubmit(s.frame, palette);
 	s.frame = (s.frame + 1) % kFramesInFlight;
 	if (keep)
 		return;
@@ -601,11 +536,10 @@ int RT_Init(void *window, int flags)
 	if (s.ready)
 		return 1;
 
-	// -rtsoft is the modern view's: the classic passes keep their ray queries.
 	bool soft = (flags & RT_INIT_SOFT) != 0;
-	if (soft && (flags & (RT_INIT_COMPARE | RT_INIT_NRDTEST)))
+	if (soft && (flags & RT_INIT_NRDTEST))
 	{
-		printf("RT_Init: -rtsoft does nothing with -rtcompare or -rtnrdtest\n");
+		printf("RT_Init: -rtsoft does nothing with -rtnrdtest\n");
 		soft = false;
 	}
 #ifdef RT_METAL
@@ -614,23 +548,15 @@ int RT_Init(void *window, int flags)
 	soft = false;
 #endif
 #ifdef RT_WGPU
-	if (flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST))
-		printf("RT_Init: WebGPU draws the modern view only: no -rtview classic, -rtcompare or -rtnrdtest\n");
-	flags &= ~(RT_INIT_COMPARE | RT_INIT_NRDTEST);
+	if (flags & RT_INIT_NRDTEST)
+		printf("RT_Init: no -rtnrdtest on WebGPU\n");
+	flags &= ~RT_INIT_NRDTEST;
 	soft = true;
 #endif
-	if (soft)
-		flags &= ~RT_INIT_CLASSIC;
 	SetSoftTrace(soft);
-	s.compare = (flags & RT_INIT_COMPARE) != 0;
-	s.modern = !(flags & (RT_INIT_CLASSIC | RT_INIT_COMPARE | RT_INIT_NRDTEST));
 	const VkExtent2D largest = LargestSize();
 	HeapWantTargets((VkDeviceSize)((largest.width + 63) & ~63u) * largest.height * TargetBytesPerPixel());
-	const bool ok = DeviceInit(window, flags);
-	// Without ray tracing the views are the software renderer's: the frame is the screen alone.
-	s.modern = s.modern && RayTracing();
-	s.compare = s.compare && RayTracing();
-	if (!ok)
+	if (!DeviceInit(window, flags))
 	{
 		s = State();
 		return 0;
@@ -646,36 +572,22 @@ int RT_Init(void *window, int flags)
 	s.resize = target != TargetStatus::Ok;
 	s.check = (flags & RT_INIT_CHECK) != 0;
 	s.ready = true;
-	NrdAllow(RayTracing() && !(flags & RT_INIT_NONRD));
-	if (s.modern)
-		PathCreate(ViewMaxSize());
+	NrdAllow(!(flags & RT_INIT_NONRD));
+	// The NRD test makes its own instance and draws its own frames: no path tracer beside it.
 	if (flags & RT_INIT_NRDTEST)
 	{
 		s.nrdTest = NrdTestInit();
 		s.testFailed = !s.nrdTest;
 	}
+	else
+		PathCreate(ViewMaxSize());
 
-	DevicePrintInfo(!RayTracing() ? "no 3D" : !s.modern ? "classic" : PathOn() ? "modern, path-traced" : "modern");
-	if (SoftTrace() && s.modern)
+	DevicePrintInfo(PathOn() ? "path-traced" : "id's lighting");
+	if (SoftTrace())
 		printf("RT_Init: %s: the view traces in software, BVHs and voxel grids built on the CPU\n",
 			kSoftOnly ? "WebGPU" : "-rtsoft");
 	fflush(stdout);
 	return 1;
-}
-
-int RT_CanTrace(void)
-{
-	return s.ready && RayTracing();
-}
-
-int RT_ModernView(void)
-{
-	return s.ready && s.modern;
-}
-
-int RT_Compares(void)
-{
-	return s.ready && s.compare;
 }
 
 void RT_Resize(int width, int height)
@@ -694,7 +606,7 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 
 void RT_WipeStart(void)
 {
-	if (!s.ready || s.failed || !s.shown.image || !RayTracing())
+	if (!s.ready || s.failed || !s.shown.image)
 		return;
 	Cmd cmd = BeginOneShot();
 	if (!cmd)
@@ -707,8 +619,6 @@ void RT_WipeStart(void)
 
 void RT_WipeEnd(const uint8_t *screen, const uint32_t *palette)
 {
-	// Not a frame -rtcompare counts: the classic melt never traced either.
-	WorldSkipCompare();
 	RunFrame(screen, palette, true);
 }
 
@@ -785,9 +695,9 @@ void RT_Calibrate(const rt_frame_t *frame, const rt_probe_t *probes, int count)
 		printf("RT calib: -rtcalib is not on WebGPU\n");
 		return;
 	}
-	if (!s.ready || s.failed || !s.modern || !PathOn() || !frame || !s.lastScreen)
+	if (!s.ready || s.failed || !PathOn() || !frame || !s.lastScreen)
 	{
-		printf("RT calib: needs the modern view with -rtlight path\n");
+		printf("RT calib: needs -rtlight path\n");
 		return;
 	}
 	// The weapon is the same in both lightings: left out, it would only pull the ratio to 1.
@@ -870,7 +780,7 @@ int RT_Active(void)
 
 void RT_LoadResources(const rt_resources_t *resources)
 {
-	if (s.ready && !s.failed && RayTracing())
+	if (s.ready && !s.failed)
 	{
 		WorldLoadResources(*resources);
 		PathLoadResources(*resources);
@@ -880,24 +790,24 @@ void RT_LoadResources(const rt_resources_t *resources)
 
 void RT_LoadSprites(const rt_sprites_t *sprites)
 {
-	if (s.ready && !s.failed && RayTracing())
+	if (s.ready && !s.failed)
 	{
 		ThingsLoadSprites(*sprites);
 		PathLoadSprites(*sprites);
-		if (s.modern)
+		if (!s.nrdTest)
 			VoxelLoadSprites(*sprites);
 	}
 }
 
 void RT_SetLevelFrames(const int32_t *frames, int32_t count)
 {
-	if (s.ready && !s.failed && s.modern)
+	if (s.ready && !s.failed && !s.nrdTest)
 		VoxelSetLevelFrames(frames, count, WorldMapName());
 }
 
 void RT_LoadLevel(const rt_level_t *level)
 {
-	if (s.ready && !s.failed && RayTracing())
+	if (s.ready && !s.failed)
 	{
 		WorldLoadLevel(*level);
 		PathLevelLoaded();
@@ -906,7 +816,7 @@ void RT_LoadLevel(const rt_level_t *level)
 
 void RT_SetFrame(const rt_frame_t *frame)
 {
-	if (s.ready && !s.failed && RayTracing())
+	if (s.ready && !s.failed)
 		WorldSetFrame(frame);
 }
 
@@ -961,10 +871,8 @@ const char *RT_CrashReport(void)
 	return DiagReportPath();
 }
 
-void RT_GetView(int *modern, int *width, int *height)
+void RT_GetView(int *width, int *height)
 {
-	if (modern)
-		*modern = s.modern;
 	if (width)
 		*width = (int)s.renderSize.width;
 	if (height)

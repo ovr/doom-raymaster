@@ -2,23 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// Sprites as the software renderer projects and draws them (r_things.c), pixel by pixel:
-// a thing's card is built where the ray query reports its AABB, from the view as the viewer.
-// Classic mode's card lies in the view plane at the thing's depth (R_ProjectSprite), so the
-// columns and rows match id's; its rotation is picked from the ray origin.
+// Sprites as the views read them: things, sprite lumps and frames from their buffers, the
+// patches' texels and coverage. A thing's card is built where the ray query reports its AABB.
 
 #ifndef RT_THINGS_HLSLI
 #define RT_THINGS_HLSLI
 
 #include "common.hlsli"
-// The classic view's fixed point is 64-bit, which WGSL lacks: the modern view needs none of it.
-#ifndef RT_WGPU
-#include "classic.hlsli"
-#endif
 
 #define RT_FILE RT_FILE_THINGS_HLSLI
 
-#define MINZ		(FRACUNIT * 4)
 #define ANG45		0x20000000u
 
 // rt_thing_t::flags, RT_THING_* in rt_api.h.
@@ -106,113 +99,6 @@ uint2 PatchTexel(uint slot, int column, int row)
 	const float2 t = TextureLoad(slot, int2(column, row)).rg;
 	return uint2(t * 255.0 + 0.5);
 }
-
-#ifndef RT_WGPU
-
-// The patch row whose post covers view row y: topscreen <= y << 16 < bottomscreen holds for
-// the post holding row (y << 16 - sprtopscreen) / scale. -1 above the patch, height below.
-int PostRow(int height, int y, int centery, int texturemid, int scale)
-{
-	const int sprtopscreen = (centery << 16) - FixedMul(texturemid, scale);
-	const int64_t num = (int64_t)y * 65536 - sprtopscreen;
-	if (num < 0)
-		return -1;
-	const int64_t row = num / (int64_t)scale;
-	return row >= (int64_t)height ? height : (int)row;
-}
-
-// R_DrawMaskedColumn and R_DrawColumn at view row y: covered when PostRow's texel is, and the
-// texel read is the row frac gives, inside the same post; past its end the pad byte repeats
-// the last texel.
-bool PostTexel(uint slot, int height, int column, int y, int centery, int texturemid, int scale, uint iscale,
-	out uint index)
-{
-	index = 0;
-	const int row = PostRow(height, y, centery, texturemid, scale);
-	if (row < 0 || row >= height)
-		return false;
-	const uint2 texel = PatchTexel(slot, column, row);
-	if (texel.y == 0)
-		return false;
-	index = texel.x;
-	const int frac = (int)((uint)texturemid + (uint)(y - centery) * iscale) >> 16;
-	if (frac != row && frac >= 0 && frac < height)
-	{
-		const uint2 other = PatchTexel(slot, column, frac);
-		if (other.y != 0)
-			index = other.x;
-	}
-	return true;
-}
-
-// What R_ProjectSprite and R_DrawVisSprite give one pixel of a thing.
-struct SpriteSample
-{
-	int tz;			// distance along the view axis, fixed point
-	int scale;		// vis->scale: the order sprites are drawn in
-	int xscale;
-	int gzt;
-	uint index;		// palette index, before translation and colormap
-};
-
-bool ProjectSprite(Thing t, GpuView v, rt_addr tables, rt_addr frames, rt_addr lumps, int x, int y,
-	out SpriteSample s)
-{
-	s = (SpriteSample)0;
-	const int viewcos = FineCosine(tables, v.angle >> ANGLETOFINESHIFT);
-	const int viewsin = FineSine(tables, v.angle >> ANGLETOFINESHIFT);
-	const int trx = (int)((uint)t.x - (uint)v.x), trY = (int)((uint)t.y - (uint)v.y);
-	s.tz = FixedMul(trx, viewcos) + FixedMul(trY, viewsin);
-	if (s.tz < MINZ)
-		return false;
-	s.xscale = FixedDiv(v.centerx << 16, s.tz);
-	int tx = -(FixedMul(trY, viewcos) - FixedMul(trx, viewsin));
-	if (abs(tx) > (s.tz << 2))
-		return false;
-
-	// The rotation as seen from the ray origin, here the view.
-	uint rot = 0;
-	if (SpriteFrameWord(frames, t.frame, 0u) != 0)
-		rot = (PointToAngle(tables, trx, trY) - t.angle + (ANG45 / 2) * 9) >> 29;
-	const uint entry = SpriteFrameWord(frames, t.frame, 1u + rot);
-	const SpriteLump l = LoadSpriteLump(lumps, entry & 0x7fffffffu);
-	const bool flip = (entry >> 31) != 0;
-
-	tx -= l.leftoffset << 16;
-	const int x1 = ((v.centerx << 16) + FixedMul(tx, s.xscale)) >> 16;
-	if (x1 > v.width)
-		return false;
-	tx += l.width << 16;
-	const int x2 = (((v.centerx << 16) + FixedMul(tx, s.xscale)) >> 16) - 1;
-	if (x2 < 0 || x < max(x1, 0) || x > min(x2, v.width - 1))
-		return false;
-
-	const int iscale = FixedDiv(FRACUNIT, s.xscale);
-	const int xiscale = flip ? -iscale : iscale;
-	const int frac = (flip ? (l.width << 16) - 1 : 0) + (x - x1) * xiscale;
-	const int column = frac >> 16;
-	if (column < 0 || column >= l.width)
-		return false;
-
-	s.scale = s.xscale << v.detailshift;
-	s.gzt = t.z + (l.topoffset << 16);
-	const int texturemid = s.gzt - v.z;
-	const int row = PostRow(l.height, y, v.centery, texturemid, s.scale);
-	if (row < 0 || row >= l.height || !CellCovered(l, column, row))
-		return false;
-	return PostTexel(l.slot, l.height, column, y, v.centery, texturemid, s.scale,
-		(uint)abs(xiscale) >> v.detailshift, s.index);
-}
-
-// R_DrawSprite's test of a drawseg against a sprite: the seg's drawn range lies in front.
-bool SegInFront(int scale1, int scale2, int sprscale, int gx, int gy, GpuSeg seg)
-{
-	if (max(scale1, scale2) < sprscale)
-		return false;
-	return min(scale1, scale2) >= sprscale || PointOnSegSide(gx, gy, seg) != 0;
-}
-
-#endif
 
 #undef RT_FILE
 

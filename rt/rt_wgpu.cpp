@@ -575,12 +575,6 @@ bool DeviceLost()
 	return wg.lost;
 }
 
-// In software: the passes' shaders walk rt_soft.cpp's BVHs in the heap.
-bool RayTracing()
-{
-	return true;
-}
-
 int DeviceMessages()
 {
 	return DiagGpuErrors();

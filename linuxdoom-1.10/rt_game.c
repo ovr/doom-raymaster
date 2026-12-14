@@ -75,10 +75,10 @@ int RTG_StartLighting (void)
 #include "rt_api.h"
 #include "rt_sprites.h"
 
-// The GPU traces the 3D view: else it only presents the screen the game drew (RT_CanTrace).
+// The GPU draws the 3D view: rt runs and has not stopped.
 static boolean RTG_Traces (void)
 {
-    return RT_Active () && RT_CanTrace ();
+    return RT_Active ();
 }
 
 #define RTG_COLUMNROWS	128	// R_DrawColumn reads (frac>>FRACBITS)&127
@@ -224,9 +224,6 @@ static void RTG_LoadResources (void)
     r.textures = tex;
     r.flats = flats;
     r.colormaps = colormaps;
-    r.finesine = finesine;
-    r.finetangent = finetangent;
-    r.tantoangle = tantoangle;
     r.texturenames = (const char (*)[8]) texturenames;
     r.flatnames = (const char (*)[8]) flatnames;
     lump = W_GetNumForName ("PLAYPAL");
@@ -470,7 +467,7 @@ static void RTG_CheckLevel (void)
     RTG_LevelFrames ();
 }
 
-// The software view's eye (R_SetupFrame), at r_frac.
+// The view's eye (R_SetupFrame), at r_frac.
 static void RTG_ExportView (rt_view_t* view, player_t* player)
 {
     fixed_t	x, y, z;
@@ -495,9 +492,6 @@ static void RTG_ExportView (rt_view_t* view, player_t* player)
     view->detailshift = detailshift;
     view->centerx = centerx;
     view->centery = centery;
-    memcpy (view->xtoviewangle, xtoviewangle, sizeof(view->xtoviewangle));
-    memcpy (view->yslope, yslope, sizeof(view->yslope));
-    memcpy (view->distscale, distscale, sizeof(view->distscale));
     for (i = 0 ; i < LIGHTLEVELS ; i++)
     {
 	for (j = 0 ; j < MAXLIGHTSCALE ; j++)
@@ -715,7 +709,7 @@ boolean RTG_Responder (event_t* ev)
     char	buf[80];
     int		key;
 
-    if (ev->type != ev_keydown || menuactive || chat_on || !RTG_ModernView ())
+    if (ev->type != ev_keydown || menuactive || chat_on || !RTG_Traces ())
 	return false;
     key = ev->data1;
     if (key == key_rtvoxels)
@@ -948,8 +942,7 @@ void RTG_Frame (boolean viewdrawn)
     rtg_frame.sides = rtg_sides;
     rtg_frame.texturetranslation = rtg_translation;
     rtg_frame.flattranslation = rtg_translation + numtextures;
-    rtg_frame.screen = screens[0];
-    rtg_frame.things = RTG_WorldOnly () ? NULL : RTG_ExportThings (&players[displayplayer]);
+    rtg_frame.things = RTG_ExportThings (&players[displayplayer]);
     RT_SetFrame (&rtg_frame);
 
     // A second into the level: doors and lights have settled into their first state.
@@ -957,27 +950,9 @@ void RTG_Frame (boolean viewdrawn)
 	RTG_Calibrate ();
 }
 
-boolean RTG_WorldOnly (void)
-{
-    static int	worldonly = -1;
-    int		p;
-
-    if (worldonly < 0)
-    {
-	p = M_CheckParm ("-rtcompare");
-	worldonly = p && p < myargc - 1 && !strcmp (myargv[p + 1], "world");
-    }
-    return worldonly;
-}
-
 boolean RTG_SoftwareView (void)
 {
-    return !RTG_Traces () || RT_Compares ();
-}
-
-boolean RTG_ModernView (void)
-{
-    return RTG_Traces () && RT_ModernView ();
+    return !RTG_Traces ();
 }
 
 #else
@@ -1000,19 +975,9 @@ void RTG_Frame (boolean viewdrawn)
 {
 }
 
-boolean RTG_WorldOnly (void)
-{
-    return false;
-}
-
 boolean RTG_SoftwareView (void)
 {
     return true;
-}
-
-boolean RTG_ModernView (void)
-{
-    return false;
 }
 
 #endif

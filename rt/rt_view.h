@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// The modern view and the frame around it (rt_view.cpp): the 3D view at the render size, the
-// composite of the 2D canvas over it, and the screen melt, which the classic view uses too.
+// The view and the frame around it (rt_view.cpp): the 3D view at the render size, the composite
+// of the 2D canvas over it, and the screen melt.
 
 #pragma once
 
@@ -21,8 +21,8 @@ struct Layout
 
 Layout MakeLayout(VkExtent2D size);
 
-// The targets are made once at maxSize; the classic view needs only 320x200 for its melt.
-bool ViewCreate(bool modern, VkExtent2D maxSize);
+// The targets are made once at maxSize.
+bool ViewCreate(VkExtent2D maxSize);
 void ViewDestroy();
 VkExtent2D ViewMaxSize();
 
