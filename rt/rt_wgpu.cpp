@@ -834,6 +834,7 @@ WGPUShaderModule WgpuShader(const unsigned char *wgsl, const char *name)
 static std::chrono::steady_clock::time_point g_pipelinesBegun;
 static uint32_t g_pipelinesBegunCount = 0;
 static bool g_pipelinesTold = false;
+static std::chrono::steady_clock::time_point g_pipelinesDone;
 static std::vector<WgpuPipeline *> g_pipelinesPending;
 
 static void OnPipeline(WGPUCreatePipelineAsyncStatus status, WGPUComputePipeline pipeline, WGPUStringView message, void *userdata, void *)
@@ -913,9 +914,17 @@ void WgpuPipelinesTold()
 	if (!g_pipelinesPending.empty())
 		return;
 	g_pipelinesTold = true;
-	const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_pipelinesBegun).count();
+	g_pipelinesDone = std::chrono::steady_clock::now();
+	const double seconds = std::chrono::duration<double>(g_pipelinesDone - g_pipelinesBegun).count();
 	printf("RT: the shaders are ready, %.1f s after the renderer began them\n", seconds);
 	fflush(stdout);
+}
+
+bool WgpuPipelinesMade(std::chrono::steady_clock::time_point *done)
+{
+	WgpuPipelinesTold();
+	*done = g_pipelinesDone;
+	return g_pipelinesTold;
 }
 
 void DestroyPipeline(Pipeline &pipeline)

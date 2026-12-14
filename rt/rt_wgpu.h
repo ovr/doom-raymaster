@@ -27,6 +27,7 @@
 
 #include <webgpu/webgpu.h>
 
+#include <chrono>
 #include <string>
 
 namespace rt {
@@ -164,6 +165,8 @@ WGPUBindGroup ShownGroup(const Image &image);
 constexpr uint32_t kWaitCompile = UINT32_MAX - 1;
 bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what);
 void WgpuPipelinesTold();	// a submit says how long the shaders took, once all are made
+// Once every pipeline the renderer began is made; done: when.
+bool WgpuPipelinesMade(std::chrono::steady_clock::time_point *done);
 void DiagSubmittedWork(uint32_t slot);
 // From WebGPU's callbacks, on any thread: an uncaptured error or the device's loss.
 void DiagGpuError(const char *kind, const std::string &text, bool lost);
