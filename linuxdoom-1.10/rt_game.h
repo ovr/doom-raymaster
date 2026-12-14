@@ -45,8 +45,12 @@ boolean RTG_ScriptCommand (int argc, char** argv, boolean run);
 void RTG_LevelLoaded (void);
 
 // After R_RenderPlayerView in D_Display, every frame but the melt's. viewdrawn is false
-// without a 3D view this frame. Runs -rtcoverage on its first call.
+// without a 3D view this frame.
 void RTG_Frame (boolean viewdrawn);
+
+// -rtcoverage [samples]: every level of the IWAD through RT_CheckCoverage, then quit. On the
+// CPU, at the end of init: no window, no GPU, -nodraw or not.
+void RTG_Coverage (void);
 
 
 #endif

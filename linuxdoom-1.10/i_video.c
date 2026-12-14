@@ -446,9 +446,8 @@ void I_StartFrame (void)
 //
 void I_StartTic (void)
 {
-    if (!win_window)
-	return;
-
+    // Without a window (-nodraw) too: SDL's sound sets SIGINT and SIGTERM to queue a quit event,
+    // which only a pump sees.
     I_PumpEvents ();
     if ((int) win_mousedx || (int) win_mousedy)
 	I_PostMouse ();
@@ -458,9 +457,6 @@ void I_StartTic (void)
 void I_PumpEvents (void)
 {
     SDL_Event	ev;
-
-    if (!win_window)
-	return;
 
     while (SDL_PollEvent (&ev))
     {

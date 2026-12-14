@@ -341,12 +341,14 @@ static int32_t RTG_Locate (int32_t x, int32_t y)
     return (int32_t) (R_PointInSubsector (x, y) - subsectors);
 }
 
-// -rtcoverage [samples]: every level of the IWAD through RT_CheckCoverage, then quit.
-static void RTG_Coverage (int p)
+void RTG_Coverage (void)
 {
     rt_level_t	level;
-    int		samples, episode, map, levels, passed;
+    int		p, samples, episode, map, levels, passed;
 
+    p = M_CheckParm ("-rtcoverage");
+    if (!p)
+	return;
     samples = 1000000;
     if (p < myargc - 1 && atoi (myargv[p + 1]) > 0)
 	samples = atoi (myargv[p + 1]);
@@ -887,16 +889,7 @@ void RTG_LevelLoaded (void)
 
 void RTG_Frame (boolean viewdrawn)
 {
-    static boolean	first = true;
-    int			i, p;
-
-    if (first)
-    {
-	first = false;
-	p = M_CheckParm ("-rtcoverage");
-	if (p)
-	    RTG_Coverage (p);
-    }
+    int			i;
 
     if (!RTG_Traces ())
 	return;
@@ -969,6 +962,12 @@ void RTG_LevelLoaded (void)
 
 void RTG_Frame (boolean viewdrawn)
 {
+}
+
+void RTG_Coverage (void)
+{
+    if (M_CheckParm ("-rtcoverage"))
+	I_Error ("-rtcoverage needs a build with DOOM_RT");
 }
 
 
