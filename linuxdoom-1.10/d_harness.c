@@ -529,6 +529,13 @@ void D_HarnessInit (void)
 	LoadScript (myargv[p + 1]);
     }
 
+    // -nodraw has no window: nothing to capture or resize.
+    for (i = 0 ; nodrawers && i < scriptlength ; i++)
+	if (!strcmp (script[i].argv[0], "capture") || !strcmp (script[i].argv[0], "window"))
+	    I_Error ("%s:%d: -nodraw has no frame to %s", scriptname, script[i].line, script[i].argv[0]);
+    if (nodrawers && numcaptures)
+	I_Error ("-captureat: -nodraw has no frame to capture");
+
     if (fixedfps || numcaptures || statehash || camera || scriptlength)
 	printf ("D_HarnessInit: fixedfps %d, %d captures in %s%s%s, %d script commands\n",
 		fixedfps, numcaptures, capturedir,

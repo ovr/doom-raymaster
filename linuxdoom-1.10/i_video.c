@@ -18,12 +18,9 @@
 // $Log:$
 //
 // DESCRIPTION:
-//	The game window on SDL3: palette blit, keyboard and mouse.
-//
-//	Each frame the 8-bit screen goes through the palette into a
-//	32-bit texture, which SDL's renderer stretches to the window at 4:3,
-//	the shape of the CRT the 320x200 picture was drawn for. With
-//	-renderer rt the Vulkan renderer (rt/, rt_api.h) presents instead.
+//	The game window on SDL3, keyboard and mouse. The rt renderer (rt/,
+//	rt_api.h) draws the 3D view and presents each frame: the 8-bit screen
+//	through the palette over it. -nodraw makes no window at all.
 //
 //-----------------------------------------------------------------------------
 
@@ -50,7 +47,7 @@
 #include "rt_api.h"
 #include "rt_game.h"
 #else
-// Without the Vulkan renderer win_rt stays false and these are never reached.
+// Without the renderer only -nodraw runs: win_rt stays false and these are never reached.
 #define RT_Resize(w, h)
 #define RT_PresentScreen(screen, palette)
 #define RT_TestResult() 0
@@ -68,16 +65,11 @@
 extern int	usemouse;
 
 static SDL_Window*	win_window;
-static SDL_Renderer*	win_renderer;	// the software presenter; NULL while rt presents
-static SDL_Texture*	win_texture;
 static uint32_t		win_palette[256];
-static uint32_t		win_pixels[SCREENWIDTH*SCREENHEIGHT];
 
-static boolean		win_ready;	// a frame may be presented: the presenter is chosen
-static uint64_t		win_novsync;	// sw: ns between presents not to wait for, 0 to present all
-static boolean		win_rt;		// Vulkan presents, not SDL's renderer
-static boolean		win_trace;	// rt draws the 3D view, else the software one is presented
-static boolean		win_melting;	// rt: the GPU melts, screens[0] holds only the menu
+static boolean		win_ready;	// a frame may be presented: the renderer runs
+static boolean		win_rt;		// the renderer runs and presents
+static boolean		win_melting;	// the GPU melts, screens[0] holds only the menu
 static boolean		win_active;
 static boolean		win_quit;
 
@@ -360,57 +352,6 @@ static void I_ToggleFullscreen (void)
 }
 
 
-// Stretches the last frame to the window at 4:3, black bars around it.
-static void I_Blit (void)
-{
-    SDL_FRect	dst;
-    int		cw, ch;
-    int		w, h;
-
-    static uint64_t	last;
-    uint64_t		now;
-
-    if (!win_renderer || !SDL_GetCurrentRenderOutputSize (win_renderer, &cw, &ch)
-	|| cw <= 0 || ch <= 0)
-	return;
-    // A window's present waits for the display's refresh on macOS: without vsync, frames that
-    // come sooner are not shown.
-    now = SDL_GetTicksNS ();
-    if (win_novsync && now - last < win_novsync)
-	return;
-    last = now;
-
-    if (cw * 3 > ch * 4)
-    {
-	h = ch;
-	w = ch * 4 / 3;
-    }
-    else
-    {
-	w = cw;
-	h = cw * 3 / 4;
-    }
-    dst.x = (float) ((cw - w) / 2);
-    dst.y = (float) ((ch - h) / 2);
-    dst.w = (float) w;
-    dst.h = (float) h;
-
-    SDL_UpdateTexture (win_texture, NULL, win_pixels, SCREENWIDTH * sizeof(win_pixels[0]));
-    SDL_SetRenderDrawColor (win_renderer, 0, 0, 0, 255);
-    SDL_RenderClear (win_renderer);
-    SDL_RenderTexture (win_renderer, win_texture, NULL, &dst);
-    SDL_RenderPresent (win_renderer);
-}
-
-static void I_Present (void)
-{
-    if (win_rt)
-	RT_PresentScreen (screens[0], win_palette);
-    else
-	I_Blit ();
-}
-
-
 #ifdef __EMSCRIPTEN__
 // The page's ResizeObserver (boot.js): the canvas' box in device pixels, which SDL's size of
 // whole CSS pixels times the ratio misses by one. Called between frames, from JavaScript.
@@ -457,13 +398,12 @@ static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
 	}
 	break;
       case SDL_EVENT_WINDOW_EXPOSED:
-#ifdef __EMSCRIPTEN__
 	// A page's events come from JavaScript, where rt's waits can't suspend the wasm; the
 	// canvas keeps its picture anyway.
+#ifndef __EMSCRIPTEN__
 	if (win_rt)
-	    break;
+	    RT_PresentScreen (screens[0], win_palette);
 #endif
-	I_Present ();
 	break;
       default:
 	break;
@@ -486,12 +426,6 @@ void I_ShutdownGraphics(void)
 	RT_Shutdown ();
 	win_rt = false;
     }
-    if (win_texture)
-	SDL_DestroyTexture (win_texture);
-    if (win_renderer)
-	SDL_DestroyRenderer (win_renderer);
-    win_texture = NULL;
-    win_renderer = NULL;
     SDL_DestroyWindow (win_window);
     win_window = NULL;
 }
@@ -610,7 +544,6 @@ void I_FinishUpdate (void)
     static int	lasttic;
     int		tics;
     int		i;
-    byte*	screen;
 
     // draws little dots on the bottom of the screen
     if (devparm)
@@ -630,33 +563,23 @@ void I_FinishUpdate (void)
 
     }
 
-    if (!win_window)
+    if (!win_rt)
 	return;
 
-    if (win_rt)
+    RT_SetScreenMask (d_view3d || win_melting ? screenmask : NULL);
+    RT_PresentScreen (screens[0], win_palette);
+    // A GPU crash or hang, or -rtfault check: the replay beside the report, then quit.
+    if (RT_CrashReport ())
     {
-	RT_SetScreenMask (win_trace && (d_view3d || win_melting) ? screenmask : NULL);
-	RT_PresentScreen (screens[0], win_palette);
-	// A GPU crash or hang, or -rtfault check: the replay beside the report, then quit.
-	if (RT_CrashReport ())
-	{
-	    D_ReplayCrash (RT_CrashReport ());
-	    I_Error ("the renderer stopped: the GPU crashed or hung, or a shader check failed.\n"
-		     "Report: %s", RT_CrashReport ());
-	}
-	// -rtnrdtest ends the program once it has its numbers.
-	if (RT_TestResult () > 0)
-	    I_Quit ();
-	if (RT_TestResult () < 0)
-	    I_Error ("I_FinishUpdate: the renderer's test failed");
-	return;
+	D_ReplayCrash (RT_CrashReport ());
+	I_Error ("the renderer stopped: the GPU crashed or hung, or a shader check failed.\n"
+		 "Report: %s", RT_CrashReport ());
     }
-
-    screen = V_ComposedScreen ();
-    for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
-	win_pixels[i] = win_palette[screen[i]];
-
-    I_Blit ();
+    // -rtnrdtest ends the program once it has its numbers.
+    if (RT_TestResult () > 0)
+	I_Quit ();
+    if (RT_TestResult () < 0)
+	I_Error ("I_FinishUpdate: the renderer's test failed");
 }
 
 
@@ -665,13 +588,13 @@ void I_FinishUpdate (void)
 //
 void I_ReadScreen (byte* scr)
 {
-    memcpy (scr, V_ComposedScreen (), SCREENWIDTH*SCREENHEIGHT);
+    memcpy (scr, screens[0], SCREENWIDTH*SCREENHEIGHT);
 }
 
 
 void I_WipeScreen (boolean end)
 {
-    if (!win_trace)
+    if (!win_rt)
 	return;
     if (!end)
     {
@@ -685,7 +608,7 @@ void I_WipeScreen (boolean end)
 
 void I_MeltFrame (const int* columns)
 {
-    if (!win_trace)
+    if (!win_rt)
 	return;
     win_melting = columns != NULL;
     // Only what is drawn over the melt from here on (the menu) covers it.
@@ -695,42 +618,26 @@ void I_MeltFrame (const int* columns)
 }
 
 
+// The frame as the GPU composed it, at the render size.
 int I_CaptureFrame (const char* path)
 {
-    static byte	rgb[SCREENWIDTH*SCREENHEIGHT*3];
-    uint32_t	color;
-    byte*	screen;
-    int		i;
+    int		w = 0, h = 0, ok, i;
+    byte*	frame;
 
-    // With rt the frame as the GPU composed it, at the render size.
-    if (win_rt)
-    {
-	int	w = 0, h = 0, ok;
-	byte*	frame;
-
-	RT_ReadFrame (NULL, 0, &w, &h);
-	if (w <= 0 || h <= 0)
-	    return 0;
-	frame = malloc ((size_t) w * h * 4);
-	if (!frame)
-	    return 0;
-	ok = RT_ReadFrame (frame, w * h * 4, &w, &h) > 0;
-	for (i=0 ; ok && i<w*h ; i++)
-	    memmove (frame + i*3, frame + i*4, 3);	// RGBA to RGB in place, front to back
-	ok = ok && I_WritePNG (path, w, h, frame);
-	free (frame);
-	return ok;
-    }
-
-    screen = V_ComposedScreen ();
-    for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
-    {
-	color = win_palette[screen[i]];
-	rgb[i*3+0] = (byte) (color >> 16);
-	rgb[i*3+1] = (byte) (color >> 8);
-	rgb[i*3+2] = (byte) color;
-    }
-    return I_WritePNG (path, SCREENWIDTH, SCREENHEIGHT, rgb);
+    if (!win_rt)
+	return 0;
+    RT_ReadFrame (NULL, 0, &w, &h);
+    if (w <= 0 || h <= 0)
+	return 0;
+    frame = malloc ((size_t) w * h * 4);
+    if (!frame)
+	return 0;
+    ok = RT_ReadFrame (frame, w * h * 4, &w, &h) > 0;
+    for (i=0 ; ok && i<w*h ; i++)
+	memmove (frame + i*3, frame + i*4, 3);	// RGBA to RGB in place, front to back
+    ok = ok && I_WritePNG (path, w, h, frame);
+    free (frame);
+    return ok;
 }
 
 
@@ -872,6 +779,8 @@ void I_SetWindow (boolean fullscreen, int width, int height)
 {
     float	density;
 
+    if (!win_window)
+	return;
     if (fullscreen != I_Fullscreen ())
 	I_ToggleFullscreen ();
     if (fullscreen)
@@ -886,7 +795,7 @@ void I_SetWindow (boolean fullscreen, int width, int height)
 
 
 // The window, centred, its client the largest whole multiple of 320x240 that takes at most 3/4
-// of the display. backend: RT_LoadBackend's, for rt's surface or layer; 0 for SDL's renderer.
+// of the display. backend: RT_LoadBackend's, for rt's surface or layer.
 static void I_CreateWindow (int backend)
 {
     SDL_Rect		work;
@@ -911,12 +820,6 @@ static void I_CreateWindow (int backend)
     else if (backend == 2)
 	flags |= SDL_WINDOW_METAL;
     // WebGPU (3) makes its surface from the plain window, or the page's canvas.
-#ifdef __EMSCRIPTEN__
-    // SDL's renderer is WebGL on a page (node has the dummy driver). Asked for later, SDL makes
-    // the window again, and the canvas, which it can't destroy, is left with no size.
-    if (!backend && !strcmp (SDL_GetCurrentVideoDriver (), "emscripten"))
-	flags |= SDL_WINDOW_OPENGL;
-#endif
     win_window = SDL_CreateWindow ("DOOM", 320 * scale, 240 * scale, flags);
     if (!win_window)
 	I_Error ("I_InitGraphics: SDL_CreateWindow failed (%s)", SDL_GetError ());
@@ -932,55 +835,19 @@ static void I_CreateWindow (int backend)
 }
 
 
-// The software presenter: SDL's renderer and a 320x200 texture, stretched nearest.
-static void I_CreateRenderer (void)
-{
-    const SDL_DisplayMode	*mode;
-
-    // A timedemo measures the game, not the display's refresh rate; -fixedfps runs as fast.
-    if (M_CheckParm ("-novsync") || M_CheckParm ("-timedemo") || M_CheckParm ("-fixedfps"))
-    {
-	mode = SDL_GetCurrentDisplayMode (SDL_GetDisplayForWindow (win_window));
-	win_novsync = 1000000000 / (mode && mode->refresh_rate > 0 ? mode->refresh_rate : 60);
-    }
-    win_renderer = SDL_CreateRenderer (win_window, NULL);
-    if (!win_renderer)
-	I_Error ("I_InitGraphics: SDL_CreateRenderer failed (%s)", SDL_GetError ());
-    win_texture = SDL_CreateTexture (win_renderer, SDL_PIXELFORMAT_XRGB8888,
-				     SDL_TEXTUREACCESS_STREAMING, SCREENWIDTH, SCREENHEIGHT);
-    if (!win_texture)
-	I_Error ("I_InitGraphics: SDL_CreateTexture failed (%s)", SDL_GetError ());
-    SDL_SetTextureScaleMode (win_texture, SDL_SCALEMODE_NEAREST);
-    printf ("I_InitGraphics: SDL renderer %s\n", SDL_GetRendererName (win_renderer));
-}
-
-
-// -renderer sw (the default) blits with SDL's renderer; rt presents with Vulkan, or falls back to
-// SDL's renderer. swsplit blits too, the 3D view drawn into a screen of its own and composed.
+// rt draws and presents, or the game stops with the reason.
 static void I_InitRenderer (void)
 {
-    char	*name;
     int		p;
 #ifdef DOOM_RT
     int		flags = 0;
     int		backend;
 #endif
 
+    // An old command line's software renderer: say so rather than draw another.
     p = M_CheckParm ("-renderer");
-    name = (p && p < myargc-1) ? myargv[p+1] : "sw";
-    if (!strcmp (name, "swsplit"))
-    {
-	d_splitview = true;
-	viewscreen = I_AllocLow (SCREENWIDTH*SCREENHEIGHT);
-    }
-    else if (strcmp (name, "sw") && strcmp (name, "rt"))
-	I_Error ("I_InitGraphics: unknown renderer %s (sw, swsplit or rt)", name);
-    if (strcmp (name, "rt"))
-    {
-	I_CreateWindow (0);
-	I_CreateRenderer ();
-	return;
-    }
+    if (p && (p == myargc-1 || strcmp (myargv[p+1], "rt")))
+	I_Error ("I_InitGraphics: -renderer: only rt draws the game; the software renderer is gone");
 
 #ifdef DOOM_RT
     p = M_CheckParm ("-rtdebug");
@@ -1019,35 +886,19 @@ static void I_InitRenderer (void)
 	flags |= RT_INIT_SOFT;
     RT_SetArgs (myargc, myargv);
     backend = RT_LoadBackend ();
-    if (backend)
-    {
-	I_CreateWindow (backend);
-	I_InitRenderSize ();
-	I_InitPathOptions ();
-	I_InitVoxelOptions ();
-	win_rt = RT_Init (win_window, flags) != 0;
-	win_trace = win_rt;
-	// The GPU draws the 3D view where screenmask leaves it.
-	d_splitview = win_trace;
-	if (win_rt)
-	    return;
-#ifdef __EMSCRIPTEN__
-	// The canvas is WebGPU's from the moment rt asked for its surface: no WebGL after that.
-	I_Error ("I_InitGraphics: the rt renderer failed after it took the canvas; start with "
-		 "-renderer sw");
-#endif
-	// A Vulkan or Metal window may not take SDL's renderer: a plain one instead.
-	SDL_DestroyWindow (win_window);
-    }
-    if (flags & RT_INIT_NRDTEST)
-	I_Error ("I_InitGraphics: -rtnrdtest needs the rt renderer with ray tracing");
-    printf ("I_InitGraphics: no rt renderer, SDL's renderer draws the window\n");
-    I_CreateWindow (0);
+    if (!backend)
+	I_Error ("I_InitGraphics: no GPU API to draw with (Vulkan, Metal or WebGPU); see the lines above");
+    I_CreateWindow (backend);
+    I_InitRenderSize ();
+    I_InitPathOptions ();
+    I_InitVoxelOptions ();
+    win_rt = RT_Init (win_window, flags) != 0;
+    if (!win_rt)
+	I_Error ("I_InitGraphics: the renderer can't start, it needs a GPU that ray traces; "
+		 "see the lines above");
 #else
-    printf ("I_InitGraphics: built without DOOM_RT, SDL's renderer draws the window\n");
-    I_CreateWindow (0);
+    I_Error ("I_InitGraphics: built without DOOM_RT, the game draws nothing: run it with -nodraw");
 #endif
-    I_CreateRenderer ();
 }
 
 
@@ -1058,6 +909,13 @@ void I_InitGraphics(void)
     if (!firsttime)
 	return;
     firsttime = 0;
+
+    // -nodraw: the game and the harness without a window (the state hash, a timedemo).
+    if (nodrawers)
+    {
+	printf ("I_InitGraphics: -nodraw, no window\n");
+	return;
+    }
 
     // Borderless fullscreen in place, not a Space of its own with an animation.
     SDL_SetHint (SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");

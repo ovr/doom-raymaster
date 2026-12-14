@@ -285,7 +285,7 @@ void D_ReplayCrash (const char *report)
 	    if (v->rt)
 		fprintf (f, "%d %d %d rt %dx%d\n", i, v->gametic, v->pitch, v->width, v->height);
 	    else
-		fprintf (f, "%d %d %d sw\n", i, v->gametic, v->pitch);
+		fprintf (f, "%d %d %d none\n", i, v->gametic, v->pitch);	// -nodraw
 	}
 	fclose (f);
     }

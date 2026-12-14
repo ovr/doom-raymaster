@@ -950,10 +950,6 @@ void RTG_Frame (boolean viewdrawn)
 	RTG_Calibrate ();
 }
 
-boolean RTG_SoftwareView (void)
-{
-    return !RTG_Traces ();
-}
 
 #else
 
@@ -975,9 +971,5 @@ void RTG_Frame (boolean viewdrawn)
 {
 }
 
-boolean RTG_SoftwareView (void)
-{
-    return true;
-}
 
 #endif

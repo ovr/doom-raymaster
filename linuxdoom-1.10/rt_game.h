@@ -48,7 +48,5 @@ void RTG_LevelLoaded (void);
 // without a 3D view this frame. Runs -rtcoverage on its first call.
 void RTG_Frame (boolean viewdrawn);
 
-// The software renderer draws the 3D view: without rt.
-boolean RTG_SoftwareView (void);
 
 #endif

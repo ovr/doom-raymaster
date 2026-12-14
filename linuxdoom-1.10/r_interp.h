@@ -34,9 +34,4 @@ fixed_t R_InterpCeiling (sector_t* sector);
 // player's angle turns at frame rate with the mouse (G_FrameViewAngle).
 void R_InterpView (player_t* player, fixed_t* x, fixed_t* y, fixed_t* z, angle_t* angle);
 
-// Around R_RenderPlayerView: every sector's heights at r_frac, then back. The
-// NetUpdate calls inside only build ticcmds, so no game code sees them.
-void R_InterpSectorsBegin (void);
-void R_InterpSectorsEnd (void);
-
 #endif

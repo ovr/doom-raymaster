@@ -45,7 +45,6 @@ rcsid[] = "$Id: v_video.c,v 1.5 1997/02/03 22:45:13 b1 Exp $";
 byte*				screens[5];	
 
 byte				screenmask[SCREENWIDTH*SCREENHEIGHT];
-byte*				viewscreen;
  
 int				dirtybox[4]; 
 
@@ -182,24 +181,7 @@ void V_SplitView (int x, int y, int width, int height)
 
     memset (screenmask, 1, sizeof(screenmask));
     for (mask = screenmask + y*SCREENWIDTH + x ; height > 0 ; height--, mask += SCREENWIDTH)
-    {
 	memset (mask, 0, width);
-	// swsplit: screens[0] under the view must never show; red makes a wrong mask plain.
-	if (viewscreen)
-	    memset (screens[0] + (mask - screenmask), 0xb0, width);
-    }
-}
-
-byte* V_ComposedScreen (void)
-{
-    static byte	composed[SCREENWIDTH*SCREENHEIGHT];
-    int		i;
-
-    if (!viewscreen || !d_view3d)
-	return screens[0];
-    for (i=0 ; i<SCREENWIDTH*SCREENHEIGHT ; i++)
-	composed[i] = screenmask[i] ? screens[0][i] : viewscreen[i];
-    return composed;
 }
 
 

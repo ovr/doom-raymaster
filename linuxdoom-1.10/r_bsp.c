@@ -33,41 +33,30 @@ rcsid[] = "$Id: r_bsp.c,v 1.4 1997/02/03 22:45:12 b1 Exp $";
 #include "i_system.h"
 
 #include "r_main.h"
-#include "r_plane.h"
-#include "r_things.h"
+#include "r_bsp.h"
 
 // State.
 #include "doomstat.h"
 #include "r_state.h"
 
-//#include "r_local.h"
 
+static seg_t*		curline;
+static sector_t*	frontsector;
+static sector_t*	backsector;
 
+// The wall ranges id's view stored: it stored no more past MAXDRAWSEGS, nor marked their lines.
+static int		numdrawsegs;
 
-seg_t*		curline;
-side_t*		sidedef;
-line_t*		linedef;
-sector_t*	frontsector;
-sector_t*	backsector;
-
-drawseg_t	drawsegs[MAXDRAWSEGS];
-drawseg_t*	ds_p;
-
-
-void
-R_StoreWallRange
-( int	start,
-  int	stop );
-
-
-
-
-//
-// R_ClearDrawSegs
-//
-void R_ClearDrawSegs (void)
+static void R_StoreWallRange (int start, int stop)
 {
-    ds_p = drawsegs;
+    if (numdrawsegs == MAXDRAWSEGS)
+	return;
+#ifdef RANGECHECK
+    if (start >=viewwidth || start > stop)
+	I_Error ("Bad R_RenderWallRange: %i to %i", start , stop);
+#endif
+    curline->linedef->flags |= ML_MAPPED;
+    numdrawsegs++;
 }
 
 
@@ -88,8 +77,8 @@ typedef	struct
 #define MAXSEGS		32
 
 // newend is one past the last valid seg
-cliprange_t*	newend;
-cliprange_t	solidsegs[MAXSEGS];
+static cliprange_t*	newend;
+static cliprange_t	solidsegs[MAXSEGS];
 
 
 
@@ -100,7 +89,7 @@ cliprange_t	solidsegs[MAXSEGS];
 //  e.g. single sided LineDefs (middle texture)
 //  that entirely block the view.
 // 
-void
+static void
 R_ClipSolidWallSegment
 ( int			first,
   int			last )
@@ -193,7 +182,7 @@ R_ClipSolidWallSegment
 // Does handle windows,
 //  e.g. LineDefs with upper and lower texture.
 //
-void
+static void
 R_ClipPassWallSegment
 ( int	first,
   int	last )
@@ -242,7 +231,7 @@ R_ClipPassWallSegment
 //
 // R_ClearClipSegs
 //
-void R_ClearClipSegs (void)
+static void R_ClearClipSegs (void)
 {
     solidsegs[0].first = -0x7fffffff;
     solidsegs[0].last = -1;
@@ -256,7 +245,7 @@ void R_ClearClipSegs (void)
 // Clips the given segment
 // and adds any visible pieces to the line list.
 //
-void R_AddLine (seg_t*	line)
+static void R_AddLine (seg_t*	line)
 {
     int			x1;
     int			x2;
@@ -279,8 +268,6 @@ void R_AddLine (seg_t*	line)
     if (span >= ANG180)
 	return;		
 
-    // Global angle needed by segcalc.
-    rw_angle1 = angle1;
     angle1 -= viewangle;
     angle2 -= viewangle;
 	
@@ -362,7 +349,7 @@ void R_AddLine (seg_t*	line)
 // Returns true
 //  if some part of the bbox might be visible.
 //
-int	checkcoord[12][4] =
+static int	checkcoord[12][4] =
 {
     {3,0,2,1},
     {3,0,2,0},
@@ -378,7 +365,7 @@ int	checkcoord[12][4] =
 };
 
 
-boolean R_CheckBBox (fixed_t*	bspcoord)
+static boolean R_CheckBBox (fixed_t*	bspcoord)
 {
     int			boxx;
     int			boxy;
@@ -490,16 +477,14 @@ boolean R_CheckBBox (fixed_t*	bspcoord)
 
 //
 // R_Subsector
-// Determine floor/ceiling planes.
-// Add sprites of things in sector.
 // Draw one or more line segments.
 //
-void R_Subsector (int num)
+static void R_Subsector (int num)
 {
     int			count;
     seg_t*		line;
     subsector_t*	sub;
-	
+
 #ifdef RANGECHECK
     if (num>=numsubsectors)
 	I_Error ("R_Subsector: ss %i with numss = %i",
@@ -507,40 +492,10 @@ void R_Subsector (int num)
 		 numsubsectors);
 #endif
 
-    sscount++;
     sub = &subsectors[num];
     frontsector = sub->sector;
     count = sub->numlines;
     line = &segs[sub->firstline];
-
-    // R_MarkVisibleLines: the lines alone.
-    if (r_markonly)
-    {
-	while (count--)
-	    R_AddLine (line++);
-	return;
-    }
-
-    if (frontsector->floorheight < viewz)
-    {
-	floorplane = R_FindPlane (frontsector->floorheight,
-				  frontsector->floorpic,
-				  frontsector->lightlevel);
-    }
-    else
-	floorplane = NULL;
-    
-    if (frontsector->ceilingheight > viewz 
-	|| frontsector->ceilingpic == skyflatnum)
-    {
-	ceilingplane = R_FindPlane (frontsector->ceilingheight,
-				    frontsector->ceilingpic,
-				    frontsector->lightlevel);
-    }
-    else
-	ceilingplane = NULL;
-		
-    R_AddSprites (frontsector);	
 
     while (count--)
     {
@@ -557,7 +512,7 @@ void R_Subsector (int num)
 // Renders all subsectors below a given node,
 //  traversing subtree recursively.
 // Just call with BSP root.
-void R_RenderBSPNode (int bspnum)
+static void R_RenderBSPNode (int bspnum)
 {
     node_t*	bsp;
     int		side;
@@ -586,3 +541,14 @@ void R_RenderBSPNode (int bspnum)
 }
 
 
+void R_MarkVisibleLines (player_t* player)
+{
+    // The game's view, not interpolated: what id's view saw capped.
+    viewx = player->mo->x;
+    viewy = player->mo->y;
+    viewangle = player->mo->angle + viewangleoffset;
+
+    R_ClearClipSegs ();
+    numdrawsegs = 0;
+    R_RenderBSPNode (numnodes-1);
+}

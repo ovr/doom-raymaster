@@ -22,9 +22,6 @@ boolean		r_interpfrozen;
 // next tic starts from is then stale (P_SetupLevel's 1, a reborn's 0).
 static int	viewsnaptic[MAXPLAYERS];
 
-static fixed_t*	savedheights;
-static int	savedcount;
-static boolean	swapped;
 
 
 static boolean Jumped (fixed_t old, fixed_t cur)
@@ -150,45 +147,4 @@ fixed_t R_InterpFloor (sector_t* sector)
 fixed_t R_InterpCeiling (sector_t* sector)
 {
     return Lerp (sector->oldceilingheight, sector->ceilingheight);
-}
-
-void R_InterpSectorsBegin (void)
-{
-    sector_t*	sector;
-    int		i;
-
-    swapped = false;
-    if (r_frac >= FRACUNIT)
-	return;
-    if (savedcount < numsectors)
-    {
-	savedheights = realloc (savedheights, numsectors * 2 * sizeof(*savedheights));
-	if (!savedheights)
-	    I_Error ("R_InterpSectorsBegin: no memory for %d sectors", numsectors);
-	savedcount = numsectors;
-    }
-
-    for (i = 0, sector = sectors ; i < numsectors ; i++, sector++)
-    {
-	savedheights[i*2] = sector->floorheight;
-	savedheights[i*2+1] = sector->ceilingheight;
-	sector->floorheight = R_InterpFloor (sector);
-	sector->ceilingheight = R_InterpCeiling (sector);
-    }
-    swapped = true;
-}
-
-void R_InterpSectorsEnd (void)
-{
-    sector_t*	sector;
-    int		i;
-
-    if (!swapped)
-	return;
-    for (i = 0, sector = sectors ; i < numsectors ; i++, sector++)
-    {
-	sector->floorheight = savedheights[i*2];
-	sector->ceilingheight = savedheights[i*2+1];
-    }
-    swapped = false;
 }

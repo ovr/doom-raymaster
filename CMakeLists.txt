@@ -24,17 +24,27 @@ if(EMSCRIPTEN)
 endif()
 option(DOOM_WEB_NODE "The web build for node instead of a browser: the host's files, for the test harness" OFF)
 
+# rt draws the game; without it the game runs only with -nodraw (the harness under node).
 option(DOOM_RT "The rt renderer (Vulkan, Metal with DOOM_RT_METAL or WebGPU with DOOM_RT_WGPU)" ${DOOM_RT_DEFAULT})
-# rt on Metal 4: a Mac's Vulkan drivers have no ray queries. OFF keeps the Vulkan presenter there.
+# rt on Metal 4: a Mac's Vulkan drivers have no ray queries, so with OFF rt can't start there.
 option(DOOM_RT_METAL "rt on Metal 4 instead of Vulkan (macOS 26)" ${APPLE})
-# rt on WebGPU: the web build's backend, and on Windows with Dawn for the test harness. It
-# draws the modern view, traced in software.
-option(DOOM_RT_WGPU "rt on WebGPU instead of Vulkan (Dawn natively, the browser's on the web)" OFF)
+# rt on WebGPU, traced in software: the page's backend, and on Windows with Dawn for the harness.
+set(DOOM_RT_WGPU_DEFAULT OFF)
+if(EMSCRIPTEN AND NOT DOOM_WEB_NODE)
+	set(DOOM_RT_WGPU_DEFAULT ON)
+endif()
+option(DOOM_RT_WGPU "rt on WebGPU instead of Vulkan (Dawn natively, the browser's on the web)" ${DOOM_RT_WGPU_DEFAULT})
 if(DOOM_RT_WGPU)
 	set(DOOM_RT ON)
 	set(DOOM_RT_METAL OFF)
 elseif(EMSCRIPTEN)
 	set(DOOM_RT OFF)
+	if(NOT DOOM_WEB_NODE)
+		message(FATAL_ERROR "The page draws with WebGPU alone: DOOM_RT_WGPU must be ON")
+	endif()
+endif()
+if(NOT DOOM_RT)
+	message(STATUS "Without DOOM_RT the game draws nothing and runs only with -nodraw")
 endif()
 option(DOOM_SYSTEM_SDL "An installed SDL3 (find_package) instead of third_party/SDL" OFF)
 
@@ -104,8 +114,6 @@ add_executable(doom
 	${GAME_DIR}/r_data.c
 	${GAME_DIR}/r_draw.c
 	${GAME_DIR}/r_main.c
-	${GAME_DIR}/r_plane.c
-	${GAME_DIR}/r_segs.c
 	${GAME_DIR}/r_sky.c
 	${GAME_DIR}/r_things.c
 	${GAME_DIR}/r_interp.c

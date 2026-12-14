@@ -55,17 +55,11 @@ extern	int	usegamma;
 // The V_ drawers set it for every pixel they write to screen 0; V_SplitView resets it.
 extern	byte	screenmask[SCREENWIDTH*SCREENHEIGHT];
 
-// -renderer swsplit: the screen the software 3D view draws into; NULL otherwise.
-extern	byte*	viewscreen;
-
 void V_MaskRect (int x, int y, int width, int height);
 void V_MaskSpan (int ofs, int count);
 
-// Before the 3D view of a split mode: the mask is 0 over the view window, 1 elsewhere.
+// Before the 3D view: the mask is 0 over the view window, 1 elsewhere.
 void V_SplitView (int x, int y, int width, int height);
-
-// The frame as presented: screens[0], with viewscreen where d_view3d and the mask allow.
-byte* V_ComposedScreen (void);
 
 
 
