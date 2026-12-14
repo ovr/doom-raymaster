@@ -345,9 +345,13 @@ bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what)
 			Lost(Format("WebGPU could not wait for %s", what).c_str());
 			return false;
 		}
-		// A compiler's time is not the GPU's: a browser's takes seconds over a traced shader.
+		// A compiler's time is not the GPU's: a browser's takes seconds over a traced shader, FXC
+		// minutes, while the window must still answer.
 		if (slot == kWaitCompile)
+		{
+			PumpWindow();
 			continue;
+		}
 		const double waited = Seconds(start);
 		if (!hung && waited >= kHangSeconds)
 		{

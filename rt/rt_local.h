@@ -358,6 +358,9 @@ VkExtent2D TargetExtent();
 TargetStatus RecreateTarget();
 // Waits for the slot's last submit; false when the device is gone or hung.
 bool WaitSlot(uint32_t slot, const char *what);
+// Natively, in a wait of minutes (FXC making a pipeline): the window's messages, or Windows
+// takes the window for hung and may close it. Not on a page, whose waits yield to the browser.
+void PumpWindow();
 // The next target image to present into, signalled to the slot's submit.
 TargetStatus AcquireTarget(uint32_t slot);
 Cmd BeginCommands(uint32_t slot);

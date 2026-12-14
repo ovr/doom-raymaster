@@ -143,6 +143,10 @@ void RT_Resize (int width, int height);
 // RT_SetFrame, the traced view shows where RT_SetScreenMask's mask is 0.
 void RT_PresentScreen (const uint8_t *screen, const uint32_t *palette);
 
+// The same from SDL's event watch, when the window was exposed: skipped while a long wait of
+// the renderer's pumps the window's messages, as the frame it waits in is not done.
+void RT_Expose (const uint8_t *screen, const uint32_t *palette);
+
 // The last presented image with its black bars, RGBA8 top-down. Sets *width and *height and
 // returns the bytes written: 0 without a frame or when maxbytes is short (rgba may be NULL).
 int RT_ReadLastFrame (void *rgba, int maxbytes, int *width, int *height);

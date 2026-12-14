@@ -27,6 +27,7 @@
 #include "palette_cs.h"
 
 #include <stb_image_write.h>
+#include <SDL3/SDL_events.h>
 
 #include <algorithm>
 #include <chrono>
@@ -84,6 +85,8 @@ struct State
 
 	bool nrdTest = false;
 	bool testFailed = false;
+	bool pumping = false;	// PumpWindow is in SDL's event dispatch
+	bool exposing = false;	// RT_Expose is: SDL is dispatching, a pump would nest in it
 };
 
 State s;
@@ -602,6 +605,26 @@ void RT_PresentScreen(const uint8_t *screen, const uint32_t *palette)
 	s.lastScreen = screen;
 	s.lastPalette = palette;
 	RunFrame(screen, palette, false);
+}
+
+void RT_Expose(const uint8_t *screen, const uint32_t *palette)
+{
+	if (s.pumping)
+		return;
+	s.exposing = true;
+	RT_PresentScreen(screen, palette);
+	s.exposing = false;
+}
+
+void rt::PumpWindow()
+{
+#ifndef __EMSCRIPTEN__
+	if (s.pumping || s.exposing)
+		return;
+	s.pumping = true;
+	SDL_PumpEvents();
+	s.pumping = false;
+#endif
 }
 
 void RT_WipeStart(void)

@@ -50,6 +50,7 @@
 // Without the renderer only -nodraw runs: win_rt stays false and these are never reached.
 #define RT_Resize(w, h)
 #define RT_PresentScreen(screen, palette)
+#define RT_Expose(screen, palette)
 #define RT_TestResult() 0
 #define RT_ReadFrame(rgba, maxbytes, w, h) 0
 #define RT_SetScreenMask(mask)
@@ -402,7 +403,7 @@ static bool SDLCALL I_EventWatch (void* unused, SDL_Event* ev)
 	// canvas keeps its picture anyway.
 #ifndef __EMSCRIPTEN__
 	if (win_rt)
-	    RT_PresentScreen (screens[0], win_palette);
+	    RT_Expose (screens[0], win_palette);
 #endif
 	break;
       default:
