@@ -154,12 +154,11 @@ static void RTG_ExportPSprite (player_t* player, pspdef_t* psp, rt_psprite_t* ou
 {
     spriteframe_t*	sprframe;
     fixed_t		tx, sx, sy, cxfrac, scale, iscale;
-    int			lump, x1, x2, lightnum, width, shift;
+    int			lump, x1, x2, lightnum, width;
     boolean		flip;
 
-    // R_ExecuteSetViewSize's values, at high detail in the modern view: low detail means nothing there.
-    shift = RTG_ModernView () ? 0 : detailshift;
-    width = scaledviewwidth >> shift;
+    // R_ExecuteSetViewSize's values at high detail: low detail means nothing to the GPU's view.
+    width = scaledviewwidth;
     cxfrac = (width / 2) << FRACBITS;
     scale = FRACUNIT * width / SCREENWIDTH;
     iscale = FRACUNIT * SCREENWIDTH / width;
@@ -189,7 +188,7 @@ static void RTG_ExportPSprite (player_t* player, pspdef_t* psp, rt_psprite_t* ou
     out->x1 = x1;
     out->x2 = x2 >= width ? width - 1 : x2;
     out->texturemid = (RTG_BASEYCENTER << FRACBITS) + FRACUNIT/2 - (sy - spritetopoffset[lump]);
-    out->scale = scale << shift;
+    out->scale = scale;
     out->xiscale = flip ? -iscale : iscale;
     out->startfrac = flip ? spritewidth[lump] - 1 : 0;
 

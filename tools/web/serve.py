@@ -6,10 +6,12 @@
     python tools/web/serve.py build/web [--port 8642] [--iwad-dir DIR] [--captures DIR] [--cache VALUE]
 
 --iwad-dir serves DIR's files under /iwad/ (index.html?iwad=/iwad/DOOM.WAD: a test without the
-file picker; the IWADs are not ours to put on a public server). --captures takes POST
-/capture/<name> bodies into DIR, for frames a test page reads back. Responses say Cache-Control:
-no-store, so an edit shows at the next reload; --cache no-cache sends what a host should (the
-browser asks again each time and keeps the file, and its compiled code, while it is unchanged).
+file picker; the IWADs are not ours to put on a public server); given again, the first DIR that has
+the file serves it (a PWAD, a script for ?put=). --captures takes POST /capture/<name> bodies into
+DIR (/capture/<folder>/<name> into DIR/<folder>), for frames a test page reads back. Responses say
+Cache-Control: no-store, so an edit shows at the next reload; --cache no-cache sends what a host
+should (the browser asks again each time and keeps the file, and its compiled code, while it is
+unchanged).
 """
 import argparse
 import http.server
@@ -28,15 +30,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def translate_path(self, path):
         if self.server.iwads and path.startswith("/iwad/"):
-            return os.path.join(self.server.iwads, os.path.basename(path.split("?")[0]))
+            name = os.path.basename(path.split("?")[0])
+            found = [os.path.join(d, name) for d in self.server.iwads if os.path.isfile(os.path.join(d, name))]
+            return found[0] if found else os.path.join(self.server.iwads[0], name)
         return super().translate_path(path)
 
     def do_POST(self):
-        name = os.path.basename(self.path)
-        if not self.server.captures or not self.path.startswith("/capture/") or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        parts = self.path.split("/")[2:] if self.path.startswith("/capture/") else []
+        safe = all(re.fullmatch(r"[A-Za-z0-9._-]+", p) and p not in (".", "..") for p in parts)
+        if not self.server.captures or not 1 <= len(parts) <= 2 or not safe:
             return self.send_error(404)
-        os.makedirs(self.server.captures, exist_ok=True)
-        with open(os.path.join(self.server.captures, name), "wb") as f:
+        folder = os.path.join(self.server.captures, *parts[:-1])
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, parts[-1]), "wb") as f:
             f.write(self.rfile.read(int(self.headers.get("Content-Length", 0))))
         self.send_response(204)
         self.end_headers()
@@ -50,7 +56,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("root")
     parser.add_argument("--port", type=int, default=8642)
-    parser.add_argument("--iwad-dir")
+    parser.add_argument("--iwad-dir", action="append")
     parser.add_argument("--captures")
     parser.add_argument("--cache", default="no-store", help="the Cache-Control of every response")
     parser.add_argument("--verbose", action="store_true")

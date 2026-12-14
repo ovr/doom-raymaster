@@ -384,30 +384,29 @@ bool CreateDevice(VkSurfaceKHR surface)
 	std::vector<VkPhysicalDevice> gpus(n);
 	vkEnumeratePhysicalDevices(ctx.instance, &n, gpus.data());
 
-	// A GPU that traces first, then a discrete one.
-	std::string rejected, noTracing;
+	// A GPU that traces, a discrete one first.
+	std::string rejected;
 	int best = -1;
 	for (VkPhysicalDevice gpu : gpus)
 	{
 		VkPhysicalDeviceProperties properties;
 		vkGetPhysicalDeviceProperties(gpu, &properties);
 		uint32_t family = 0;
-		const std::string why = Unsuitable(gpu, surface, family);
+		std::string why = Unsuitable(gpu, surface, family);
+		if (why.empty())
+			why = NoRayTracing(gpu);
 		if (!why.empty())
 		{
 			rejected += std::string("; ") + properties.deviceName + ": " + why;
 			continue;
 		}
-		const std::string whyNot = NoRayTracing(gpu);
-		const int score = (whyNot.empty() ? 4 : 0) + (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
-			: properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1 : 0);
+		const int score = properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 2
+			: properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 1 : 0;
 		if (score > best)
 		{
 			best = score;
 			ctx.physical = gpu;
 			ctx.queueFamily = family;
-			ctx.rayTracing = whyNot.empty();
-			noTracing = std::string(properties.deviceName) + ": " + whyNot;
 		}
 	}
 	if (!ctx.physical)
@@ -415,9 +414,6 @@ bool CreateDevice(VkSurfaceKHR surface)
 		printf("RT_Init: no GPU can run the renderer%s\n", rejected.c_str());
 		return false;
 	}
-	if (!ctx.rayTracing)
-		printf("RT_Init: no ray tracing (%s): Vulkan presents the screen, the software renderer draws the 3D view\n",
-			noTracing.c_str());
 
 	ctx.driver = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
 	VkPhysicalDeviceProperties2 properties = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &ctx.driver };
@@ -427,9 +423,8 @@ bool CreateDevice(VkSurfaceKHR surface)
 	Features enabled;
 	for (const auto &feature : kFeatures)
 		feature.get(enabled) = VK_TRUE;
-	if (ctx.rayTracing)
-		for (const auto &feature : kRayTracingFeatures)
-			feature.get(enabled) = VK_TRUE;
+	for (const auto &feature : kRayTracingFeatures)
+		feature.get(enabled) = VK_TRUE;
 
 	vkEnumerateDeviceExtensionProperties(ctx.physical, nullptr, &n, nullptr);
 	std::vector<VkExtensionProperties> have(n);
@@ -459,13 +454,9 @@ bool CreateDevice(VkSurfaceKHR surface)
 		enabled.core.features.robustBufferAccess = VK_TRUE;
 	else if (ctx.options.robust)
 		printf("RT_Init: -rtrobust: the GPU has no robustness2\n");
-	if (ctx.rayTracing)
-		enabled.rq.pNext = optional.chain;
-	else
-		enabled.v13.pNext = optional.chain;
+	enabled.rq.pNext = optional.chain;
 	std::vector<const char *> extensions(std::begin(kDeviceExtensions), std::end(kDeviceExtensions));
-	if (ctx.rayTracing)
-		extensions.insert(extensions.end(), std::begin(kRayTracingExtensions), std::end(kRayTracingExtensions));
+	extensions.insert(extensions.end(), std::begin(kRayTracingExtensions), std::end(kRayTracingExtensions));
 	extensions.insert(extensions.end(), optional.extensions.begin(), optional.extensions.end());
 	// A driver over another API says what it lacks this way; the spec has it enabled when offered.
 	if (HasExtension(have, "VK_KHR_portability_subset"))
@@ -545,23 +536,14 @@ bool CreateBindless()
 	const VkDescriptorBindingFlags tlas = SoftTrace() ? VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT : 0;
 	const VkDescriptorBindingFlags flags[] = {
 		0, updatable, tlas, updatable | VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT };
-	// Without ray tracing there is no TLAS binding: the variable count stays the last binding.
-	std::vector<VkDescriptorSetLayoutBinding> used;
-	std::vector<VkDescriptorBindingFlags> usedFlags;
-	for (size_t i = 0; i < std::size(bindings); i++)
-		if (ctx.rayTracing || bindings[i].binding != RT_BINDING_TLAS)
-		{
-			used.push_back(bindings[i]);
-			usedFlags.push_back(flags[i]);
-		}
 	VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlags = {
 		VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
-	bindingFlags.bindingCount = (uint32_t)usedFlags.size();
-	bindingFlags.pBindingFlags = usedFlags.data();
+	bindingFlags.bindingCount = (uint32_t)std::size(flags);
+	bindingFlags.pBindingFlags = flags;
 	VkDescriptorSetLayoutCreateInfo li = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, &bindingFlags };
 	li.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-	li.bindingCount = (uint32_t)used.size();
-	li.pBindings = used.data();
+	li.bindingCount = (uint32_t)std::size(bindings);
+	li.pBindings = bindings;
 	if (!Check(vkCreateDescriptorSetLayout(ctx.device, &li, nullptr, &ctx.setLayout), "vkCreateDescriptorSetLayout"))
 		return false;
 
@@ -574,12 +556,8 @@ bool CreateBindless()
 	VkDescriptorPoolCreateInfo pi = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
 	pi.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
 	pi.maxSets = 1;
-	std::vector<VkDescriptorPoolSize> usedSizes;
-	for (const VkDescriptorPoolSize &size : sizes)
-		if (ctx.rayTracing || size.type != VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR)
-			usedSizes.push_back(size);
-	pi.poolSizeCount = (uint32_t)usedSizes.size();
-	pi.pPoolSizes = usedSizes.data();
+	pi.poolSizeCount = (uint32_t)std::size(sizes);
+	pi.pPoolSizes = sizes;
 	if (!Check(vkCreateDescriptorPool(ctx.device, &pi, nullptr, &ctx.descriptorPool), "vkCreateDescriptorPool"))
 		return false;
 

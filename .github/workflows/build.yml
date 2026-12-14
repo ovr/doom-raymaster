@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 # Builds on Windows and macOS (DOOM_RT on, NRD off: its licence and build time; rt on Metal on
-# macOS) and for the web (WebAssembly, run by node), plays Freedoom's demo1 under the harness with
-# sw and swsplit, and checks that all three give the same game state every tic and the same
-# frames. On macOS rt plays it too. The page's build (WebGPU) is built and kept, not run.
+# macOS) and for the web (WebAssembly, run by node), plays Freedoom's demo1 under the harness
+# without a window (-nodraw) and checks that all three give the same game state every tic. The
+# runners' GPUs can't trace, so rt draws nothing here. The page's build (WebGPU) is kept, not run.
 name: build
 
 on:
@@ -65,28 +65,27 @@ jobs:
       - name: Demo under the harness
         run: |
           mkdir -p run && cd run
-          for r in sw swsplit; do
-            "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -renderer $r -playdemo demo1 \
-              -fixedfps 35 -capture $r -captureat tic:100,tic:500,tic:1000 -captureexit \
-              -statehash $r/statehash.txt -nosound -nomouse -noactivate > $r.log 2>&1 \
-              || { cat $r.log; exit 1; }
-            tail -n 3 $r.log
-          done
-          cmp sw/statehash.txt swsplit/statehash.txt
-          for f in sw/*.png; do cmp "$f" "swsplit/$(basename "$f")"; done
+          "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -nodraw -playdemo demo1 -fixedfps 35 \
+            -statehash statehash.txt -nosound -nomouse -noactivate > nodraw.log 2>&1 || { cat nodraw.log; exit 1; }
+          tail -n 3 nodraw.log
+          test -s statehash.txt
 
-      # The runner's GPU may lack Metal 4 or ray tracing: rt then presents what sw draws, the same frames.
+      # No Metal 4 on the runner (a paravirtual GPU): rt must stop with the reason, not draw.
       - name: rt on Metal
         if: runner.os == 'macOS'
         run: |
           cd run
-          "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -renderer rt -rtsize 640x480 -playdemo demo1 \
-            -fixedfps 35 -capture rt -captureat tic:100,tic:500,tic:1000 -captureexit -statehash rt/statehash.txt \
-            -rtcheck -nosound -nomouse -noactivate > rt.log 2>&1 || { cat rt.log; exit 1; }
-          grep -E "^RT" rt.log || true
-          cmp sw/statehash.txt rt/statehash.txt
-          if ! grep -q "path-traced view" rt.log; then
-            for f in sw/*.png; do cmp "$f" "rt/$(basename "$f")"; done
+          if "../${{ matrix.exe }}" -iwad ../freedoom-0.13.0/freedoom1.wad -rtsize 640x480 -playdemo demo1 -fixedfps 35 \
+              -capture rt -captureat tic:100,tic:500,tic:1000 -captureexit -statehash rt.txt -rtcheck \
+              -nosound -nomouse -noactivate > rt.log 2>&1; then
+            grep -E "^RT" rt.log || true
+            # -captureexit ends this run at tic 1000, the -nodraw run plays the whole demo.
+            test -s rt.txt
+            head -n "$(wc -l < rt.txt)" statehash.txt | cmp - rt.txt
+          elif grep -qE "no GPU API|can't start" rt.log; then
+            grep -E "^RT|I_InitGraphics" rt.log
+          else
+            cat rt.log; exit 1
           fi
 
       - uses: actions/upload-artifact@v4
@@ -124,15 +123,11 @@ jobs:
           SDL_AUDIODRIVER: dummy
         run: |
           mkdir -p run && cd run
-          for r in sw swsplit; do
-            "$EMSDK_NODE" --experimental-wasm-jspi ../build/doom.js -iwad ../freedoom-0.13.0/freedoom1.wad -renderer $r -playdemo demo1 \
-              -fixedfps 35 -capture $r -captureat tic:100,tic:500,tic:1000 -captureexit \
-              -statehash $r/statehash.txt -nosound -nomouse -noactivate > $r.log 2>&1 \
-              || { cat $r.log; exit 1; }
-            tail -n 3 $r.log
-          done
-          cmp sw/statehash.txt swsplit/statehash.txt
-          for f in sw/*.png; do cmp "$f" "swsplit/$(basename "$f")"; done
+          "$EMSDK_NODE" --experimental-wasm-jspi ../build/doom.js -iwad ../freedoom-0.13.0/freedoom1.wad -nodraw \
+            -playdemo demo1 -fixedfps 35 -statehash statehash.txt -nosound -nomouse -noactivate > nodraw.log 2>&1 \
+            || { cat nodraw.log; exit 1; }
+          tail -n 3 nodraw.log
+          test -s statehash.txt
 
       - uses: actions/upload-artifact@v4
         with:
@@ -196,12 +191,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-      - name: Windows, macOS and the web give the same tics and frames
+      - name: Windows, macOS and the web give the same tics
         run: |
-          for r in sw swsplit; do
-            for other in macos web; do
-              cmp run-windows/$r/statehash.txt run-$other/$r/statehash.txt
-              for f in run-windows/$r/*.png; do cmp "$f" "run-$other/$r/$(basename "$f")"; done
-            done
-          done
-          wc -l run-windows/sw/statehash.txt
+          cmp run-windows/statehash.txt run-macos/statehash.txt
+          cmp run-windows/statehash.txt run-web/statehash.txt
+          wc -l run-windows/statehash.txt

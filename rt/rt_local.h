@@ -146,9 +146,6 @@ bool DeviceInit(void *window, int flags);
 void DeviceShutdown();
 bool DeviceReady();
 bool DeviceLost();
-// Acceleration structures and ray queries, or the software flavour of both (WebGPU has no
-// other): without them only the 2D presenter runs.
-bool RayTracing();
 // The GPU, its driver and API, and the present mode, for RT_Init's line.
 void DevicePrintInfo(const char *view);
 // The validation layer's messages so far, or -1 without it.
@@ -361,6 +358,9 @@ VkExtent2D TargetExtent();
 TargetStatus RecreateTarget();
 // Waits for the slot's last submit; false when the device is gone or hung.
 bool WaitSlot(uint32_t slot, const char *what);
+// Natively, in a wait of minutes (FXC making a pipeline): the window's messages, or Windows
+// takes the window for hung and may close it. Not on a page, whose waits yield to the browser.
+void PumpWindow();
 // The next target image to present into, signalled to the slot's submit.
 TargetStatus AcquireTarget(uint32_t slot);
 Cmd BeginCommands(uint32_t slot);
@@ -380,8 +380,7 @@ bool WaitIdle(const char *what);
 // An address as a shader's struct holds it: WebGPU's are offsets into the heap, 32 bits.
 inline rt_addr Addr(VkDeviceAddress address) { return (rt_addr)address; }
 
-// A backend that traces in software alone draws the modern view only: the classic view is 64-bit
-// fixed point, which WGSL lacks.
+// A backend that traces in software alone, without ray queries (WebGPU).
 #ifdef RT_WGPU
 constexpr bool kSoftOnly = true;
 #else

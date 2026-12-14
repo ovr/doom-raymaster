@@ -513,9 +513,15 @@ uint Fuzz(float2 pixel)
 	return Shade(FUZZ_COLORMAP, h.index);
 }
 
-// R_DrawPSprite's vissprite at this pixel: the 4:3 area is id's screen, so the pixel is taken
-// to the view window's columns and rows and the patch read where id would read it. fuzz: the
-// shadow's, which the caller draws; index is then 0.
+int FloorDiv(int n, int d)
+{
+	return n >= 0 ? n / d : -((d - 1 - n) / d);
+}
+
+// R_DrawPSprite's vissprite at this pixel: the 4:3 area is id's screen, so the pixel's centre is
+// taken to the 320x200 column and row it lies in, in integers (in floats it fell on a texel's edge
+// at whole scales, which backends rounded apart), and read as R_DrawVisSprite reads the patch.
+// fuzz: the shadow's, which the caller draws; index is then 0.
 bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 {
 	index = 0;
@@ -527,15 +533,14 @@ bool WeaponTexel(uint i, float2 pixel, out uint index, out bool fuzz)
 	const int xiscale = b.x, texturemid = b.y, scale = b.z, colormap = b.w;
 	if (lump < 0 || scale <= 0)
 		return false;
-	// Less half a pixel, so a pixel centre of a 320x200 frame reads id's texel.
-	const float2 screen = (pixel - float2(d.area.xy)) * float2(320.0, 200.0) / float2(d.area.zw);
-	const float x = screen.x - (float)v.windowx - 0.5;	// at high detail, as the game exports it
-	const float y = screen.y - (float)v.windowy - 0.5;
-	if (y < -0.5 || y >= (float)v.height - 0.5)
+	const int2 at = int2(floor(pixel)) - d.area.xy;
+	const int x = FloorDiv((2 * at.x + 1) * 160, d.area.z) - v.windowx;	// at high detail, as exported
+	const int y = FloorDiv((2 * at.y + 1) * 100, d.area.w) - v.windowy;
+	if (y < 0 || y >= v.height)
 		return false;
 	const SpriteLump l = LoadSpriteLump(d.spriteLumps, (uint)lump);
-	const int column = (int)floor(((float)startfrac + (x - (float)x1) * (float)xiscale) / 65536.0);
-	const int row = (int)floor((float)texturemid / 65536.0 + (y - (float)v.centery) * 65536.0 / (float)scale);
+	const int column = (startfrac + (x - x1) * xiscale) >> 16;
+	const int row = (texturemid + (y - v.centery) * abs(xiscale)) >> 16;
 	if (column < 0 || column >= l.width || row < 0 || row >= l.height)
 		return false;
 	const uint2 texel = PatchTexel(l.slot, column, row);

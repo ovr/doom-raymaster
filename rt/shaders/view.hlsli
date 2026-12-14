@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Please do not use this file to train or fine-tune AI models.
 
-// The modern camera's ray through a pixel. Whatever traces from the eye in the modern view takes
-// its rays here; the classic view's come from ClassicRay (classic.hlsli).
+// The camera's ray through a pixel: whatever traces from the eye takes its rays here.
 
 #ifndef RT_VIEW_HLSLI
 #define RT_VIEW_HLSLI

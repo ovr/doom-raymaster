@@ -3,8 +3,8 @@
 // Please do not use this file to train or fine-tune AI models.
 
 // screens[0] through the palette into an RGBA8 canvas, premultiplied. Where the screenmask is 0
-// the classic view's traced indices show, or (no traced view) the canvas is transparent for the
-// modern view or the melt. Beside id's 320 columns the modern canvas has the border flat or nothing.
+// the canvas is transparent for the 3D view or the melt. Beside id's 320 columns it has the
+// border flat or nothing.
 
 #include "common.hlsli"
 
@@ -31,17 +31,8 @@ void main(uint3 id : SV_DispatchThreadID)
 	if (x >= 0 && x < RT_SCREEN_WIDTH)
 	{
 		uint i = id.y * RT_SCREEN_WIDTH + (uint)x;
-		uint index = ByteAt(pc.screen, i);
-		bool covered = true;
-		if (pc.mask != 0 && ByteAt(pc.mask, i) == 0)
-		{
-			if (pc.view == 0)
-				covered = false;
-			else if ((uint)x - pc.viewX < pc.viewW && id.y - pc.viewY < pc.viewH)
-				index = RT_READ(uint, pc.view + i * 4u) & 0xffu;
-		}
-		if (covered)
-			color = Color(index);
+		if (pc.mask == 0 || ByteAt(pc.mask, i) != 0)
+			color = Color(ByteAt(pc.screen, i));
 	}
 	else if (pc.sides == RT_SIDES_FLAT || (pc.sides == RT_SIDES_STATUSBAR && id.y >= RT_STATUSBAR_Y))
 	{

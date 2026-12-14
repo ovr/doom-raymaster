@@ -52,7 +52,7 @@ None of it is on the server, and none may be put there: the IWADs are id's, not 
 
 ## Locally
 
-`python tools/web/serve.py build/web` serves the build at `http://127.0.0.1:8642/` with the headers and `Cache-Control: no-store`, so an edit shows at the next reload; `--cache no-cache` sends what a host should. `--iwad-dir <folder>` adds the folder's WADs under `/iwad/` for tests (`?iwad=/iwad/DOOM.WAD`), and `?args=<command line>` passes options to the game.
+`python tools/web/serve.py build/web` serves the build at `http://127.0.0.1:8642/` with the headers and `Cache-Control: no-store`, so an edit shows at the next reload; `--cache no-cache` sends what a host should. `--iwad-dir <folder>` adds the folder's WADs under `/iwad/` for tests (`?iwad=/iwad/DOOM.WAD`; given again, the first folder that has the file serves it), `?put=<url>,<url>` writes more files beside the IWAD (a PWAD, a `-script`), and `?args=<command line>` passes options to the game. With `--captures <folder>`, `?post=1` posts the `-capture` folder and the log there when the game quits (`?post=<name>`: into a folder of that name).
 
 ## Loading
 
@@ -66,9 +66,9 @@ In the visitor's browser only: the WAD (IndexedDB `doom-iwad`), the config and t
 
 `?test=<name>[,<name>]` stages what a visitor may meet:
 
-- `nogpu`: no `navigator.gpu`; the software renderer plays and the page says why.
-- `noadapter`: WebGPU gives no adapter; the same.
-- `lose`: the WebGPU device is destroyed 10 s into the game; the page offers to play again, also with the software renderer.
+- `nogpu`: no `navigator.gpu`; the page says the game needs WebGPU and does not start.
+- `noadapter`: WebGPU gives no adapter (a GPU or driver the browser blocks); the same.
+- `lose`: the WebGPU device is destroyed 10 s into the game; the page offers to play again.
 - `nowasm`: `doom.wasm` answers 404.
 - `nojspi`, `noidb`: no JSPI, no IndexedDB.
 - `awake`: a hidden tab keeps playing (a tab an automation tool drives may count as hidden).

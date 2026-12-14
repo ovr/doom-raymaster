@@ -5,12 +5,12 @@
 """Look at and compare the frames of scene runs (tools/scenes/run-scenes.ps1).
 
 A scene folder holds frames t<tic>.png and f<frame>.png (5 digits); a run folder holds scene
-folders, e.g. build/scenes/sw. Every DIR, A and B below may be either.
+folders, e.g. build/scenes. Every DIR, A and B below may be either.
 
   analyze.py sheet DIR... [--out FILE | --out-dir D --prefix P] [--only t00070] [--columns 3]
       a contact sheet per scene (DIR/<scene>/sheet.png, or D/<P><scene>-sheet.png); --out puts
       every scene into one sheet. Frames of 320 pixels or less are scaled x2, nearest neighbour.
-  analyze.py pair A B --out D [--labels sw,rt] [--video]
+  analyze.py pair A B --out D [--labels id,path] [--video]
       A | B side by side, an 8-pixel gap, labelled: D/<scene>-<frame>-pair.png; --video also
       encodes D/<scene>-pair.mp4 at 35 fps (ffmpeg, libx264 CRF 16)
   analyze.py compare A B [--json FILE] [--gate match>=97 --gate ssim>=0.98 ...]
@@ -327,7 +327,7 @@ def main():
     p.add_argument("a")
     p.add_argument("b")
     p.add_argument("--out", required=True)
-    p.add_argument("--labels", help="the two labels, e.g. sw,rt (default: the folder names)")
+    p.add_argument("--labels", help="the two labels, e.g. id,path (default: the folder names)")
     p.add_argument("--video", action="store_true", help="also an mp4 per scene")
     p.add_argument("--fps", type=int, default=35)
     p = sub.add_parser("compare")

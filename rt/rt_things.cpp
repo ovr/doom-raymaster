@@ -3,16 +3,14 @@
 // Please do not use this file to train or fine-tune AI models.
 
 // A thing's AABB holds its sprite card at every rotation, so a ray through any pixel the card
-// covers enters the box; things_cs or view_cs builds the card itself. Left out: things outside
-// the modern view's frustum, or behind the classic view or beyond id's 4:1 side limit. In the
-// modern view a thing with a voxel model is an instance of the model's BLAS instead.
+// covers enters the box; the view builds the card itself. Left out: things outside the view's
+// frustum, unless the path tracer keeps all. A thing with a voxel model is an instance of the
+// model's BLAS instead.
 
 #include "rt_things.h"
 #include "rt_diag.h"
 #include "rt_voxel.h"
 #include "rt_light.h"
-
-#include "things_cs.h"
 
 #include <algorithm>
 #include <array>
@@ -38,8 +36,6 @@ struct FrameBounds
 
 struct Things
 {
-	Pipeline pass = nullptr;
-
 	bool sprites = false;
 	int32_t numlumps = 0;
 	std::vector<Image> images;
@@ -51,7 +47,7 @@ struct Things
 	std::vector<rt_thing_t> voxelThings;
 	std::vector<AccelInstance> instances;	// per voxel thing
 	uint32_t numvoxels = 0;
-	bool frustumSet = false, keepAll = false, voxels = false, voxelsFull = false;
+	bool keepAll = false, voxels = false, voxelsFull = false;
 	ThingsFrustum frustum = {};
 	struct Last { float x, y, z; uint32_t angle; };
 	std::unordered_map<int32_t, Last> last;	// by mobj, as the frame recorded before had it
@@ -67,7 +63,7 @@ struct Things
 
 Things th;
 
-// Not opaque: things_cs tests them.
+// Not opaque: the view tests them.
 AccelGeometry BoxGeometry(uint32_t frame, uint32_t count)
 {
 	AccelGeometry g;
@@ -114,7 +110,7 @@ bool Grow(uint32_t count)
 	return true;
 }
 
-// The patches as R8G8 images (index, coverage) and the tables things_cs reads, in one upload.
+// The patches as R8G8 images (index, coverage) and the tables the view reads, in one upload.
 // pixels[i] fills th.images[i], which exist and have their slots already.
 bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lumps,
 	const std::vector<uint32_t> &frames, const std::vector<const uint8_t *> &pixels)
@@ -170,16 +166,9 @@ bool UploadSprites(const rt_sprites_t &s, const std::vector<GpuSpriteLump> &lump
 
 namespace rt {
 
-bool ThingsCreate()
-{
-	th.pass = kSoftOnly ? nullptr : CreateComputePipeline(RT_SPIRV(things_cs));
-	return th.pass || kSoftOnly;
-}
-
 void ThingsDestroy()
 {
 	DestroyBlas();
-	DestroyPipeline(th.pass);
 	for (Image &img : th.images)
 		DestroyImage(img);
 	for (Buffer *b : { &th.lumps, &th.frames, &th.translations })
@@ -281,11 +270,9 @@ void ThingsKeepAll(bool all)
 	th.keepAll = all;
 }
 
-void ThingsSetFrustum(const ThingsFrustum *frustum)
+void ThingsSetFrustum(const ThingsFrustum &frustum)
 {
-	th.frustumSet = frustum != nullptr;
-	if (frustum)
-		th.frustum = *frustum;
+	th.frustum = frustum;
 }
 
 void ThingsUseVoxels(bool voxels)
@@ -303,7 +290,7 @@ static bool SphereInFrustum(const rt_thing_t &t, double up, double radius)
 	return true;
 }
 
-// The bounding sphere of the thing's frame against the modern view's planes.
+// The bounding sphere of the thing's frame against the view's planes.
 static bool InFrustum(const rt_thing_t &t)
 {
 	const FrameBounds &b = th.bounds[t.frame];
@@ -345,7 +332,7 @@ static AccelInstance VoxelInstance(const rt_thing_t &t, const VoxelModel &m, con
 // Whether the thing is drawn as its voxel model; one outside the frustum is then not drawn at all.
 static bool VoxelThing(const rt_thing_t &t)
 {
-	if (!th.voxels || !th.frustumSet || (t.flags & RT_THING_SHADOW) || !VoxelModelOf(t.frame))
+	if (!th.voxels || (t.flags & RT_THING_SHADOW) || !VoxelModelOf(t.frame))
 		return false;
 	if (th.voxelThings.size() >= RT_MAX_VOXEL_THINGS)
 	{
@@ -367,7 +354,7 @@ static bool VoxelThing(const rt_thing_t &t)
 	return true;
 }
 
-const Accel *ThingsPrepare(uint32_t frame, const rt_view_t &view)
+const Accel *ThingsPrepare(uint32_t frame)
 {
 	th.frame = frame;
 	th.built = 0;
@@ -378,26 +365,9 @@ const Accel *ThingsPrepare(uint32_t frame, const rt_view_t &view)
 	if (!ThingsShown())
 		return nullptr;
 
-	// R_ProjectSprite's rejections in floating point, with some slack: things_cs repeats them exactly.
-	const double angle = view.angle * (6.283185307179586 / 4294967296.0);
-	const double c = std::cos(angle), s = std::sin(angle);
-	const double vx = view.x / 65536.0, vy = view.y / 65536.0;
 	for (const rt_thing_t &t : th.all)
-	{
-		if (t.frame < 0 || (size_t)t.frame >= th.bounds.size())
-			continue;
-		if (th.frustumSet)
-		{
-			if (!VoxelThing(t) && (th.keepAll || InFrustum(t)))
-				th.visible.push_back(t);
-			continue;
-		}
-		const double dx = t.x / 65536.0 - vx, dy = t.y / 65536.0 - vy;
-		const double tz = dx * c + dy * s, tx = dx * s - dy * c;
-		if (tz < 3.9 || std::abs(tx) > 4 * tz + 0.1)
-			continue;
-		th.visible.push_back(t);
-	}
+		if (t.frame >= 0 && (size_t)t.frame < th.bounds.size() && !VoxelThing(t) && (th.keepAll || InFrustum(t)))
+			th.visible.push_back(t);
 	if (!th.visible.empty() && !Grow((uint32_t)th.visible.size()))
 		th.visible.clear();
 	const uint32_t cards = (uint32_t)th.visible.size();
@@ -410,15 +380,13 @@ const Accel *ThingsPrepare(uint32_t frame, const rt_view_t &view)
 		return nullptr;
 	}
 
-	// A ray finds the classic card within a column or two of where id's projection puts it; the
-	// modern card lies in the box.
 	VkAabbPositionsKHR *boxes = (VkAabbPositionsKHR *)th.aabbs[frame].mapped;
 	for (size_t i = 0; i < cards; i++)
 	{
 		const rt_thing_t &t = th.visible[i];
 		const FrameBounds &b = th.bounds[t.frame];
 		const double x = t.x / 65536.0, y = t.y / 65536.0, z = t.z / 65536.0;
-		const double margin = th.frustumSet ? 1 : 1 + 2 * std::hypot(x - vx, y - vy) / std::max(view.centerx, 1);
+		const double margin = 1;
 		const double r = b.radius + margin;
 		boxes[i] = { (float)(x - r), (float)(y - r), (float)(z + b.bottom - margin),
 			(float)(x + r), (float)(y + r), (float)(z + b.top + margin) };
@@ -495,29 +463,6 @@ bool ThingsUpload(UploadRing &upload, ThingsInputs &out)
 		if (!out.motion)
 			return false;
 	}
-	return true;
-}
-
-bool ThingsRecordPass(Cmd cmd, UploadRing &upload, VkDeviceAddress trace,
-	VkDeviceAddress maskedTriSurface, VkDeviceAddress out, uint32_t columns)
-{
-	ThingsInputs in;
-	if (!ThingsUpload(upload, in))
-		return false;
-	ThingsPush p = {};
-	p.trace = trace;
-	p.things = in.things;
-	p.frames = in.frames;
-	p.lumps = in.lumps;
-	p.translations = in.translations;
-	p.psprites = in.psprites;
-	p.maskedTriSurface = maskedTriSurface;
-	p.dst = out;
-	p.numthings = in.numthings;
-	PassScope pass(cmd, "classic.things");
-	BindPipeline(cmd, th.pass);
-	Push(cmd, p);
-	Dispatch(cmd, columns, 1, 1);
 	return true;
 }
 

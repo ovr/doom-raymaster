@@ -26,7 +26,6 @@ struct Context
 	bool bindingReport = false;	// VK_EXT_device_address_binding_report
 	bool robust = false;		// robustness2 is on
 	// Acceleration structures and ray queries: without them only the 2D presenter runs.
-	bool rayTracing = false;
 	bool lost = false;		// VK_ERROR_DEVICE_LOST was seen
 	bool pipelineStats = false;	// VK_KHR_pipeline_executable_properties, with -rtstats
 

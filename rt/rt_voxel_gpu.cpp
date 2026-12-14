@@ -24,6 +24,13 @@ constexpr VkBufferUsageFlags kBuildInput = VK_BUFFER_USAGE_ACCELERATION_STRUCTUR
 constexpr uint32_t kBatchModels = 256;
 constexpr VkDeviceSize kBatchBytes = 256ull << 20;	// a batch's uncompacted BLASes and scratch
 constexpr VkDeviceSize kGridBatchBytes = 32ull << 20;
+// Grids meshed at once, their solids a byte a cell: a page's 512 MB can't hold a level's all, and
+// natively shares would leave cores idle (the zoo's 1.0 s took 2.5).
+#ifdef __EMSCRIPTEN__
+constexpr VkDeviceSize kMeshBatchCells = 16ull << 20;
+#else
+constexpr VkDeviceSize kMeshBatchCells = ~0ull;
+#endif
 
 struct GpuModel
 {
@@ -339,20 +346,45 @@ bool BuildGrids(std::vector<Pending> &pending)
 	return all;
 }
 
-// Meshes the models on every core, then builds them in batches that fit kBatchBytes.
-bool Build(const std::vector<int32_t> &ids)
+void Mesh(const int32_t *ids, size_t count, std::vector<Pending> &pending)
 {
-	std::vector<Pending> pending(ids.size());
+	pending.resize(count);
 	std::atomic<size_t> next{ 0 };
 	VoxelRunThreads([&]() {
-		for (size_t i; (i = next++) < ids.size();)
+		for (size_t i; (i = next++) < count;)
 		{
 			pending[i].id = ids[i];
 			VoxelMeshModel(VoxelModelAt(ids[i]), pending[i].mesh, SoftTrace());
 		}
-	}, ids.size());
+	}, count);
+}
+
+// Meshes the models on every core, then builds them in batches that fit kBatchBytes; grids
+// kMeshBatchCells of cells at a time.
+bool Build(const std::vector<int32_t> &ids)
+{
+	std::vector<Pending> pending;
 	if (SoftTrace())
-		return BuildGrids(pending);
+	{
+		bool ok = true;
+		for (size_t first = 0, last; first < ids.size(); first = last)
+		{
+			VkDeviceSize cells = 0;
+			for (last = first; last < ids.size(); last++)
+			{
+				const VoxelModel &model = VoxelModelAt(ids[last]);
+				const VkDeviceSize c = (VkDeviceSize)model.sx * model.sy * model.sz;
+				if (last > first && cells + c > kMeshBatchCells)
+					break;
+				cells += c;
+			}
+			Mesh(ids.data() + first, last - first, pending);
+			ok &= BuildGrids(pending);
+			pending.clear();
+		}
+		return ok;
+	}
+	Mesh(ids.data(), ids.size(), pending);
 
 	// The index buffer first: Metal sizes a build without one as unindexed, with less scratch.
 	uint32_t quads = 0;

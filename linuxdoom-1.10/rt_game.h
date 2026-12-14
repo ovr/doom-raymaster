@@ -45,18 +45,12 @@ boolean RTG_ScriptCommand (int argc, char** argv, boolean run);
 void RTG_LevelLoaded (void);
 
 // After R_RenderPlayerView in D_Display, every frame but the melt's. viewdrawn is false
-// without a 3D view this frame. Runs -rtcoverage on its first call.
+// without a 3D view this frame.
 void RTG_Frame (boolean viewdrawn);
 
-// -rtcompare world: both views leave out sprites, the weapon and masked middles, so the
-// walls, flats and sky compare alone.
-boolean RTG_WorldOnly (void);
+// -rtcoverage [samples]: every level of the IWAD through RT_CheckCoverage, then quit. On the
+// CPU, at the end of init: no window, no GPU, -nodraw or not.
+void RTG_Coverage (void);
 
-// The software renderer draws the 3D view: without rt, or with rt for -rtcompare.
-boolean RTG_SoftwareView (void);
-
-// rt's modern view: neither -rtview classic nor -rtcompare. It draws at full resolution in
-// low detail too.
-boolean RTG_ModernView (void);
 
 #endif

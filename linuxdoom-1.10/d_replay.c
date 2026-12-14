@@ -25,7 +25,7 @@ typedef struct
 {
     int		gametic;
     int		pitch;
-    int		modern, width, height;
+    int		width, height;
     boolean	rt;
 } replayview_t;
 
@@ -169,7 +169,7 @@ void D_ReplayTicEnd (void)
     v = &views[numviews++];
     v->gametic = gametic;
     v->pitch = lookpitch;
-    v->rt = I_GetView (&v->modern, &v->width, &v->height);
+    v->rt = I_GetView (&v->width, &v->height);
 }
 
 // The options a replay leaves out: what starts a game, scripts it or records it.
@@ -196,7 +196,7 @@ static void D_Append (char *out, size_t size, const char *arg)
 static void D_ReplayCommand (char *out, size_t size, const char *base)
 {
     char	arg[600];
-    int		i, j, modern, width, height, tic;
+    int		i, j, width, height, tic;
     boolean	drop;
 
     out[0] = 0;
@@ -228,7 +228,7 @@ static void D_ReplayCommand (char *out, size_t size, const char *base)
     snprintf (arg, sizeof(arg), "%s.view.txt", base);
     D_Append (out, size, "-viewlog");
     D_Append (out, size, arg);
-    if (I_GetView (&modern, &width, &height))
+    if (I_GetView (&width, &height))
     {
 	snprintf (arg, sizeof(arg), "%dx%d", width, height);
 	D_Append (out, size, "-rtsize");
@@ -278,15 +278,14 @@ void D_ReplayCrash (const char *report)
     f = fopen (path, "w");
     if (f)
     {
-	fprintf (f, "# demo tic, gametic, lookpitch, renderer and 3D view\n");
+	fprintf (f, "# demo tic, gametic, lookpitch, renderer and render size\n");
 	for (i=0 ; i<numviews ; i++)
 	{
 	    v = &views[i];
 	    if (v->rt)
-		fprintf (f, "%d %d %d rt %s %dx%d\n", i, v->gametic, v->pitch,
-			 v->modern ? "modern" : "classic", v->width, v->height);
+		fprintf (f, "%d %d %d rt %dx%d\n", i, v->gametic, v->pitch, v->width, v->height);
 	    else
-		fprintf (f, "%d %d %d sw\n", i, v->gametic, v->pitch);
+		fprintf (f, "%d %d %d none\n", i, v->gametic, v->pitch);	// -nodraw
 	}
 	fclose (f);
     }

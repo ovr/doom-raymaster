@@ -233,10 +233,11 @@ bool MetalInit()
 	mtl.device = MTL::CreateSystemDefaultDevice();
 	if (!mtl.device)
 		return false;
-	mtl.rayTracing = mtl.device->supportsRaytracing();
-	if (!mtl.rayTracing)
-		printf("RT_Init: no ray tracing (%s): Metal presents the screen, the software renderer draws the 3D view\n",
-			mtl.device->name()->utf8String());
+	if (!mtl.device->supportsRaytracing())
+	{
+		printf("RT_Init: %s has no ray tracing\n", mtl.device->name()->utf8String());
+		return false;
+	}
 	mtl.queue = mtl.device->newMTL4CommandQueue();
 	mtl.event = mtl.device->newSharedEvent();
 	MTL::ResidencySetDescriptor *rd = MTL::ResidencySetDescriptor::alloc()->init();
@@ -323,11 +324,6 @@ bool DeviceReady()
 bool DeviceLost()
 {
 	return mtl.lost;
-}
-
-bool RayTracing()
-{
-	return mtl.rayTracing;
 }
 
 int DeviceMessages()
@@ -481,7 +477,7 @@ MTL::Library *CompileLibrary(const unsigned char *msl, size_t, const char *name)
 	AutoreleasePool pool;
 	MTL::CompileOptions *options = MTL::CompileOptions::alloc()->init();
 	options->setLanguageVersion(MTL::LanguageVersion3_1);
-	// Fast math drops isnan and reorders the classic view's arithmetic.
+	// Fast math drops isnan.
 	options->setMathMode(MTL::MathModeSafe);
 	NS::Error *error = nullptr;
 	MTL::Library *library = mtl.device->newLibrary(Str((const char *)msl), options, &error);

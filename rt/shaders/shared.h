@@ -98,10 +98,8 @@ struct PalettePush
 {
 	rt_addr screen;		// device address of 320x200 palette indices
 	rt_addr palette;	// device address of 256 x 0x00RRGGBB
-	rt_addr view;		// 320x200 uints from the classic trace pass, 0 when there is none
 	rt_addr mask;		// 320x200 bytes, screenmask: 0 where the 3D view or the melt shows
 	uint dstImage;		// RT_BINDING_IMAGES slot
-	uint viewX, viewY, viewW, viewH;	// the view window the traced indices fill
 	uint canvasX0;		// the canvas column of the screen's x 0
 	uint canvasWidth;
 	uint sides;		// RT_SIDES_*
@@ -186,17 +184,8 @@ struct GpuView
 	int width, detailshift, centerx, centery;
 };
 
-#define RT_VIEW_XTOVIEWANGLE	68
-#define RT_VIEW_YSLOPE		(RT_VIEW_XTOVIEWANGLE + 321 * 4)
-#define RT_VIEW_DISTSCALE	(RT_VIEW_YSLOPE + 200 * 4)
-#define RT_VIEW_SCALELIGHT	(RT_VIEW_DISTSCALE + 320 * 4)
+#define RT_VIEW_SCALELIGHT	68
 #define RT_VIEW_ZLIGHT		(RT_VIEW_SCALELIGHT + 16 * 48)
-
-// The game's trig tables in one buffer.
-#define RT_TABLE_FINESINE	0
-#define RT_TABLE_FINETANGENT	(10240 * 4)
-#define RT_TABLE_TANTOANGLE	((10240 + 4096) * 4)
-#define RT_TABLE_BYTES		((10240 + 4096 + 2049) * 4)
 
 struct HeightsPush
 {
@@ -207,38 +196,6 @@ struct HeightsPush
 	uint64_t sides;		// rt_side_state_t
 	uint count;
 	uint skyflatnum;
-};
-
-// What a pixel of TracePush::dst or ThingsPush::dst shows, in bits 8-11, for -rtcompare.
-#define RT_HIT_MISS	0
-#define RT_HIT_SKY	1
-#define RT_HIT_FLAT	2
-#define RT_HIT_WALL	3
-#define RT_HIT_BLEED	4	// a missing upper or lower texture: the plane behind shows through
-#define RT_HIT_THING	5
-#define RT_HIT_MASKED	6
-#define RT_HIT_WEAPON	7
-#define RT_HIT_FUZZ	8	// the shadow's fuzz, approximated: left out of the comparison
-#define RT_HIT_KINDS	9
-
-struct TracePush
-{
-	uint64_t view;		// rt_view_t
-	uint64_t sectors;	// rt_sector_state_t
-	uint64_t sides;		// rt_side_state_t
-	uint64_t translation;	// texturetranslation, then flattranslation
-	uint64_t segs;		// GpuSeg
-	uint64_t surfaces;	// GpuSurface
-	uint64_t triSurface;	// surface per triangle
-	uint64_t textures;	// GpuTexture per texture, then a slot per flat
-	uint64_t colormaps;	// 34 x 256 bytes
-	uint64_t tables;	// RT_TABLE_*
-	uint64_t dst;		// 320x200 uints: a palette index per pixel, RT_HIT_* << 8
-	uint64_t hits;		// 320x200 uints by view pixel: surface + 1, 0 for none
-	uint64_t segColumns;	// 320 uints per seg: nonzero where the seg shows in that column
-	uint64_t depth;		// 320x200 floats by view pixel: the hit's distance along the view axis
-	uint numtextures;
-	uint numflats;
 };
 
 // Sprites (rt_things.cpp). A frame is 9 uints: rotate, then lump | flip << 31 per rotation.
@@ -280,19 +237,6 @@ struct GpuVoxelModel
 #define RT_THING_BYTES		32
 #define RT_PSPRITE_BYTES	32
 
-struct ThingsPush
-{
-	uint64_t trace;		// this frame's TracePush, in the upload ring
-	uint64_t things;	// rt_thing_t
-	uint64_t frames;	// RT_SPRITE_FRAME_BYTES per sprite frame
-	uint64_t lumps;		// GpuSpriteLump per sprite lump
-	uint64_t translations;	// 3 x 256 bytes
-	uint64_t psprites;	// 2 x rt_psprite_t
-	uint64_t maskedTriSurface;	// surface per triangle of the masked BLAS
-	uint64_t dst;		// 320x200 uints as TracePush::dst, with things, masked middles and weapon
-	uint numthings;
-};
-
 // Shader checks (check.hlsli, rt_diag.cpp): specialization constants every pipeline gets.
 #define RT_SPEC_CHECKS		0	// bool: -rtchecks
 #define RT_SPEC_CHECK_LO	1	// the check buffer's device address, low and high words
@@ -329,25 +273,21 @@ struct ThingsPush
 
 // The files with checks, for the CPU to name a failure's file (RT_FILE in the shader).
 #define RT_FILE_VIEW_CS		1
-#define RT_FILE_THINGS_CS	2
-#define RT_FILE_TRACE_CS	3
-#define RT_FILE_SHADE_CS	4
-#define RT_FILE_HEIGHTS_CS	5
-#define RT_FILE_FAULT_CS	6
-#define RT_FILE_WORLD_HLSLI	7
-#define RT_FILE_THINGS_HLSLI	8
-#define RT_FILE_CLASSIC_HLSLI	9
-#define RT_FILE_VIEW_TRACE_HLSLI	10
-#define RT_FILE_PATH_HLSLI	11
-#define RT_FILE_PT_GBUFFER_CS	12
-#define RT_FILE_PT_LIGHT_CS	13
-#define RT_FILE_PT_ACCUM_CS	14
-#define RT_FILE_PT_RESOLVE_CS	15
-#define RT_FILE_PT_NRD_CS	16
-#define RT_FILE_PT_AO_CS	17
-#define RT_FILE_TRACE_HLSLI	18
-#define RT_FILE_PT_FILTER_CS	19
-#define RT_FILE_COUNT		20
+#define RT_FILE_HEIGHTS_CS	2
+#define RT_FILE_FAULT_CS	3
+#define RT_FILE_WORLD_HLSLI	4
+#define RT_FILE_THINGS_HLSLI	5
+#define RT_FILE_VIEW_TRACE_HLSLI	6
+#define RT_FILE_PATH_HLSLI	7
+#define RT_FILE_PT_GBUFFER_CS	8
+#define RT_FILE_PT_LIGHT_CS	9
+#define RT_FILE_PT_ACCUM_CS	10
+#define RT_FILE_PT_RESOLVE_CS	11
+#define RT_FILE_PT_NRD_CS	12
+#define RT_FILE_PT_AO_CS	13
+#define RT_FILE_TRACE_HLSLI	14
+#define RT_FILE_PT_FILTER_CS	15
+#define RT_FILE_COUNT		16
 
 struct GpuCheck
 {

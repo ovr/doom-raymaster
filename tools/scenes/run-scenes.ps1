@@ -6,8 +6,8 @@
 Runs the test scenes of tools/scenes/scenes.txt and collects their frames.
 
 .DESCRIPTION
-Each scene runs once per renderer in its own folder <Out>\<renderer>\<scene>, the game's working
-directory (default.cfg lands there), with -fixedfps, -capture into that folder, -captureat with the
+Each scene runs in its own folder <Out>\<scene>, the game's working directory (default.cfg lands
+there), with -fixedfps, -capture into that folder, -captureat with the
 scene's captures, -captureexit and -statehash statehash.txt. Standard output and error go to
 log.txt there. A scene is "ok" when the game exits with code 0 and every capture is on disk,
 "timeout" when it runs past -TimeoutSeconds (it is killed), else "failed". The lab PWAD is built
@@ -17,13 +17,12 @@ Exit code: 0 when every run is ok, 1 when one is not, 2 on bad arguments.
 
 .EXAMPLE
 tools\scenes\run-scenes.ps1 -Exe build\Release\doom.exe -Out build\scenes
-tools\scenes\run-scenes.ps1 -Exe build\Release\doom.exe -Out build\scenes -Renderer sw,rt -Scenes 'lab-*,e1m1-nukage'
+tools\scenes\run-scenes.ps1 -Exe build\Release\doom.exe -Out build\scenes -Scenes 'lab-*,e1m1-nukage' -ExtraArgs '-rtsoft'
 #>
 [CmdletBinding( SupportsShouldProcess = $true )]
 param(
 	[Parameter( Mandatory = $true )] [string] $Exe,
 	[Parameter( Mandatory = $true )] [string] $Out,
-	[string[]] $Renderer = @( 'sw' ),
 	[string[]] $Scenes = @( 'all' ),
 	[ValidateRange( 1, 1000 )] [int] $FixedFps = 35,
 	[string] $Lab,
@@ -37,7 +36,6 @@ $ErrorActionPreference = 'Stop'
 $invariant = [System.Globalization.CultureInfo]::InvariantCulture
 $repoRoot = ( Resolve-Path ( Join-Path $PSScriptRoot '..\..' ) ).Path
 # "powershell -File" passes "a,b" as one string
-$Renderer = @( $Renderer | ForEach-Object { $_ -split ',' } | Where-Object { $_ } )
 $Scenes = @( $Scenes | ForEach-Object { $_ -split ',' } | Where-Object { $_ } )
 if ( -not $SceneFile ) { $SceneFile = Join-Path $PSScriptRoot 'scenes.txt' }
 if ( -not $Lab ) { $Lab = Join-Path $repoRoot 'build\lab\lab.wad' }
@@ -95,65 +93,63 @@ if ( @( $selected | Where-Object { $_.Args -match '\{lab\}' } ).Count -gt 0 -and
 }
 
 $results = @()
-foreach ( $r in $Renderer ) {
-	foreach ( $scene in $selected ) {
-		$dir = Join-Path $Out "$r\$( $scene.Name )"
-		$gameArgs = @( '-iwad', $iwads[$scene.Iwad] ) +
-			@( $scene.Args -split '\s+' | Where-Object { $_ } |
-				ForEach-Object { $_ -replace '\{lab\}', $Lab -replace '\{scenes\}', $PSScriptRoot } ) +
-			@( '-renderer', $r, '-fixedfps', $FixedFps, '-capture', $dir, '-captureat', $scene.Captures, '-captureexit',
-				'-statehash', ( Join-Path $dir 'statehash.txt' ), '-nosound', '-nomouse', '-noactivate' ) + $ExtraArgs
-		$argLine = ( $gameArgs | ForEach-Object { Format-Argument "$_" } ) -join ' '
-		if ( $WhatIfPreference ) {
-			Write-Host "[$r] $( $scene.Name ): cd $dir; $( Format-Argument $Exe ) $argLine"
-			continue
-		}
-
-		# a clean folder: frames of an older run must not count
-		New-Item -ItemType Directory -Force $dir | Out-Null
-		Get-ChildItem $dir -File | Where-Object { $_.Name -match '^([tf]\d+\.png|log\.txt|statehash\.txt|default\.cfg)$' } |
-			Remove-Item -Force
-		$info = New-Object System.Diagnostics.ProcessStartInfo
-		$info.FileName = $Exe
-		$info.Arguments = $argLine
-		$info.WorkingDirectory = $dir
-		$info.UseShellExecute = $false
-		$info.CreateNoWindow = $true
-		$info.RedirectStandardOutput = $true
-		$info.RedirectStandardError = $true
-		$watch = [System.Diagnostics.Stopwatch]::StartNew()
-		$process = [System.Diagnostics.Process]::Start( $info )
-		# read both pipes while it runs, or a full pipe stalls the game
-		$stdout = $process.StandardOutput.ReadToEndAsync()
-		$stderr = $process.StandardError.ReadToEndAsync()
-		$status = 'ok'
-		if ( -not $process.WaitForExit( $TimeoutSeconds * 1000 ) ) {
-			$process.Kill()
-			$process.WaitForExit()
-			$status = 'timeout'
-		}
-		$watch.Stop()
-		[System.IO.File]::WriteAllText( ( Join-Path $dir 'log.txt' ),
-			"$( Format-Argument $Exe ) $argLine`n" + $stdout.Result + $stderr.Result )
-		$expected = @( $scene.Captures -split ',' | ForEach-Object {
-				$kind, $n = $_ -split ':'
-				'{0}{1:d5}.png' -f $kind.Substring( 0, 1 ), [int] $n
-			} )
-		$missing = @( $expected | Where-Object { -not ( Test-Path ( Join-Path $dir $_ ) ) } )
-		$exitCode = if ( $status -eq 'timeout' ) { $null } else { $process.ExitCode }
-		if ( $status -eq 'ok' -and ( $exitCode -ne 0 -or $missing.Count -gt 0 ) ) { $status = 'failed' }
-		$results += [pscustomobject]@{
-			Renderer = $r; Scene = $scene.Name; Status = $status; ExitCode = $exitCode
-			Frames = "$( $expected.Count - $missing.Count )/$( $expected.Count )"
-			Seconds = $watch.Elapsed.TotalSeconds.ToString( '0.00', $invariant ); Missing = $missing -join ' '
-		}
-		Write-Host ( '{0,-3} {1,-16} {2,-7} {3,5} frames {4,6} s' -f $r, $scene.Name, $status, $results[-1].Frames,
-			$results[-1].Seconds )
+foreach ( $scene in $selected ) {
+	$dir = Join-Path $Out $scene.Name
+	$gameArgs = @( '-iwad', $iwads[$scene.Iwad] ) +
+		@( $scene.Args -split '\s+' | Where-Object { $_ } |
+			ForEach-Object { $_ -replace '\{lab\}', $Lab -replace '\{scenes\}', $PSScriptRoot } ) +
+		@( '-fixedfps', $FixedFps, '-capture', $dir, '-captureat', $scene.Captures, '-captureexit',
+			'-statehash', ( Join-Path $dir 'statehash.txt' ), '-nosound', '-nomouse', '-noactivate' ) + $ExtraArgs
+	$argLine = ( $gameArgs | ForEach-Object { Format-Argument "$_" } ) -join ' '
+	if ( $WhatIfPreference ) {
+		Write-Host "$( $scene.Name ): cd $dir; $( Format-Argument $Exe ) $argLine"
+		continue
 	}
+
+	# a clean folder: frames of an older run must not count
+	New-Item -ItemType Directory -Force $dir | Out-Null
+	Get-ChildItem $dir -File | Where-Object { $_.Name -match '^([tf]\d+\.png|log\.txt|statehash\.txt|default\.cfg)$' } |
+		Remove-Item -Force
+	$info = New-Object System.Diagnostics.ProcessStartInfo
+	$info.FileName = $Exe
+	$info.Arguments = $argLine
+	$info.WorkingDirectory = $dir
+	$info.UseShellExecute = $false
+	$info.CreateNoWindow = $true
+	$info.RedirectStandardOutput = $true
+	$info.RedirectStandardError = $true
+	$watch = [System.Diagnostics.Stopwatch]::StartNew()
+	$process = [System.Diagnostics.Process]::Start( $info )
+	# read both pipes while it runs, or a full pipe stalls the game
+	$stdout = $process.StandardOutput.ReadToEndAsync()
+	$stderr = $process.StandardError.ReadToEndAsync()
+	$status = 'ok'
+	if ( -not $process.WaitForExit( $TimeoutSeconds * 1000 ) ) {
+		$process.Kill()
+		$process.WaitForExit()
+		$status = 'timeout'
+	}
+	$watch.Stop()
+	[System.IO.File]::WriteAllText( ( Join-Path $dir 'log.txt' ),
+		"$( Format-Argument $Exe ) $argLine`n" + $stdout.Result + $stderr.Result )
+	$expected = @( $scene.Captures -split ',' | ForEach-Object {
+			$kind, $n = $_ -split ':'
+			'{0}{1:d5}.png' -f $kind.Substring( 0, 1 ), [int] $n
+		} )
+	$missing = @( $expected | Where-Object { -not ( Test-Path ( Join-Path $dir $_ ) ) } )
+	$exitCode = if ( $status -eq 'timeout' ) { $null } else { $process.ExitCode }
+	if ( $status -eq 'ok' -and ( $exitCode -ne 0 -or $missing.Count -gt 0 ) ) { $status = 'failed' }
+	$results += [pscustomobject]@{
+		Scene = $scene.Name; Status = $status; ExitCode = $exitCode
+		Frames = "$( $expected.Count - $missing.Count )/$( $expected.Count )"
+		Seconds = $watch.Elapsed.TotalSeconds.ToString( '0.00', $invariant ); Missing = $missing -join ' '
+	}
+	Write-Host ( '{0,-16} {1,-7} {2,5} frames {3,6} s' -f $scene.Name, $status, $results[-1].Frames,
+		$results[-1].Seconds )
 }
 if ( $WhatIfPreference ) { exit 0 }
 
-$table = $results | Format-Table Renderer, Scene, Status, ExitCode, Frames, Seconds, Missing -AutoSize | Out-String
+$table = $results | Format-Table Scene, Status, ExitCode, Frames, Seconds, Missing -AutoSize | Out-String
 [System.IO.File]::WriteAllText( ( Join-Path $Out 'summary.txt' ), $table )
 Write-Host $table
 $bad = @( $results | Where-Object Status -ne 'ok' )

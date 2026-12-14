@@ -4,8 +4,9 @@
 
 // Starts the game on the page: the IWAD the user chose goes into the wasm's memory file system,
 // the config and savegames live in IndexedDB (/save), the options in localStorage. For tests:
-// ?iwad=<url> fetches a WAD (a local server's), ?args=<command line> adds options, ?post=1 POSTs
-// the -capture folder and the log to /capture/<name> at exit, ?test=<a,b> stages failures:
+// ?iwad=<url> fetches a WAD (a local server's), ?put=<url>,<url> writes more files to / beside it (a
+// PWAD, a -script), ?args=<command line> adds options, ?post=1 POSTs the -capture folder and the
+// log to /capture/<name> at exit (?post=<folder>: /capture/<folder>/<name>), ?test=<a,b> stages failures:
 // nogpu, noadapter (no WebGPU), noidb (no IndexedDB), nojspi, nowasm, lose (the GPU device dies
 // 10 s in), awake (a hidden tab keeps playing).
 'use strict';
@@ -21,6 +22,7 @@ let playing = false;	// the game was started; over: and has ended
 let over = false;
 let ready = false;	// the renderer is up: the config is loaded, frames are drawn
 let guard = false;	// the game held the mouse: closing the tab asks first
+const put = [];		// ?put's files: { name, bytes }
 
 if (tests.includes('nogpu'))
 	Object.defineProperty(navigator, 'gpu', { value: undefined });
@@ -60,8 +62,8 @@ function log(text)
 	lines.push(text);
 	if (lines.length > 400)
 		lines.shift();
-	// The first frame's line, once its pipelines are made (the browser compiles them for seconds), or SDL's.
-	if (!ready && (text.startsWith('RT: the shaders are ready') || text.includes('SDL renderer')))
+	// The first frame's line, once its pipelines are made (the browser compiles them for seconds).
+	if (!ready && text.startsWith('RT: the shaders are ready'))
 	{
 		ready = true;
 		marks.ready = performance.now();
@@ -73,8 +75,6 @@ function log(text)
 				+ ', first frame ' + seconds(marks.start, now) + ' after the start, ' + seconds(0, now) + ' after the page opened');
 		}));
 	}
-	if (text.includes('no rt renderer'))
-		note('WebGPU did not start in this browser: the software renderer draws the game.');
 }
 
 function problems()
@@ -87,14 +87,23 @@ function problems()
 			+ 'over HTTPS (or from localhost).');
 	if (typeof WebAssembly !== 'object' || typeof WebAssembly.Suspending !== 'function')
 		missing.push('This browser lacks WebAssembly JSPI (Chrome and Edge 137, Firefox 153, Safari 27 have it).');
+	if (!navigator.gpu)
+		missing.push('This browser has no WebGPU, or has it turned off: the game draws with WebGPU alone.');
 	return missing;
+}
+
+// WebGPU without an adapter: the browser blocks this GPU or its driver, or has none to give.
+async function noAdapter()
+{
+	try { return !(await navigator.gpu.requestAdapter()); }
+	catch (e) { return true; }
 }
 
 function loadOptions()
 {
 	try { Object.assign(options, JSON.parse(localStorage.getItem('doom-options') || '{}')); }
 	catch (e) { }
-	$('renderer').value = navigator.gpu ? options.renderer : 'sw';
+	$('renderer').value = options.renderer;
 	$('scale').value = options.scale;
 	$('light').value = options.light;
 	$('graph').checked = !!options.graph;
@@ -104,20 +113,11 @@ function loadOptions()
 		$('scale').value = 'auto';
 	if (!$('light').value)
 		$('light').value = 'half';
-	if (!navigator.gpu)
-	{
-		for (const option of $('renderer').options)
-			option.disabled = option.value !== 'sw';
-		$('scale').disabled = $('light').disabled = true;
-		$('storage').hidden = false;
-		$('storage').textContent += 'This browser has no WebGPU: the software renderer draws the game. ';
-	}
 }
 
 function saveOptions()
 {
-	if (navigator.gpu)
-		options.renderer = $('renderer').value;
+	options.renderer = $('renderer').value;
 	options.scale = $('scale').value;
 	options.light = $('light').value;
 	try { localStorage.setItem('doom-options', JSON.stringify(options)); }
@@ -197,17 +197,12 @@ function showGraph(on)
 function commandLine(name)
 {
 	const args = ['-iwad', '/' + name].concat((query.get('args') || '').split(' ').filter(Boolean));
-	if (!args.includes('-renderer'))
-	{
-		const rt = navigator.gpu && $('renderer').value !== 'sw';
-		args.push('-renderer', rt ? 'rt' : 'sw');
-		if (rt && !args.includes('-rtlight'))
-			args.push('-rtlight', $('renderer').value === 'classic' ? 'classic' : 'path');
-		if (rt && $('scale').value !== 'auto' && !args.includes('-rtscale') && !args.includes('-rtsize'))
-			args.push('-rtscale', $('scale').value);
-		if (rt && $('light').value === 'half' && !args.includes('-rtdenoise'))
-			args.push('-rtdenoise', 'half');
-	}
+	if (!args.includes('-rtlight'))
+		args.push('-rtlight', $('renderer').value === 'classic' ? 'classic' : 'path');
+	if ($('scale').value !== 'auto' && !args.includes('-rtscale') && !args.includes('-rtsize'))
+		args.push('-rtscale', $('scale').value);
+	if ($('light').value === 'half' && !args.includes('-rtdenoise'))
+		args.push('-rtdenoise', 'half');
 	return args;
 }
 
@@ -293,7 +288,7 @@ function saveConfig()
 function ended(text, error)
 {
 	const all = lines.join('\n');
-	const rt = playing && /RT crash|rt renderer failed|renderer stopped|RT WebGPU/.test(all);
+	const rt = playing && /RT crash|renderer stopped|renderer can't start|RT WebGPU/.test(all);
 	const said = lines.filter((line) => line.startsWith('Error: ')).pop();
 	over = true;
 	guard = false;
@@ -312,11 +307,10 @@ function ended(text, error)
 	if (error && /device was lost/.test(all))
 		text = 'The graphics device was lost: its driver restarted, or the GPU went away. The savegames are kept; play again to go on.';
 	else if (error && rt)
-		text = 'The WebGPU renderer stopped. Play again, or with the software renderer if it happens again.';
+		text = 'The WebGPU renderer stopped. Play again; the log below says what happened.';
 	else if (error && said && text.endsWith(':'))
 		text += ' ' + said.slice(7);
 	status(text);
-	$('software').hidden = !(error && rt);
 	if (!error)
 		return;
 	$('log').textContent = lines.slice(-60).join('\n');
@@ -326,12 +320,14 @@ function ended(text, error)
 
 async function post(args)
 {
-	if (query.get('post') !== '1')
+	const folder = query.get('post');
+	if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder))
 		return;
 	const FS = Module.FS;
 	const at = args.indexOf('-capture');
 	const dir = at >= 0 && args[at + 1] ? args[at + 1] : '.';
-	const send = (name, body) => fetch('/capture/' + name, { method: 'POST', body }).catch((e) => log('not posted: ' + name + ': ' + e));
+	const to = '/capture/' + (folder === '1' ? '' : folder + '/');
+	const send = (name, body) => fetch(to + name, { method: 'POST', body }).catch((e) => log('not posted: ' + name + ': ' + e));
 	try
 	{
 		for (const name of FS.readdir(dir))
@@ -409,6 +405,8 @@ function start(name, bytes)
 		preRun: [() => {
 			const FS = Module.FS;
 			FS.writeFile('/' + name, bytes);
+			for (const file of put)
+				FS.writeFile('/' + file.name, file.bytes);
 			FS.mkdir('/save');
 			if (!window.indexedDB)
 				return FS.chdir('/save');
@@ -431,8 +429,7 @@ function start(name, bytes)
 			$('options').hidden = false;
 			document.body.classList.add('playing');
 			showGraph(options.graph);
-			if (args[args.indexOf('-renderer') + 1] === 'rt')
-				document.body.classList.add('compiling');
+			document.body.classList.add('compiling');
 			canvas.focus();
 		},
 		// The game left its loop: I_Quit (0) or I_Error.
@@ -576,7 +573,6 @@ function listen()
 	$('renderer').onchange = $('scale').onchange = $('light').onchange = saveOptions;
 	$('graph').onchange = () => showGraph($('graph').checked);
 	$('restart').onclick = $('reload').onclick = restart;
-	$('software').onclick = () => { $('renderer').value = 'sw'; restart(); };
 	$('fullscreen').onclick = () => { fullscreen(); panel(false); };
 	$('open').onclick = () => panel(true);
 	$('close').onclick = () => panel(false);
@@ -635,6 +631,9 @@ async function main()
 	loadOptions();
 	listen();
 	const missing = problems();
+	if (!missing.length && await noAdapter())
+		missing.push('WebGPU gave the page no GPU: the browser may block this GPU or its driver. '
+			+ 'The game draws with WebGPU alone.');
 	if (missing.length)
 	{
 		$('problem').hidden = false;
@@ -658,6 +657,13 @@ async function main()
 		const response = await fetch(query.get('iwad'));
 		if (!response.ok)
 			return status(query.get('iwad') + ': ' + response.status);
+		for (const url of (query.get('put') || '').split(',').filter(Boolean))
+		{
+			const file = await fetch(url);
+			if (!file.ok)
+				return status(url + ': ' + file.status);
+			put.push({ name: url.split('/').pop(), bytes: new Uint8Array(await file.arrayBuffer()) });
+		}
 		return start(query.get('iwad').split('/').pop(), new Uint8Array(await response.arrayBuffer()));
 	}
 	const last = await remembered();

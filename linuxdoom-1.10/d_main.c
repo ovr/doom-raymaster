@@ -102,7 +102,6 @@ boolean         drone;
 boolean		singletics = false; // debug flag to cancel adaptiveness
 
 boolean		d_view3d;
-boolean		d_splitview;
 
 int		uncapped = 1;
 int		fps_limit;
@@ -246,8 +245,12 @@ void D_Display (void)
     boolean			wipe;
     boolean			redrawsbar;
 
+    // -nodraw: no window, but the frame still counts and moves the -fixedfps clock.
     if (nodrawers)
-	return;                    // for comparative timing / profiling
+    {
+	D_EndFrame ();
+	return;
+    }
 		
     redrawsbar = false;
     
@@ -303,21 +306,16 @@ void D_Display (void)
     // draw buffered stuff to screen
     I_UpdateNoBlit ();
     
-    // draw the view directly
+    // The GPU draws the view where the 2D drawing after this leaves the mask 0.
     d_view3d = gamestate == GS_LEVEL && !automapactive && gametic;
     if (d_view3d)
     {
-	if (d_splitview)
+	V_SplitView (viewwindowx, viewwindowy, scaledviewwidth, viewheight);
+	if (gametic != markedtic)
 	{
-	    V_SplitView (viewwindowx, viewwindowy, scaledviewwidth, viewheight);
-	    if (gametic != markedtic)
-	    {
-		R_MarkVisibleLines (&players[displayplayer]);
-		markedtic = gametic;
-	    }
+	    R_MarkVisibleLines (&players[displayplayer]);
+	    markedtic = gametic;
 	}
-	if (RTG_SoftwareView ())
-	    R_RenderPlayerView (&players[displayplayer]);
     }
     RTG_Frame (d_view3d);
 
@@ -436,8 +434,8 @@ void D_DoomLoop (void)
 	D_HarnessFrameStart ();
 
 	// Uncapped, a frame is drawn every time round, not only once a tic has run.
-	// A timedemo (singletics) and a netgame keep one frame per tic.
-	d_uncapped = uncapped && !netgame && !singletics;
+	// A timedemo (singletics), a netgame and -nodraw keep one frame per tic.
+	d_uncapped = uncapped && !netgame && !singletics && !nodrawers;
 
 	// process one or more tics
 	if (singletics)
@@ -932,6 +930,7 @@ void D_DoomMain (void)
     respawnparm = M_CheckParm ("-respawn");
     fastparm = M_CheckParm ("-fast");
     devparm = M_CheckParm ("-devparm");
+    nodrawers = M_CheckParm ("-nodraw");
     if (M_CheckParm ("-altdeath"))
 	deathmatch = 2;
     else if (M_CheckParm ("-deathmatch"))
@@ -1238,6 +1237,8 @@ void D_DoomMain (void)
 
     printf ("ST_Init: Init status bar.\n");
     ST_Init ();
+
+    RTG_Coverage ();
 
     // check for a driver that wants intermission stats
     p = M_CheckParm ("-statcopy");

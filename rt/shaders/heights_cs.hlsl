@@ -37,7 +37,7 @@ void main(uint3 id : SV_DispatchThreadID)
 	}
 	else if (rule.op >= RT_RULE_UPPER_BOTTOM)
 	{
-		// A tier without a texture stays: shade_cs shows the plane behind it there (bleed).
+		// A tier without a texture stays: the view shows the plane behind it there (bleed).
 		const Sector b = LoadSector(pc.sectors, rule.b);
 		if (rule.op == RT_RULE_UPPER_BOTTOM)
 			z = min(max(b.ceilingheight, a.floorheight), a.ceilingheight);

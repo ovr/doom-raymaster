@@ -29,6 +29,7 @@ constexpr uint32_t kSlots = kFramesInFlight + 1;
 constexpr uint32_t kMaxPasses = 128;
 constexpr double kHangSeconds = 1.5;
 constexpr double kGiveUpSeconds = 15.0;
+constexpr double kWarmUpSeconds = 120.0;	// a page's waits before it is warm
 constexpr size_t kMaxFinished = 4;
 constexpr size_t kMaxErrors = 16;	// kept for the report; all are printed and counted
 
@@ -56,6 +57,7 @@ struct Diag
 	std::map<VkDeviceAddress, Named> buffers;	// by heap offset
 	std::deque<std::string> finished;
 	bool lost = false, hang = false;
+	bool warm = false;	// a frame submitted after the pipelines were made has finished
 	std::string reportPath, stamp;
 };
 
@@ -345,10 +347,20 @@ bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what)
 			Lost(Format("WebGPU could not wait for %s", what).c_str());
 			return false;
 		}
-		// A compiler's time is not the GPU's: a browser's takes seconds over a traced shader.
+		// A compiler's time is not the GPU's: a browser's takes seconds over a traced shader, FXC
+		// minutes, while the window must still answer.
 		if (slot == kWaitCompile)
+		{
+			PumpWindow();
 			continue;
+		}
 		const double waited = Seconds(start);
+#ifdef __EMSCRIPTEN__
+		// Firefox's first frame takes 6.3 s, whether the pipelines were ready in 3.6 s or 10 (its
+		// one-shots before it are quick): no hang until a frame after them has finished.
+		if (!dg.warm && waited < kWarmUpSeconds)
+			continue;
+#endif
 		if (!hung && waited >= kHangSeconds)
 		{
 			hung = dg.hang = true;
@@ -370,6 +382,10 @@ bool WaitFuture(WGPUFuture future, uint32_t slot, const char *what)
 	}
 	if (s)
 	{
+#ifdef __EMSCRIPTEN__
+		Clock::time_point made;
+		dg.warm = dg.warm || (slot != kOneShotSlot && WgpuPipelinesMade(&made) && s->submitted >= made);
+#endif
 		s->pending = false;
 		dg.finished.push_front(s->info);
 		if (dg.finished.size() > kMaxFinished)
