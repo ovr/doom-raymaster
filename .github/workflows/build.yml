@@ -79,7 +79,9 @@ jobs:
               -capture rt -captureat tic:100,tic:500,tic:1000 -captureexit -statehash rt.txt -rtcheck \
               -nosound -nomouse -noactivate > rt.log 2>&1; then
             grep -E "^RT" rt.log || true
-            cmp statehash.txt rt.txt
+            # -captureexit ends this run at tic 1000, the -nodraw run plays the whole demo.
+            test -s rt.txt
+            head -n "$(wc -l < rt.txt)" statehash.txt | cmp - rt.txt
           elif grep -qE "no GPU API|can't start" rt.log; then
             grep -E "^RT|I_InitGraphics" rt.log
           else
