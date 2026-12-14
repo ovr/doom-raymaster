@@ -4,8 +4,9 @@
 
 // Starts the game on the page: the IWAD the user chose goes into the wasm's memory file system,
 // the config and savegames live in IndexedDB (/save), the options in localStorage. For tests:
-// ?iwad=<url> fetches a WAD (a local server's), ?args=<command line> adds options, ?post=1 POSTs
-// the -capture folder and the log to /capture/<name> at exit, ?test=<a,b> stages failures:
+// ?iwad=<url> fetches a WAD (a local server's), ?put=<url>,<url> writes more files to / beside it (a
+// PWAD, a -script), ?args=<command line> adds options, ?post=1 POSTs the -capture folder and the
+// log to /capture/<name> at exit (?post=<folder>: /capture/<folder>/<name>), ?test=<a,b> stages failures:
 // nogpu, noadapter (no WebGPU), noidb (no IndexedDB), nojspi, nowasm, lose (the GPU device dies
 // 10 s in), awake (a hidden tab keeps playing).
 'use strict';
@@ -21,6 +22,7 @@ let playing = false;	// the game was started; over: and has ended
 let over = false;
 let ready = false;	// the renderer is up: the config is loaded, frames are drawn
 let guard = false;	// the game held the mouse: closing the tab asks first
+const put = [];		// ?put's files: { name, bytes }
 
 if (tests.includes('nogpu'))
 	Object.defineProperty(navigator, 'gpu', { value: undefined });
@@ -318,12 +320,14 @@ function ended(text, error)
 
 async function post(args)
 {
-	if (query.get('post') !== '1')
+	const folder = query.get('post');
+	if (!folder || !/^[A-Za-z0-9._-]+$/.test(folder))
 		return;
 	const FS = Module.FS;
 	const at = args.indexOf('-capture');
 	const dir = at >= 0 && args[at + 1] ? args[at + 1] : '.';
-	const send = (name, body) => fetch('/capture/' + name, { method: 'POST', body }).catch((e) => log('not posted: ' + name + ': ' + e));
+	const to = '/capture/' + (folder === '1' ? '' : folder + '/');
+	const send = (name, body) => fetch(to + name, { method: 'POST', body }).catch((e) => log('not posted: ' + name + ': ' + e));
 	try
 	{
 		for (const name of FS.readdir(dir))
@@ -401,6 +405,8 @@ function start(name, bytes)
 		preRun: [() => {
 			const FS = Module.FS;
 			FS.writeFile('/' + name, bytes);
+			for (const file of put)
+				FS.writeFile('/' + file.name, file.bytes);
 			FS.mkdir('/save');
 			if (!window.indexedDB)
 				return FS.chdir('/save');
@@ -651,6 +657,13 @@ async function main()
 		const response = await fetch(query.get('iwad'));
 		if (!response.ok)
 			return status(query.get('iwad') + ': ' + response.status);
+		for (const url of (query.get('put') || '').split(',').filter(Boolean))
+		{
+			const file = await fetch(url);
+			if (!file.ok)
+				return status(url + ': ' + file.status);
+			put.push({ name: url.split('/').pop(), bytes: new Uint8Array(await file.arrayBuffer()) });
+		}
 		return start(query.get('iwad').split('/').pop(), new Uint8Array(await response.arrayBuffer()));
 	}
 	const last = await remembered();

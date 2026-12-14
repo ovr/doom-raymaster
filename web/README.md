@@ -52,7 +52,7 @@ None of it is on the server, and none may be put there: the IWADs are id's, not 
 
 ## Locally
 
-`python tools/web/serve.py build/web` serves the build at `http://127.0.0.1:8642/` with the headers and `Cache-Control: no-store`, so an edit shows at the next reload; `--cache no-cache` sends what a host should. `--iwad-dir <folder>` adds the folder's WADs under `/iwad/` for tests (`?iwad=/iwad/DOOM.WAD`), and `?args=<command line>` passes options to the game.
+`python tools/web/serve.py build/web` serves the build at `http://127.0.0.1:8642/` with the headers and `Cache-Control: no-store`, so an edit shows at the next reload; `--cache no-cache` sends what a host should. `--iwad-dir <folder>` adds the folder's WADs under `/iwad/` for tests (`?iwad=/iwad/DOOM.WAD`; given again, the first folder that has the file serves it), `?put=<url>,<url>` writes more files beside the IWAD (a PWAD, a `-script`), and `?args=<command line>` passes options to the game. With `--captures <folder>`, `?post=1` posts the `-capture` folder and the log there when the game quits (`?post=<name>`: into a folder of that name).
 
 ## Loading
 
