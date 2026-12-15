@@ -11,13 +11,6 @@
 #include "shared.h"
 #include "check.hlsli"
 
-// The push constant block of a pass, as pc.
-#ifdef RT_WGPU
-#define RT_PUSH(T) [[vk::binding(RT_BINDING_PUSH, 0)]] ConstantBuffer<T> pc
-#else
-#define RT_PUSH(T) [[vk::push_constant]] T pc
-#endif
-
 #ifdef RT_WGPU
 
 // WebGPU: the shown image is the one real texture. Every other image is texels in the heap behind

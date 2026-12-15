@@ -4,7 +4,8 @@
 
 // The WebGPU backend of the GPU layer (rt_local.h), on webgpu.h: Dawn natively, the browser's
 // under Emscripten. rt_wgpu.cpp (the device, the heap, resources, commands), rt_frame_wgpu.cpp
-// (the surface, frames, present), rt_diag_wgpu.cpp (errors, hangs and the crash report).
+// (the surface, frames, present), rt_diag_wgpu.cpp (errors, hangs, the shader checks and the crash
+// report).
 //
 // WebGPU has no buffer addresses, no bindless arrays and no push constants:
 //
@@ -104,7 +105,7 @@ struct Wgpu
 	VkDeviceSize heapBytes = 0;
 	uint64_t adapterBinding = 0, adapterBuffer = 0;	// the adapter's maxStorageBufferBindingSize, maxBufferSize
 	WGPUBuffer pushBuffer = nullptr;
-	WGPUBuffer checks = nullptr;		// RT_BINDING_CHECKS, unused so far
+	WGPUBuffer checks = nullptr;		// RT_BINDING_CHECKS: the shader checks' GpuCheckHeader and failures
 	WGPUBuffer scratch = nullptr;		// a copy within the heap goes through it
 	VkDeviceSize scratchBytes = 0;
 	WGPUBindGroupLayout computeLayout = nullptr, presentLayout = nullptr;
@@ -168,6 +169,9 @@ void WgpuPipelinesTold();	// a submit says how long the shaders took, once all a
 // Once every pipeline the renderer began is made; done: when.
 bool WgpuPipelinesMade(std::chrono::steady_clock::time_point *done);
 void DiagSubmittedWork(uint32_t slot);
+bool DiagFaultFrame(uint32_t slot);	// the frame slot's commands hold -rtfault check's pass
+// The pipeline's number in the reports' list: the shader checks' RT_SPEC_SHADER.
+uint32_t DiagShaderId(const char *name);
 // From WebGPU's callbacks, on any thread: an uncaptured error or the device's loss.
 void DiagGpuError(const char *kind, const std::string &text, bool lost);
 int DiagGpuErrors();

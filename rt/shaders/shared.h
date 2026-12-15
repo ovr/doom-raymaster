@@ -249,6 +249,7 @@ struct GpuVoxelModel
 // What a check found (GpuCheck::code); a and b are the index and the count unless said.
 #define RT_ERR_ADDRESS		1	// a load from no buffer: a, b the address's low and high words
 #define RT_ERR_PAST_END		2	// a load past a buffer's end: a the offset, b the buffer's size
+					// (WebGPU: a the address, b the buffer's base)
 #define RT_ERR_SECTOR		3
 #define RT_ERR_SIDE		4
 #define RT_ERR_SEG		5
@@ -303,7 +304,7 @@ struct GpuCheckHeader
 {
 	uint count;		// failures this frame, also those not kept
 	uint frame;		// the frame's serial
-	uint64_t limits;	// GpuLimits
+	uint64_t limits;	// GpuLimits; WebGPU reads the low word, a heap offset
 };
 
 #define RT_CHECK_HEADER_BYTES	16
@@ -312,8 +313,8 @@ struct GpuCheckHeader
 // A live buffer of the registry: base address and size.
 struct GpuRange
 {
-	uint64_t base;
-	uint64_t size;
+	rt_addr base;
+	rt_addr size;
 };
 
 // What the checks hold indices and addresses against, made each frame.
@@ -337,8 +338,8 @@ struct GpuLimits
 
 struct FaultPush
 {
-	uint64_t address;	// what the dispatch reads
-	uint64_t result;		// where it writes what it read
+	rt_addr address;	// what the dispatch reads
+	rt_addr result;		// where it writes what it read
 	uint mode;		// RT_FAULT_*
 	uint index, count;	// RT_FAULT_CHECK: an index and the count it fails against
 };
