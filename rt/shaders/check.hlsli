@@ -4,7 +4,8 @@
 
 // Shader checks, on with -rtchecks (which -rtdebug implies). RT_CHECK(cond, code, a, b) is false
 // when cond fails, after keeping the failure in the check buffer for the CPU (rt_diag.cpp), so the
-// caller skips the bad access. Off, a specialization constant folds every check away.
+// caller skips the bad access. Off, a specialization constant folds every check away; on WebGPU
+// the checks are a WGSL of their own (rt_diag_wgpu.cpp), where RT_LOOP only counts.
 //
 //   RT_CHECK(cond, code, a, b)     cond or a failure with code (RT_ERR_*) and two values
 //   RT_INDEX(i, count, code)       i < count
@@ -24,19 +25,123 @@
 #include "common.hlsli"
 #endif
 
+// The push constant block of a pass, as pc.
+#ifdef RT_WGPU
+#define RT_PUSH(T) [[vk::binding(RT_BINDING_PUSH, 0)]] ConstantBuffer<T> pc
+#else
+#define RT_PUSH(T) [[vk::push_constant]] T pc
+#endif
+
 #ifdef RT_WGPU
 
-// WebGPU: an address is a byte offset into the heap. The checks are not there yet: an atomic makes
-// a whole binding atomic in WGSL, so their buffer can't be the heap (RT_BINDING_CHECKS waits for it).
+// WebGPU: an address is a byte offset into the heap. The checks live in a second WGSL of the
+// shader (dxc with RT_WGPU_CHECKS, rt_shader), made only with -rtchecks: an override would leave
+// them in the text every page compiles. An atomic makes a whole binding atomic: g_checks is its own.
 [[vk::binding(RT_BINDING_HEAP, 0)]] RWByteAddressBuffer g_heap;
+[[vk::binding(RT_BINDING_CHECKS, 0)]] RWByteAddressBuffer g_checks;
+
+#define RT_READ(T, address) g_heap.Load<T>(address)
+#define RT_WRITE(T, address, value) g_heap.Store<T>((address), (value))
+
+#ifdef RT_WGPU_CHECKS
+static const bool kChecks = true;
+#else
+static const bool kChecks = false;
+#endif
+[[vk::constant_id(RT_SPEC_SHADER)]] const uint kShader = 0;
 
 static uint2 g_checkThread;
-static GpuLimits g_limits;	// never filled: the macros below don't read it
+static GpuLimits g_limits;
 
+// Tint's SPIR-V reader rejects a value a loop carries across its continue ("continue: %N is not
+// in scope"), as path.hlsli's candidate loops would: so one exit a function, no cache of the last
+// range, and RT_LOOP only counts (the software walk's own bounds are checked, trace.hlsli).
 void CheckThread(uint2 thread)
 {
 	g_checkThread = thread;
+	if (kChecks)
+		g_limits = g_heap.Load<GpuLimits>(g_checks.Load(8));
 }
+
+void CheckFailed(uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	uint slot;
+	g_checks.InterlockedAdd(0, 1u, slot);
+	if (slot < RT_CHECK_MAX)
+	{
+		const uint at = RT_CHECK_HEADER_BYTES + slot * 32u;
+		g_checks.Store(at, kShader);
+		g_checks.Store(at + 4u, fileId);
+		g_checks.Store(at + 8u, lineNo);
+		g_checks.Store(at + 12u, code);
+		g_checks.Store(at + 16u, a);
+		g_checks.Store(at + 20u, b);
+		g_checks.Store(at + 24u, g_checkThread.x);
+		g_checks.Store(at + 28u, g_checkThread.y);
+	}
+}
+
+bool CheckAt(bool ok, uint fileId, uint lineNo, uint code, uint a, uint b)
+{
+	if (kChecks && !ok)
+		CheckFailed(fileId, lineNo, code, a, b);
+	return !kChecks || ok;
+}
+
+#define RT_CHECK(cond, code, a, b) CheckAt((cond), RT_FILE, __LINE__, (code), (uint)(a), (uint)(b))
+#define RT_INDEX(i, count, code) RT_CHECK((uint)(i) < (uint)(count), (code), (i), (count))
+
+// Whether [address, address + bytes) lies in one live range: a failure keeps the address and the
+// base of the range below it (RT_ERR_PAST_END), which names the buffer. The heap's slot table and
+// address 0 lie in none; an access wholly inside another live buffer passes.
+bool CheckRange(uint address, uint bytes, uint fileId, uint lineNo)
+{
+	bool ok = !kChecks;
+	if (kChecks)
+	{
+		uint lo = 0, hi = g_limits.numranges;
+		while (lo < hi)
+		{
+			const uint mid = (lo + hi) / 2u;
+			if (g_heap.Load<uint>(g_limits.ranges + mid * 8u) <= address)
+				lo = mid + 1u;
+			else
+				hi = mid;
+		}
+		uint code = RT_ERR_ADDRESS, base = 0;
+		if (lo > 0)
+		{
+			const GpuRange r = g_heap.Load<GpuRange>(g_limits.ranges + (lo - 1u) * 8u);
+			const uint offset = address - r.base;
+			ok = offset <= r.size && bytes <= r.size - offset;
+			code = RT_ERR_PAST_END;
+			base = r.base;
+		}
+		if (!ok)
+			CheckFailed(fileId, lineNo, code, address, base);
+	}
+	return ok;
+}
+
+template<typename T> T CheckedLoad(rt_addr address, uint fileId, uint lineNo)
+{
+	T v = (T)0;
+	if (CheckRange(address, sizeof(T), fileId, lineNo))
+		v = g_heap.Load<T>(address);
+	return v;
+}
+
+template<typename T> void CheckedStore(rt_addr address, T value, uint fileId, uint lineNo)
+{
+	if (CheckRange(address, sizeof(T), fileId, lineNo))
+		g_heap.Store<T>(address, value);
+}
+
+#define RT_LOAD(T, address) CheckedLoad<T>((address), RT_FILE, __LINE__)
+#define RT_STORE(T, address, value) CheckedStore<T>((address), (value), RT_FILE, __LINE__)
+#define RT_LOAD3(address) RT_LOAD(float3, (address))
+#define RT_LOAD2(address) RT_LOAD(float2, (address))
+#define RT_STORE3(address, value) RT_STORE(float3, (address), (value))
 
 bool CheckLoop(inout uint visits)
 {
@@ -44,28 +149,9 @@ bool CheckLoop(inout uint visits)
 	return true;
 }
 
-bool CheckAt(bool ok, uint fileId, uint lineNo, uint code, uint a, uint b)
-{
-	return true;
-}
-
-template<typename T> T CheckedLoad(rt_addr address, uint fileId, uint lineNo)
-{
-	return g_heap.Load<T>(address);
-}
-
-#define RT_READ(T, address) g_heap.Load<T>(address)
-#define RT_WRITE(T, address, value) g_heap.Store<T>((address), (value))
-#define RT_CHECK(cond, code, a, b) true
-#define RT_INDEX(i, count, code) true
-#define RT_LOAD(T, address) RT_READ(T, (address))
-#define RT_STORE(T, address, value) RT_WRITE(T, (address), (value))
-#define RT_LOAD3(address) RT_READ(float3, (address))
-#define RT_LOAD2(address) RT_READ(float2, (address))
-#define RT_STORE3(address, value) RT_WRITE(float3, (address), (value))
 #define RT_LOOP(visits) CheckLoop(visits)
-#define RT_TEXTURE_SLOT(slot) true
-#define RT_IMAGE_SLOT(slot) true
+#define RT_TEXTURE_SLOT(slot) RT_INDEX((slot), g_limits.textureSlots, RT_ERR_SLOT)
+#define RT_IMAGE_SLOT(slot) RT_INDEX((slot), g_limits.imageSlots, RT_ERR_IMAGE)
 
 #else
 

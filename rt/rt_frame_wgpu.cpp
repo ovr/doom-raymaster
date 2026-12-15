@@ -164,10 +164,11 @@ void ReleaseTarget()
 bool DeviceInit(void *window, int flags)
 {
 	DebugOptions &o = wg.options;
+	o.checks = o.checks || (flags & (RT_INIT_CHECKS | RT_INIT_DEBUG));
 	o.breadcrumbs = false;
-	if (flags & (RT_INIT_CHECKS | RT_INIT_ROBUST | RT_INIT_GPUAV | RT_INIT_PRINTF))
-		printf("RT_Init: -rtchecks, -rtrobust and -rtdebug's modes are not on WebGPU: it validates every call "
-			"and bounds every access itself\n");
+	if (flags & (RT_INIT_ROBUST | RT_INIT_GPUAV | RT_INIT_PRINTF))
+		printf("RT_Init: -rtrobust and -rtdebug's modes are not on WebGPU: it validates every call and bounds "
+			"every access itself (-rtdebug turns the shader checks on)\n");
 	fr.vsync = !(flags & RT_INIT_NOVSYNC);
 	if (!wg.device && !WgpuInit())
 	{
@@ -177,6 +178,13 @@ bool DeviceInit(void *window, int flags)
 	if (!wg.heap && !WgpuCreateGlobals())
 	{
 		printf("RT_Init: the WebGPU heap, layouts or samplers failed\n");
+		DeviceShutdown();
+		return false;
+	}
+	// The backend's load made the device before the options were known: the checks' buffers now.
+	if (!DiagInit())
+	{
+		printf("RT_Init: the shader checks' buffers failed\n");
 		DeviceShutdown();
 		return false;
 	}
@@ -221,7 +229,8 @@ void DevicePrintInfo(const char *view)
 		"storage binding %.0f MB, buffer %.0f MB)\n", wg.adapterName.c_str(), wg.backendName.c_str(),
 		fr.mode == WGPUPresentMode_Fifo ? "vsync" : "no vsync", view, wg.heapBytes / 1048576.0,
 		wg.adapterBinding / 1048576.0, wg.adapterBuffer / 1048576.0);
-	printf("RT_Init: crash diagnostics: WebGPU's errors, a lost device and hangs; no shader checks yet\n");
+	printf("RT_Init: crash diagnostics: WebGPU's errors, a lost device and hangs; shader checks %s\n",
+		wg.options.checks ? "on" : "off (-rtchecks)");
 }
 
 void SetWindowSize(uint32_t width, uint32_t height)
@@ -316,10 +325,26 @@ bool EndCommands(Cmd)
 	return true;
 }
 
-bool Submit(uint32_t, Cmd cmd, bool)
+bool Submit(uint32_t slot, Cmd cmd, bool)
 {
 	WgpuPipelinesTold();
-	return SubmitCmd(*cmd);
+	if (!SubmitCmd(*cmd))
+		return false;
+	// -rtfault check's frame stops the game before it presents again: a -captureexit due in this
+	// very frame would quit first, with no replay. The queue is in order, so the frames before it are
+	// waited and read first, their failures in the report; a stop then fails RunFrame, as its wait does.
+	if (!DiagFaultFrame(slot))
+		return true;
+	for (uint32_t i = 1; i <= kFramesInFlight; i++)
+	{
+		const uint32_t s = (slot + i) % kFramesInFlight;
+		if (!WaitSlot(s, "the frames up to -rtfault check's"))
+			return false;
+		DiagCollectChecks(s);
+		if (DeviceLost() || DiagReportPath())
+			return false;
+	}
+	return true;
 }
 
 TargetStatus Present()

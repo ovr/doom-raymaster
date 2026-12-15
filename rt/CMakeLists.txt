@@ -122,19 +122,18 @@ file(GLOB RT_SHADER_INCLUDES CONFIGURE_DEPENDS
 	${CMAKE_CURRENT_SOURCE_DIR}/shaders/*.h
 )
 
-# rt_shader(<name> <cs|vs|ps> [dxc arguments]): shaders/<name>.hlsl becomes the SPIR-V array
-# g_<name> in rt_shaders/<name>.h, which the C++ includes. Any .hlsli or .h edit rebuilds every shader.
-# With DOOM_RT_METAL g_<name> is MSL instead: dxc with RT_METAL, then spirv-cross, compiled by
-# Metal when the renderer starts. Every shader keeps all of set 0 (-fspv-preserve-bindings, forced
-# active), so each argument buffer is the same struct; the first line names the group size.
-# With DOOM_RT_WGPU g_<name> is WGSL: dxc with RT_WGPU, then Tint (wgsl_embed.cmake), compiled by
-# WebGPU when the renderer starts. Only RT_WGSL_SHADERS are: the others are an empty array, and
-# their pipelines are never made.
+# rt_shader(<name> <cs|vs|ps> [dxc arguments]): shaders/<name>.hlsl becomes the array g_<name> in
+# rt_shaders/<name>.h, which the C++ includes: SPIR-V, or the MSL or WGSL the backend compiles when
+# the renderer starts. Any .hlsli or .h edit rebuilds every shader.
 set(RT_WGSL_SHADERS palette_cs present_vs present_ps view_cs composite_cs
-	pt_gbuffer_cs pt_light_cs pt_accum_cs pt_filter_cs pt_resolve_cs pt_ao_cs)
+	pt_gbuffer_cs pt_light_cs pt_accum_cs pt_filter_cs pt_resolve_cs pt_ao_cs fault_cs)
+set(RT_WGSL_CHECKED view_cs pt_gbuffer_cs pt_light_cs pt_accum_cs pt_filter_cs pt_resolve_cs pt_ao_cs fault_cs)
 function(rt_shader name stage)
 	set(src ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${name}.hlsl)
 	set(out ${RT_SHADER_OUT}/${name}.h)
+	# WebGPU: dxc with RT_WGPU, then Tint (wgsl_embed.cmake), RT_WGSL_SHADERS only: the others are an
+	# empty array, their pipelines never made. RT_WGSL_CHECKED add after the first's NUL a minified
+	# WGSL with the shader checks (RT_WGPU_CHECKS), which -rtchecks makes instead.
 	if(DOOM_RT_WGPU AND NOT name IN_LIST RT_WGSL_SHADERS)
 		file(CONFIGURE OUTPUT ${out} CONTENT "// ${name}.hlsl is not built for WebGPU yet (rt_shader).\nstatic const unsigned char g_${name}[] = { 0 };\n")
 		return()
@@ -142,13 +141,25 @@ function(rt_shader name stage)
 	if(DOOM_RT_WGPU)
 		set(spv ${RT_SHADER_OUT}/${name}.spv)
 		set(wgsl ${RT_SHADER_OUT}/${name}.wgsl)
+		set(checked)
+		set(in2)
+		if(name IN_LIST RT_WGSL_CHECKED)
+			set(checked
+				COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.1 -fvk-use-scalar-layout
+					-O3 -T ${stage}_6_6 -E main -D RT_WGPU=1 -D RT_WGPU_CHECKS=1
+					-Fo ${RT_SHADER_OUT}/${name}.checks.spv ${ARGN} ${src}
+				COMMAND ${RT_TINT} ${RT_SHADER_OUT}/${name}.checks.spv --format wgsl --minify true
+					-o ${RT_SHADER_OUT}/${name}.checks.wgsl)
+			set(in2 -DIN2=${RT_SHADER_OUT}/${name}.checks.wgsl)
+		endif()
 		add_custom_command(
 			OUTPUT ${out}
 			COMMAND ${CMAKE_COMMAND} -E make_directory ${RT_SHADER_OUT}
 			COMMAND ${DXC_EXECUTABLE} -spirv -fspv-target-env=vulkan1.1 -fvk-use-scalar-layout
 				-O3 -T ${stage}_6_6 -E main -D RT_WGPU=1 -Fo ${spv} ${ARGN} ${src}
 			COMMAND ${RT_TINT} ${spv} --format wgsl -o ${wgsl}
-			COMMAND ${CMAKE_COMMAND} -DIN=${wgsl} -DOUT=${out} -DNAME=g_${name}
+			${checked}
+			COMMAND ${CMAKE_COMMAND} -DIN=${wgsl} ${in2} -DOUT=${out} -DNAME=g_${name}
 				-P ${CMAKE_CURRENT_SOURCE_DIR}/wgsl_embed.cmake
 			DEPENDS ${src} ${RT_SHADER_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/wgsl_embed.cmake
 			COMMENT "dxc, tint ${name}.hlsl"
@@ -158,6 +169,8 @@ function(rt_shader name stage)
 		target_sources(doom_rt PRIVATE ${src} ${out})
 		return()
 	endif()
+	# Metal: dxc with RT_METAL, then spirv-cross. Every shader keeps all of set 0 (-fspv-preserve-bindings,
+	# forced active), so each argument buffer is the same struct; the first line names the group size.
 	if(DOOM_RT_METAL)
 		set(spv ${RT_SHADER_OUT}/${name}.spv)
 		set(msl ${RT_SHADER_OUT}/${name}.metal)

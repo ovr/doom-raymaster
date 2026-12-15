@@ -520,7 +520,7 @@ bool WgpuInit()
 	for (uint32_t i = 0; i < kFramesInFlight; i++)
 		wg.frames[i].slot = i;
 	wg.oneShot.slot = kOneShotSlot;
-	return DiagInit();
+	return true;
 }
 
 void WgpuShutdown()
@@ -856,6 +856,18 @@ Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const cha
 		printf("RT: %s is not built for WebGPU yet\n", name);
 		return nullptr;
 	}
+	// With -rtchecks the WGSL after the first one's NUL, which has the shader checks (rt_shader);
+	// its override RT_SPEC_SHADER numbers the pipeline for the reports.
+	const size_t first = strnlen((const char *)code, size);
+	const bool checked = wg.options.checks && first + 1 < size;
+	if (checked)
+		code += first + 1;
+	char key[16], decoration[32];
+	snprintf(key, sizeof(key), "%d", RT_SPEC_SHADER);
+	snprintf(decoration, sizeof(decoration), "@id(%d)", RT_SPEC_SHADER);
+	WGPUConstantEntry shaderId = WGPU_CONSTANT_ENTRY_INIT;
+	shaderId.key = Str(key);
+	shaderId.value = DiagShaderId(name);
 	WGPUShaderModule module = WgpuShader(code, name);
 	if (!module)
 	{
@@ -872,6 +884,11 @@ Pipeline CreateComputePipeline(const unsigned char *code, size_t size, const cha
 	d.layout = wg.computePipelineLayout;
 	d.compute.module = module;
 	d.compute.entryPoint = Str("main");
+	if (checked && strstr((const char *)code, decoration))
+	{
+		d.compute.constantCount = 1;
+		d.compute.constants = &shaderId;
+	}
 	WGPUCreateComputePipelineAsyncCallbackInfo info = WGPU_CREATE_COMPUTE_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
 	info.mode = WGPUCallbackMode_WaitAnyOnly;
 	info.callback = OnPipeline;
